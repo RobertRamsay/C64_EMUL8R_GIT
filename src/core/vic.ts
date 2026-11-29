@@ -359,8 +359,17 @@ export class VICII {
   private updateBadline(): void {
     const r = this.raster;
     this.badline = this.denLatched && r >= 0x30 && r <= 0xf7 && (r & 7) === (this.regs[0x11] & 7);
-    if (this.badline) this.displayState = true;
+    if (this.badline && !this.displayState) {
+      this.displayState = true;
+      this.idleToDisplay = this.cycle;
+    }
   }
+
+  /** Cycle whose g-access follows an idle -> display switch (0 = none this
+   *  line). That access is still an idle one, but a 6569 / 6567R8 reads it from
+   *  $38FF instead of $3FFF: the "VSP idle byte" (VICE testprogs vsp-tester,
+   *  measured on real machines). Display state starts with the next access. */
+  private idleToDisplay = 0;
 
   /** BA state for the *next* cycle to be executed (CPU stalls reads while low). */
   isBALow(): boolean { return this.ba; }
@@ -519,6 +528,7 @@ export class VICII {
   private lineEnd = false;
   private nextLine(): void {
     this.lineEnd = false;
+    this.idleToDisplay = 0;
     this.raster++;
     if (this.raster >= this.model.lines) {
       this.raster = 0;
@@ -577,7 +587,8 @@ export class VICII {
     const r11 = this.regs[0x11], r16 = this.regs[0x16], r18 = this.regs[0x18];
     const ecm = r11 & 0x40, bmm = r11 & 0x20, mcm = r16 & 0x10;
     let data: number, ch = 0, color = 0;
-    if (this.displayState) {
+    const display = this.displayState && col + 16 !== this.idleToDisplay;
+    if (display) {
       ch = this.mxChar[this.vmli];
       color = this.mxColor[this.vmli];
       let addr: number;
@@ -588,7 +599,7 @@ export class VICII {
       this.vc = (this.vc + 1) & 0x3ff;
       this.vmli = (this.vmli + 1) & 0x3f;
     } else {
-      data = this.mem.vicRead(ecm ? 0x39ff : 0x3fff);
+      data = this.mem.vicRead(this.displayState ? 0x38ff : ecm ? 0x39ff : 0x3fff);
     }
     this.lastBus = data;
     if (this.skipRender) return;
@@ -631,7 +642,7 @@ export class VICII {
       w0 = (k0 & MC0[hi]) | (k1 & MC1[hi]) | (k2 & MC2[hi]) | (k3 & MC3[hi]);
       w1 = (k0 & MC0[lo]) | (k1 & MC1[lo]) | (k2 & MC2[lo]) | (k3 & MC3[lo]);
     }
-    if (!this.displayState && !bmm) {
+    if (!display && !bmm) {
       // idle state: no color information, foreground pixels are black
       w0 = blackFg(w0); w1 = blackFg(w1);
     }
