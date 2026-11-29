@@ -430,7 +430,12 @@ export class C64 implements CpuBus, VicMemory {
 
   read(addr: number): number {
     // a read waits while BA is low; in turbo the rest of the phi2 cycle is lost too
-    if (this.baStall) while (this.vic.ba) { this.turboSub = this.turbo - 1; this.cycle(); }
+    if (this.baStall && this.vic.ba) {
+      this.turboSub = this.turbo - 1; this.cycle();
+      // the CPU wants the IRQ state from the first waiting cycle (CLI / SEI timing)
+      this.cpu.stalled = true; this.cpu.stallIrq = this.cpu.irqSampled;
+      while (this.vic.ba) { this.turboSub = this.turbo - 1; this.cycle(); }
+    }
     this.cycle();
     if (this.memHooks) {
       if (this.watchActive) this.checkWatch(addr, false, 0);

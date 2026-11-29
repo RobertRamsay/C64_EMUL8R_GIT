@@ -45,6 +45,10 @@ export class CPU6510 {
   /** Set when an interrupt sequence was just taken (debugger). */
   lastWasInterrupt = 0; // 0 none, 1 irq, 2 nmi
   private skipPoll = false;
+  /** Set by the bus when a read had to wait for BA (VIC DMA), with the IRQ
+   *  state sampled on the first waiting cycle. CLI and SEI use it: see exec. */
+  stalled = false;
+  stallIrq = false;
 
   constructor(public bus: CpuBus) {}
 
@@ -369,8 +373,12 @@ export class CPU6510 {
       // ---- flags ----
       case 0x18: this.rd(this.pc); this.fc = 0; break;
       case 0x38: this.rd(this.pc); this.fc = 1; break;
-      case 0x58: this.rd(this.pc); this.fi = 0; break;
-      case 0x78: this.rd(this.pc); this.fi = 1; break;
+      // CLI / SEI whose last cycle waits for VIC DMA (as x64sc, matches the
+      // irqdma tests 6/7 measured on a real C64): a stalled CLI does not delay
+      // a pending IRQ by an instruction; a stalled SEI lets through only an IRQ
+      // that was there before the stall, not one that arrives during it.
+      case 0x58: this.stalled = false; this.rd(this.pc); this.fi = 0; if (this.stalled) this.iBefore = 0; break;
+      case 0x78: this.stalled = false; this.rd(this.pc); this.fi = 1; if (this.stalled) this.irqSampled = this.stallIrq; break;
       case 0xb8: this.rd(this.pc); this.fv = 0; break;
       case 0xd8: this.rd(this.pc); this.fd = 0; break;
       case 0xf8: this.rd(this.pc); this.fd = 1; break;
