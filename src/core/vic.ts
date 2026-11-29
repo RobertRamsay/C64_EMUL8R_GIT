@@ -143,6 +143,13 @@ export class VICII {
    *  real chip's output pipeline (VICE testprogs sprite-*-collision-cycle) */
   private collSprPending = 0;
   private collBgPending = 0;
+  /** a read of $D01E / $D01F clears it 12 pixels late: collisions up to this
+   *  line position (on line `collClearLine`) are lost too (VICE testprogs
+   *  spritevssprite, measured on a real C64) */
+  private sprClearX = 0;
+  private bgClearX = 0;
+  private collClearLineS = -1;
+  private collClearLineB = -1;
   // border
   private mainBorder = true;
   private vertBorder = true;
@@ -167,6 +174,8 @@ export class VICII {
   private lineBorder32 = new Uint32Array(this.lineBorder.buffer);
   /** sprite colour per pixel of the current line for sprites-only mode (0xff = none) */
   private lineSpr = new Uint8Array(SCREEN_W).fill(0xff);
+  /** the line being drawn is in the framebuffer (sprites also run on hidden lines) */
+  private lineVisible = false;
   // output
   framebuffer = new Uint8Array(SCREEN_W * 312); // color indices
   private fb32 = new Uint32Array(this.framebuffer.buffer);
@@ -264,8 +273,20 @@ export class VICII {
       case 0x18: return this.regs[0x18] | 0x01;
       case 0x19: return this.irqFlags | (this.irqOut ? 0x80 : 0) | 0x70;
       case 0x1a: return this.regs[0x1a] | 0xf0;
-      case 0x1e: { const v = this.spSpriteColl; this.spSpriteColl = 0; return v; }
-      case 0x1f: { const v = this.spBgColl; this.spBgColl = 0; return v; }
+      case 0x1e: {
+        const v = this.spSpriteColl;
+        this.spSpriteColl = 0; this.collSprPending = 0;
+        this.collClearLineS = this.lineEnd ? (this.raster + 1) % this.model.lines : this.raster;
+        this.sprClearX = 8 * this.cycle - 112 + 4;
+        return v;
+      }
+      case 0x1f: {
+        const v = this.spBgColl;
+        this.spBgColl = 0; this.collBgPending = 0;
+        this.collClearLineB = this.lineEnd ? (this.raster + 1) % this.model.lines : this.raster;
+        this.bgClearX = 8 * this.cycle - 112 + 4;
+        return v;
+      }
     }
     if (reg >= 0x20 && reg <= 0x2e) return this.regs[reg] | 0xf0;
     if (reg >= 0x2f) return 0xff;
@@ -559,6 +580,9 @@ export class VICII {
       this.spSeen = this.spSeenCur;
       this.spSeenCur = [];
     }
+    // a late collision clear only reaches into the line after the read
+    if (this.collClearLineS !== this.raster) this.collClearLineS = -1;
+    if (this.collClearLineB !== this.raster) this.collClearLineB = -1;
   }
 
   private spriteFetch(i: number): void {
@@ -623,7 +647,8 @@ export class VICII {
       data = this.mem.vicRead(this.displayState ? 0x38ff : ecm ? 0x39ff : 0x3fff);
     }
     this.lastBus = data;
-    if (this.skipRender) return;
+    // warp frame-skip: graphics are only decoded where sprites can collide with them
+    if (this.skipRender && !this.spLineMask) return;
     const b0 = this.bg0;
     if (!this.showBackground) data = 0;
     const hi = data >> 4, lo = data & 15;
@@ -689,8 +714,10 @@ export class VICII {
     const visibleLine = raster >= m.firstVisibleLine && raster < m.firstVisibleLine + m.visibleLines;
     const x0 = 8 * c - 112;
     // left/right comparisons only happen within the visible cycle window
-    if (this.skipRender) {
-      // warp frame-skip: keep the border state machine exact, draw nothing
+    if (this.skipRender && !this.spLineMask) {
+      // warp frame-skip: keep the border state machine exact, draw nothing.
+      // Lines with sprites take the full path below, so collisions (and their
+      // IRQs) happen in skipped frames too, just without framebuffer output.
       if (c >= FIRST_VIS_CYCLE && c <= LAST_VIS_CYCLE) {
         if (right >= x0 && right < x0 + 8) this.mainBorder = true;
         if (left >= x0 && left < x0 + 8) {
@@ -704,10 +731,15 @@ export class VICII {
     const inWindow = c >= FIRST_VIS_CYCLE && c <= LAST_VIS_CYCLE;
     this.spanSpr = 0; this.spanX = x0 + 8;
     // border over these 8 pixels: 1 all, 0 none, -1 changes within them
-    const border = inWindow ? this.renderBackground(c, x0, visibleLine, r11, top, bottom, left, right) : 0;
+    // lines above and below the picture still run sprites (and the graphics
+    // they collide with) when sprites are on: only the video output is blanked
+    // (VICE testprogs spritey, measured on a real C64)
+    const active = visibleLine || this.spLineMask !== 0;
+    this.lineVisible = visibleLine;
+    const border = inWindow ? this.renderBackground(c, x0, active, r11, top, bottom, left, right) : 0;
     // sprites are shifted out across the whole line, hidden parts included, so
     // they collide and start at the right X even outside the visible window
-    if (visibleLine && c >= SPRITE_START_CYCLE && this.spLineMask) {
+    if (c >= SPRITE_START_CYCLE && this.spLineMask) {
       if (c === SPRITE_START_CYCLE) {
         this.spPos.fill(-1);
         this.spWait = this.spLineMask; this.spRun = 0;
@@ -716,7 +748,7 @@ export class VICII {
       }
       this.spritePixels(x0);
     }
-    if (!visibleLine) return;
+    if (!visibleLine || this.skipRender) return;
     if (this.spritesOnly) { if (c === LAST_VIS_CYCLE + 3) this.finishLine(); return; }
     if (!inWindow) return;
     // these 8 pixels are final now: into the framebuffer
@@ -865,16 +897,16 @@ export class VICII {
     }
     if (!hits) return;
     if (hits & (hits - 1)) {
-      this.collSprPending |= hits;
+      if (this.raster !== this.collClearLineS || x >= this.sprClearX) this.collSprPending |= hits;
     }
     const idx = x + 8;
     if (idx < 0 || idx >= SCREEN_W) return;
     const fg = this.lineColor[idx] & FG;
     if (fg) {
-      this.collBgPending |= hits;
+      if (this.raster !== this.collClearLineB || x >= this.bgClearX) this.collBgPending |= hits;
     }
     // the winner's priority bit decides against background foreground
-    if (this.spritesOnly) { this.lineSpr[idx] = firstCol; return; }
+    if (this.spritesOnly) { if (this.lineVisible && !this.skipRender) this.lineSpr[idx] = firstCol; return; }
     if (!this.showSprites || (fg && r[0x1b] & (1 << first))) return;
     this.lineColor[idx] = firstCol;
     const rel = idx - this.spanX;
