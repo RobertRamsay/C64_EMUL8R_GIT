@@ -55,6 +55,12 @@ if (T && !(window as unknown as { host?: HostApi }).host) {
     onLaunchArgs: (cb) => { void T.event.listen('launch-args', (e) => cb(e.payload)); },
     binmonListen: (address: string) => invoke('binmon_listen', { address }),
     binmonSend: (conn: number, data: Uint8Array) => invoke('binmon_send', data, { headers: { 'x-conn': String(conn) } }),
+    c64uRequest: async (r) => {
+      const h: Record<string, string> = { 'x-ip': encodeURIComponent(r.ip), 'x-method': r.method, 'x-path': encodeURIComponent(r.path), 'x-timeout': String(r.timeoutMs ?? 15000) };
+      if (r.password) h['x-password'] = encodeURIComponent(r.password);
+      if (r.contentType) h['x-ctype'] = encodeURIComponent(r.contentType);
+      return invoke('c64u_request', r.body ?? new Uint8Array(0), { headers: h });
+    },
     onBinmon: (cb) => { void T.event.listen('binmon', (e) => cb(e.payload)); },
   } as HostApi;
   (window as unknown as { host: HostApi }).host = api;

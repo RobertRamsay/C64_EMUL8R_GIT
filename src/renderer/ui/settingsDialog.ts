@@ -7,6 +7,7 @@ import { ALL_C64_KEYS, C64Key } from '../../core/keyboard';
 import { DEVICE_NAMES } from '../input';
 import { JOY_DIRS, JoyDir, REU_SIZES, SID2_ADDRESSES, TURBO_SPEEDS, keyLabel } from '../settings';
 import { btn, clear, h, hex4, toast } from './dom';
+import { c64uPing, C64uError } from '../c64u';
 
 type Page = 'machine' | 'video' | 'audio' | 'input' | 'roms' | 'ultimate' | 'keys';
 
@@ -71,6 +72,16 @@ function select<T extends string | number>(value: T, options: [T, string][], onC
     onChange(v);
   });
   return s;
+}
+
+function textInput(value: string, placeholder: string, onChange: (v: string) => void): HTMLInputElement {
+  const i = h('input', { class: 'inp', type: 'text', value, placeholder, spellcheck: false, onChange: () => onChange(i.value) }) as HTMLInputElement;
+  return i;
+}
+
+function passwordInput(value: string, onChange: (v: string) => void): HTMLInputElement {
+  const i = h('input', { class: 'inp', type: 'password', value, onChange: () => onChange(i.value) }) as HTMLInputElement;
+  return i;
 }
 
 function checkbox(value: boolean, label: string, onChange: (v: boolean) => void): HTMLElement {
@@ -297,12 +308,23 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
         btn('Choose…', { cls: 'small', onClick: async () => { const d = await window.host.chooseDir(app.settings.ultimate.browseDir || undefined); if (d) { app.settings.ultimate.browseDir = d; app.persist(); clear(el); renderers.ultimate(app, el); } } })),
         'The Ultimate menu (Ctrl+U) browses this folder: Enter runs a file, Space mounts it without running, F-keys switch views.'),
       h('div', { class: 'hint', style: 'margin-top:10px' }, 'Dual SID, SID player and the menu work like on the Ultimate. Stereo SID is set on the Machine page.'),
+      h('div', { class: 'page-title', style: 'margin-top:18px' }, 'Real C64 Ultimate on the network'),
+      field('IP address', h('div', { class: 'row' },
+        textInput(app.settings.ultimate.device, '192.168.0.64', (v) => { app.settings.ultimate.device = v.trim(); app.persist(); }),
+        btn('Test', { cls: 'small', onClick: async () => {
+          const ip = app.settings.ultimate.device;
+          if (!ip) { toast("Enter the Ultimate's IP address first", true); return; }
+          try { const v = await c64uPing({ ip, password: app.settings.ultimate.password }); toast(`C64 Ultimate found at ${ip} (API ${v})`); }
+          catch (e) { toast(e instanceof C64uError ? e.message : String(e), true, 5000); }
+        } })),
+        "Send to C64 Ultimate (Open menu, Ctrl+Shift+U) starts the program running here on the real machine over wired or Wi-Fi network: PRG, T64, CRT and SID files, and D64 disks (mounted on drive A, first program run). The address is shown on the Ultimate's menu under Network settings; turn on its Web Remote Control service."),
+      field('Network password', passwordInput(app.settings.ultimate.password, (v) => { app.settings.ultimate.password = v; app.persist(); }), 'Only if one is set on the Ultimate. Leave blank otherwise.'),
     );
   },
 
   keys(_app, el) {
     const rows: [string, string][] = [
-      ['Ctrl+O', 'Open & autostart'], ['Drag & drop', 'Autostart (hold Shift to only attach)'], ['Ctrl+U', 'Ultimate menu / file browser'],
+      ['Ctrl+O', 'Open & autostart'], ['Drag & drop', 'Autostart (hold Shift to only attach)'], ['Ctrl+U', 'Ultimate menu / file browser'], ['Ctrl+Shift+U', 'Send the program to a real C64 Ultimate'],
       ['F9 / Ctrl+P', 'Pause / resume'], ['Ctrl+R / Ctrl+Shift+R', 'Soft / hard reset'], ['Ctrl+W', 'Warp mode'],
       ['Ctrl+S / Ctrl+L', 'Quick save / load state'], ['Ctrl+Z (hold)', 'Rewind'], ['Ctrl+J', 'Swap joystick ports'],
       ['Ctrl+Shift+V', 'Type clipboard text'], ['Ctrl+Enter', 'Fullscreen'], ['F12 / Ctrl+D', 'Toggle debugger'],

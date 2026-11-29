@@ -545,6 +545,43 @@ fn binmon_send(app: AppHandle, request: Request<'_>) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Serialize)]
+struct HttpReply { status: u16, body: String }
+
+/// REST request to a C64 Ultimate on the network ("Send to C64 Ultimate"), plain
+/// HTTP/1.1 over a socket. Mirrors 'c64u:request' in src/main/main.ts.
+#[tauri::command]
+async fn c64u_request(request: Request<'_>) -> Result<HttpReply, String> {
+    let hd = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(percent_decode);
+    let ip = hd("x-ip").ok_or("missing x-ip")?;
+    let method = hd("x-method").unwrap_or_else(|| "GET".into());
+    let path = hd("x-path").unwrap_or_else(|| "/".into());
+    let password = hd("x-password");
+    let ctype = hd("x-ctype");
+    let timeout = std::time::Duration::from_millis(hd("x-timeout").and_then(|s| s.parse().ok()).unwrap_or(15000));
+    let body: Vec<u8> = match request.body() { InvokeBody::Raw(d) => d.clone(), _ => vec![] };
+    tauri::async_runtime::spawn_blocking(move || -> Result<HttpReply, String> {
+        let host = ip.trim().trim_start_matches("http://").trim_end_matches('/').to_string();
+        let addr = if host.contains(':') { host.clone() } else { format!("{host}:80") };
+        let sa = std::net::ToSocketAddrs::to_socket_addrs(&addr).map_err(|e| e.to_string())?.next().ok_or("Bad address")?;
+        let mut s = TcpStream::connect_timeout(&sa, timeout).map_err(|_| format!("No answer from {host}"))?;
+        s.set_read_timeout(Some(timeout)).ok();
+        s.set_write_timeout(Some(timeout)).ok();
+        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
+        if let Some(c) = ctype { head += &format!("Content-Type: {c}\r\n"); }
+        if let Some(p) = password { head += &format!("X-Password: {p}\r\n"); }
+        head += "\r\n";
+        s.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
+        s.write_all(&body).map_err(|e| e.to_string())?;
+        let mut resp = vec![];
+        if let Err(e) = s.read_to_end(&mut resp) { if resp.is_empty() { return Err(format!("No answer from {host}: {e}")); } }
+        let split = resp.windows(4).position(|w| w == b"\r\n\r\n").ok_or("Bad reply")?;
+        let head = String::from_utf8_lossy(&resp[..split]).into_owned();
+        let status = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        Ok(HttpReply { status, body: String::from_utf8_lossy(&resp[split + 4..]).into_owned() })
+    }).await.map_err(|e| e.to_string())?
+}
+
 fn send_launch(app: &AppHandle, a: LaunchArgs) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -585,7 +622,7 @@ fn main() {
             roms_find, roms_palettes, open_file, save_file, choose_dir, read_file, read_text, write_file,
             list_dir, join_path, dirname, home_dir, user_data_dir, app_args, settings_load, settings_save,
             toggle_fullscreen, set_title, toggle_devtools, capture_config, capture_log, capture_eval, capture_quit,
-            binmon_listen, binmon_send
+            binmon_listen, binmon_send, c64u_request
         ])
         .build(tauri::generate_context!())
         .expect("error while building C64EMUL8R")

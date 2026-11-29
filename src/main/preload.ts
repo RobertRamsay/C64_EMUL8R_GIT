@@ -30,6 +30,9 @@ const api = {
   binmonListen: (address: string): Promise<string | null> => ipcRenderer.invoke('binmon:listen', address),
   binmonSend: (conn: number, data: Uint8Array) => ipcRenderer.invoke('binmon:send', conn, data),
   onBinmon: (cb: (e: BinmonEvent) => void) => { ipcRenderer.on('binmon', (_e, ev) => cb(ev)); },
+  /** REST request to a C64 Ultimate on the network (made by the host: no CORS there) */
+  c64uRequest: (r: { ip: string; method: string; path: string; password?: string; contentType?: string; body?: Uint8Array; timeoutMs?: number }): Promise<{ status: number; body: string }> =>
+    ipcRenderer.invoke('c64u:request', r),
   /** command line of a second launch (single instance) */
   onLaunchArgs: (cb: (a: { file?: string; reu?: number; reuImage?: string; sid2?: number; warp?: boolean; attachOnly?: boolean; binmon?: boolean; binmonAddress?: string }) => void) =>
     ipcRenderer.on('launch-args', (_e, a) => cb(a)),

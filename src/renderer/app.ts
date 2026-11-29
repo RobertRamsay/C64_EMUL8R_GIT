@@ -9,6 +9,7 @@ import { PaletteEditor } from './ui/paletteEditor';
 import { installScreenPick, picking } from './ui/screenPick';
 import { McpLink } from './mcp';
 import { engineInfo, slowExplanation, type EngineInfo } from './perf';
+import { c64uSend, C64uError } from './c64u';
 import { attachMedia, detectMedia, parseSid, startSid, SidInfo, MEDIA_EXTENSIONS } from '../core/loaders';
 import { D64 } from '../core/d64';
 import { parseLabels } from '../core/monitor';
@@ -82,6 +83,9 @@ export class App {
   private sidSongBtn!: HTMLButtonElement;
   /** the file last autostarted: REBOOT loads it again */
   private lastStart: { name: string; data: Uint8Array; path?: string } | null = null;
+  /** the program last started (SID tunes too): "Send to C64 Ultimate" sends it */
+  private sendable: { name: string; data: Uint8Array; path?: string } | null = null;
+  private c64uBusy = false;
   binmon: BinaryMonitor | null = null;
   /** Claude MCP link (off unless switched on in Settings) */
   mcp = new McpLink(this);
@@ -294,6 +298,7 @@ export class App {
       menuItem('Autostart file…', () => this.openDialog(true), 'Ctrl+O', 'play'),
       menuItem('Attach without starting…', () => this.openDialog(false), '', 'open'),
       menuItem('Ultimate file browser', () => this.ultimate.open(), 'Ctrl+U', 'ultimate'),
+      menuItem(this.sendable ? `Send ${this.sendable.name} to C64 Ultimate` : 'Send to C64 Ultimate', () => void this.sendToUltimate(), 'Ctrl+Shift+U', 'ultimate'),
       h('hr'),
       menuItem('Eject disk', () => void this.ejectDisk(), '', 'eject'),
       menuItem('Save disk image as…', () => this.saveDisk(), '', 'save'),
@@ -488,6 +493,7 @@ export class App {
       else if (ctrl && e.code === 'KeyW') this.setWarp(!this.warp);
       else if (ctrl && e.code === 'KeyJ') this.swapPorts();
       else if (ctrl && e.code === 'KeyK') this.setKeyJoystickOff(!this.input.keysetsOff);
+      else if (ctrl && e.shiftKey && e.code === 'KeyU') void this.sendToUltimate();
       else if (ctrl && e.code === 'KeyU') this.ultimate.toggle();
       else if (ctrl && e.code === 'KeyS') this.quickSave();
       else if (ctrl && e.code === 'KeyF') void this.toggleFrameCapture();
@@ -554,7 +560,7 @@ export class App {
       }
       const kind = detectMedia(name, data);
       if (kind === 'snapshot') { this.loadStateObj(deserializeState(data)); toast('Snapshot loaded'); return; }
-      if (kind === 'sid') { this.playSid(data, name); return; }
+      if (kind === 'sid') { this.playSid(data, name); if (autostart) this.sendable = { name, data, path }; return; }
       // autostarting other media removes a cartridge that would take over on reset
       if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) this.c64.attachCartridge(null);
       this.sidInfo = null;
@@ -562,7 +568,7 @@ export class App {
       // save the outgoing disk's changes before it is replaced
       if (isDisk) void this.flushDisk();
       const desc = attachMedia(this.c64, name, data, autostart);
-      if (autostart) this.lastStart = { name, data, path };
+      if (autostart) this.lastStart = this.sendable = { name, data, path };
       if (isDisk) this.setDiskSource(name, path);
       this.mediaLabel = desc;
       this.running = true;
@@ -730,6 +736,31 @@ export class App {
       }
     }
     this.attach(last!.name, last!.data, true, last!.path);
+  }
+
+  /**
+   * Start the program running here on a real C64 Ultimate over the network
+   * (its REST API, see c64u.ts). A file that came from disk is read again, so
+   * a rebuilt program goes over as it is now.
+   */
+  async sendToUltimate(): Promise<void> {
+    const u = this.settings.ultimate;
+    if (!u.device.trim()) { toast("Set your C64 Ultimate's IP address first", true, 3500); openSettings(this, 'ultimate'); return; }
+    const f = this.sendable;
+    if (!f) { toast('Nothing to send yet: start a program first', true); return; }
+    if (this.c64uBusy) { toast('Still sending to the Ultimate…', true); return; }
+    this.c64uBusy = true;
+    toast(`Sending ${f.name} to ${u.device}…`, false, 8000);
+    try {
+      let data = f.data;
+      if (f.path) { try { data = await window.host.readFile(f.path); } catch { /* gone: send the copy from before */ } }
+      const isSid = detectMedia(f.name, data) === 'sid';
+      toast('C64 Ultimate: ' + await c64uSend({ ip: u.device.trim(), password: u.password }, { name: f.name, data, sidSong: isSid && this.sidInfo ? this.sidSong : undefined }));
+    } catch (e) {
+      toast(e instanceof C64uError ? e.message : 'Send failed: ' + (e as Error).message, true, 5000);
+    } finally {
+      this.c64uBusy = false;
+    }
   }
 
   /** CPU speed in MHz (the Ultimate turbo setting): applied now and kept. */

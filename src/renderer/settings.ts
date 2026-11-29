@@ -52,7 +52,8 @@ export interface Settings {
     gamepad: GamepadMap;
     autofireHz: number;
   };
-  ultimate: { browseDir: string };
+  /** device: address of a real C64 Ultimate for "Send to C64 Ultimate" (blank = not set), password: its network password */
+  ultimate: { browseDir: string; device: string; password: string };
   /** dbgBottom: height of the debugger's bottom panel in px (0 = default) */
   ui: { debugger: boolean; lastDir: string; recent: string[]; heatmap: boolean; history: boolean; binaryMonitor: boolean; mcpLink: boolean; dbgBottom: number; frameDir: string; frameSkipMoved: boolean; frameAutoCrop: boolean; frameIsolate: number; engineNotice: string };
 }
@@ -72,7 +73,7 @@ export const DEFAULT_SETTINGS: Settings = {
     gamepad: { fire: [0, 2], up: [1], autofire: [3], deadzone: 0.35, keys: [{ button: 9, key: 'RUNSTOP' }, { button: 8, key: 'SPACE' }, { button: 5, key: 'F1' }] },
     autofireHz: 8,
   },
-  ultimate: { browseDir: '' },
+  ultimate: { browseDir: '', device: '', password: '' },
   ui: { debugger: false, lastDir: '', recent: [], heatmap: false, history: true, binaryMonitor: false, mcpLink: false, dbgBottom: 0, frameDir: '', frameSkipMoved: true, frameAutoCrop: false, frameIsolate: 1, engineNotice: '' },
 };
 
