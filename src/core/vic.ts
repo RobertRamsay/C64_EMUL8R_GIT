@@ -138,6 +138,11 @@ export class VICII {
   private spSeenLine = new Int16Array(8).fill(-9);
   spSpriteColl = 0;
   spBgColl = 0;
+  /** collisions found while drawing this cycle's pixels: they reach $D01E /
+   *  $D01F (and raise their IRQ) one cycle later, as the pixels leave the
+   *  real chip's output pipeline (VICE testprogs sprite-*-collision-cycle) */
+  private collSprPending = 0;
+  private collBgPending = 0;
   // border
   private mainBorder = true;
   private vertBorder = true;
@@ -233,6 +238,7 @@ export class VICII {
     this.spDmaBits = 0; this.spCrunched = 0;
     this.m21 = this.m22 = this.m23 = this.m24 = 0;
     this.spSpriteColl = this.spBgColl = 0;
+    this.collSprPending = this.collBgPending = 0;
   }
 
   private setIrq(v: boolean): void {
@@ -356,6 +362,20 @@ export class VICII {
     }
   }
 
+  /** last cycle's collisions into $D01E / $D01F, with their IRQs */
+  private commitCollisions(): void {
+    if (this.collSprPending) {
+      if (this.spSpriteColl === 0) this.raiseIrq(0x04);
+      this.spSpriteColl |= this.collSprPending;
+      this.collSprPending = 0;
+    }
+    if (this.collBgPending) {
+      if (this.spBgColl === 0) this.raiseIrq(0x02);
+      this.spBgColl |= this.collBgPending;
+      this.collBgPending = 0;
+    }
+  }
+
   private updateBadline(): void {
     const r = this.raster;
     this.badline = this.denLatched && r >= 0x30 && r <= 0xf7 && (r & 7) === (this.regs[0x11] & 7);
@@ -398,6 +418,7 @@ export class VICII {
     // the raster counter steps at the start of cycle 1: a CPU read in the
     // line's last cycle still sees the old line
     if (this.lineEnd) this.nextLine();
+    if (this.collSprPending | this.collBgPending) this.commitCollisions();
 
     // raster IRQ / new line handling
     if (c === 1) {
@@ -844,15 +865,13 @@ export class VICII {
     }
     if (!hits) return;
     if (hits & (hits - 1)) {
-      if (this.spSpriteColl === 0) this.raiseIrq(0x04);
-      this.spSpriteColl |= hits;
+      this.collSprPending |= hits;
     }
     const idx = x + 8;
     if (idx < 0 || idx >= SCREEN_W) return;
     const fg = this.lineColor[idx] & FG;
     if (fg) {
-      if (this.spBgColl === 0) this.raiseIrq(0x02);
-      this.spBgColl |= hits;
+      this.collBgPending |= hits;
     }
     // the winner's priority bit decides against background foreground
     if (this.spritesOnly) { this.lineSpr[idx] = firstCol; return; }
@@ -877,7 +896,7 @@ export class VICII {
       irqFlags: this.irqFlags, rasterCompare: this.rasterCompare, mxChar: Array.from(this.mxChar), mxColor: Array.from(this.mxColor),
       spDma: Array.from(this.spDma), spDisplay: Array.from(this.spDisplay), spMc: Array.from(this.spMc), spMcBase: Array.from(this.spMcBase),
       spExpFF: Array.from(this.spExpFF), spData: Array.from(this.spData), spFetched: Array.from(this.spFetched),
-      spSpriteColl: this.spSpriteColl, spBgColl: this.spBgColl, mainBorder: this.mainBorder, vertBorder: this.vertBorder, ba: this.ba,
+      spSpriteColl: this.spSpriteColl, spBgColl: this.spBgColl, collSprPending: this.collSprPending, collBgPending: this.collBgPending, mainBorder: this.mainBorder, vertBorder: this.vertBorder, ba: this.ba,
       baLowCycles: this.baLowCycles, baPrevCycle: this.baPrevCycle, baLowCyclesPrev: this.baLowCyclesPrev, lineEnd: this.lineEnd,
     };
   }
@@ -888,7 +907,7 @@ export class VICII {
     this.mxChar.set(s.mxChar); this.mxColor.set(s.mxColor); this.spDma.set(s.spDma); this.spDisplay.set(s.spDisplay);
     this.updateDmaBits();
     this.spMc.set(s.spMc); this.spMcBase.set(s.spMcBase); this.spExpFF.set(s.spExpFF); this.spData.set(s.spData); this.spFetched.set(s.spFetched);
-    this.spSpriteColl = s.spSpriteColl; this.spBgColl = s.spBgColl; this.mainBorder = s.mainBorder; this.vertBorder = s.vertBorder;
+    this.spSpriteColl = s.spSpriteColl; this.spBgColl = s.spBgColl; this.collSprPending = s.collSprPending ?? 0; this.collBgPending = s.collBgPending ?? 0; this.mainBorder = s.mainBorder; this.vertBorder = s.vertBorder;
     this.ba = s.ba; this.baLowCycles = s.baLowCycles ?? 0; this.baPrevCycle = !!s.baPrevCycle; this.baLowCyclesPrev = s.baLowCyclesPrev ?? 0;
     this.lineEnd = !!s.lineEnd;
     this.updateBadline();
