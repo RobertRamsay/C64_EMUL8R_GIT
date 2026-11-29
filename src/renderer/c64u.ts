@@ -99,7 +99,8 @@ function describe(f: C64uFile, p: Plan): string {
 // /Temp/emu_<send|boot>_<a|b>.<ext> first. The a/b set alternates per send, so
 // an upload never overwrites the disk image that is still mounted, and /Temp
 // holds at most two of each. Any FTP failure (FTP service off, password,
-// time-out) sends that file the old way and skips FTP for 60 seconds.
+// time-out) sends that file the old way and skips FTP for 60 seconds; the old
+// way's leftovers are cleared up afterwards (clearLeftovers).
 // Same scheme as C64 Dev Machine (scr_c64u_send_file), with its own file names.
 
 class FtpFailed extends Error {}
@@ -143,6 +144,30 @@ async function sendByPost(t: C64uTarget, f: C64uFile, p: Plan): Promise<void> {
   }
 }
 
+// The old way leaves its copies in /Temp/cache/upload: tempNNNN (hex) for every
+// upload, and program.d64, program_1.d64, ... for every disk mount. They can be
+// deleted over FTP; a disk image a drive still has mounted stays. Each old-way
+// send clears them straight after; when that fails too (the old way usually
+// means FTP is not working) the next send that gets through by FTP does it.
+const UPLOAD_DIR = '/Temp/cache/upload';
+const LEFTOVER = String.raw`^(temp[0-9a-f]+|program(_\d+)?\.[dg](64|71|81))$`;
+let leftovers = false;
+
+async function clearLeftovers(t: C64uTarget): Promise<void> {
+  try {
+    // the images the drives have mounted from there (GET /v1/drives)
+    const drives: Record<string, { image_file?: string }>[] = JSON.parse(await rest(t, 'GET', '/v1/drives', undefined, undefined, 5000)).drives ?? [];
+    const keep = drives.flatMap((d) => Object.values(d)).map((d) => d.image_file ?? '')
+      .filter((p) => p.toLowerCase().startsWith(UPLOAD_DIR.toLowerCase() + '/')).map((p) => p.slice(UPLOAD_DIR.length + 1));
+    const n = await window.host.c64uFtpClean({ ip: t.ip, password: t.password || undefined, dir: UPLOAD_DIR, match: LEFTOVER, keep, timeoutMs: 8000 });
+    leftovers = false;
+    if (n) console.info(`C64U: deleted ${n} leftover upload${n > 1 ? 's' : ''} in ${UPLOAD_DIR}`);
+  } catch (e) {
+    leftovers = true;
+    console.warn('C64U: could not clear the old-way leftovers yet:', (e as Error).message ?? e);
+  }
+}
+
 /**
  * Send a file to the Ultimate and start it there. Resolves to a short
  * description of what was done; throws a C64uError with a readable reason.
@@ -152,15 +177,18 @@ export async function c64uSend(t: C64uTarget, f: C64uFile): Promise<string> {
   if (Date.now() >= ftpRetryAt) {
     try {
       await sendByFtp(t, f, p);
+      if (leftovers) void clearLeftovers(t);
       return describe(f, p);
     } catch (e) {
       if (!(e instanceof FtpFailed)) throw e;
       ftpRetryAt = Date.now() + 60000;
       console.warn('C64U FTP failed, sending the old way:', e.message);
       await sendByPost(t, f, p);
+      void clearLeftovers(t);
       return `${describe(f, p)} (FTP failed: ${e.message}; sent the old way)`;
     }
   }
   await sendByPost(t, f, p);
+  void clearLeftovers(t);
   return describe(f, p);
 }

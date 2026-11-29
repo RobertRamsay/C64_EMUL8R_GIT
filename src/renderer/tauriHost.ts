@@ -71,6 +71,7 @@ if (T && !(window as unknown as { host?: HostApi }).host) {
       if (r.password) h['x-password'] = encodeURIComponent(r.password);
       await invoke('c64u_ftp_put', body, { headers: h });
     },
+    c64uFtpClean: (r) => invoke('c64u_ftp_clean', { ip: r.ip, password: r.password ?? null, dir: r.dir, match: r.match, keep: r.keep ?? null, timeoutMs: r.timeoutMs ?? null }),
     onBinmon: (cb) => { void T.event.listen('binmon', (e) => cb(e.payload)); },
   } as HostApi;
   (window as unknown as { host: HostApi }).host = api;

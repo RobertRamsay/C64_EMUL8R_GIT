@@ -36,6 +36,9 @@ const api = {
   /** FTP upload of files to a C64 Ultimate (one session); rejects with the reason */
   c64uFtpPut: (r: { ip: string; password?: string; files: { path: string; data: Uint8Array }[]; timeoutMs?: number }): Promise<void> =>
     ipcRenderer.invoke('c64u:ftpPut', r),
+  /** delete the files in a folder on a C64 Ultimate whose names match (regex source, except keep); resolves to how many */
+  c64uFtpClean: (r: { ip: string; password?: string; dir: string; match: string; keep?: string[]; timeoutMs?: number }): Promise<number> =>
+    ipcRenderer.invoke('c64u:ftpClean', r),
   /** command line of a second launch (single instance) */
   onLaunchArgs: (cb: (a: { file?: string; reu?: number; reuImage?: string; sid2?: number; warp?: boolean; attachOnly?: boolean; binmon?: boolean; binmonAddress?: string }) => void) =>
     ipcRenderer.on('launch-args', (_e, a) => cb(a)),

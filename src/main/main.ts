@@ -3,7 +3,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import { promises as fs, existsSync, readdirSync, statSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
-import { c64uFtpPut, c64uRequest, type C64uFtpPut, type C64uRequest } from './c64u';
+import { c64uFtpClean, c64uFtpPut, c64uRequest, type C64uFtpClean, type C64uFtpPut, type C64uRequest } from './c64u';
 import { join, basename, dirname, delimiter } from 'node:path';
 
 let win: BrowserWindow | null = null;
@@ -290,6 +290,7 @@ ipcMain.handle('binmon:send', (_e, conn: number, data: Uint8Array) => { binmonCo
 // "Send to C64 Ultimate": REST and FTP to a real Ultimate (src/main/c64u.ts).
 ipcMain.handle('c64u:request', (_e, r: C64uRequest) => c64uRequest(r));
 ipcMain.handle('c64u:ftpPut', (_e, r: C64uFtpPut) => c64uFtpPut(r));
+ipcMain.handle('c64u:ftpClean', (_e, r: C64uFtpClean) => c64uFtpClean(r));
 
 app.whenReady().then(() => {
   createWindow();
