@@ -3,7 +3,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import { promises as fs, existsSync, readdirSync, statSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
-import { request as httpRequest } from 'node:http';
+import { c64uFtpPut, c64uRequest, type C64uFtpPut, type C64uRequest } from './c64u';
 import { join, basename, dirname, delimiter } from 'node:path';
 
 let win: BrowserWindow | null = null;
@@ -287,24 +287,9 @@ ipcMain.handle('binmon:listen', (_e, address: string) => new Promise<string | nu
 ipcMain.handle('binmon:send', (_e, conn: number, data: Uint8Array) => { binmonConns.get(conn)?.write(data); });
 
 // ---------------------------------------------------------------- C64 Ultimate
-// REST requests to a real C64 Ultimate / Ultimate 64 on the network ("Send to
-// C64 Ultimate"). Made here, not in the page: the Ultimate sends no CORS headers.
-ipcMain.handle('c64u:request', (_e, r: { ip: string; method: string; path: string; password?: string; contentType?: string; body?: Uint8Array; timeoutMs?: number }) =>
-  new Promise<{ status: number; body: string }>((resolve, reject) => {
-    const m = /^(?:https?:\/\/)?([^/:]+)(?::(\d+))?\/?$/.exec(r.ip.trim());
-    if (!m) { reject(new Error('Bad address: ' + r.ip)); return; }
-    const headers: Record<string, string | number> = { 'Content-Length': r.body?.length ?? 0 };
-    if (r.contentType) headers['Content-Type'] = r.contentType;
-    if (r.password) headers['X-Password'] = r.password;
-    const req = httpRequest({ host: m[1], port: Number(m[2] || 80), method: r.method, path: r.path, headers, timeout: r.timeoutMs ?? 15000 }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (d: Buffer) => chunks.push(d));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
-    });
-    req.on('timeout', () => req.destroy(new Error('No answer from ' + m[1])));
-    req.on('error', (err) => reject(err));
-    req.end(r.body ? Buffer.from(r.body) : undefined);
-  }));
+// "Send to C64 Ultimate": REST and FTP to a real Ultimate (src/main/c64u.ts).
+ipcMain.handle('c64u:request', (_e, r: C64uRequest) => c64uRequest(r));
+ipcMain.handle('c64u:ftpPut', (_e, r: C64uFtpPut) => c64uFtpPut(r));
 
 app.whenReady().then(() => {
   createWindow();

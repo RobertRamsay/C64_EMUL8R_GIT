@@ -3,10 +3,11 @@
 // way C64 Dev Machine's RUN FILE panel does. The host makes the requests
 // (window.host.c64uRequest): the Ultimate sends no CORS headers.
 //
-// Routes, by file type:
-//   PRG / P00 / T64   POST runners:run_prg (P00 header stripped, T64 first file)
-//   CRT               POST runners:run_crt
-//   SID               POST runners:sidplay?songnr=<the song playing here>
+// Routes, by file type (each started by path after an FTP upload, see below;
+// the old POST with the file in the body when FTP fails):
+//   PRG / P00 / T64   runners:run_prg (P00 header stripped, T64 first file)
+//   CRT               runners:run_crt
+//   SID               runners:sidplay, songnr = the song playing here
 //   D64               mounted on drive A, then the first PRG on the disk is run
 //                     with run_prg (the disk stays mounted for the game's loads)
 //   G64               mounted on drive A, machine reset
@@ -62,41 +63,104 @@ function firstPrg(d64data: Uint8Array): { name: string; data: Uint8Array } | nul
 }
 
 const OCTET = 'application/octet-stream';
+const q = encodeURIComponent;
+
+/** What to send for a file: the program/disk itself, and for a D64 the PRG to boot. */
+interface Plan { kind: 'prg' | 'crt' | 'sid' | 'd64' | 'g64'; data: Uint8Array; boot?: { name: string; data: Uint8Array } | null }
+
+function plan(f: C64uFile): Plan {
+  const kind = detectMedia(f.name, f.data);
+  switch (kind) {
+    case 'prg': return { kind, data: prgData(f.data) };
+    case 't64': return { kind: 'prg', data: t64ToPrg(f.data) };
+    case 'crt': case 'sid': case 'g64': return { kind, data: f.data };
+    case 'd64': return { kind, data: f.data, boot: firstPrg(f.data) };
+    case 'tap': throw new C64uError('Tape images cannot be sent to the Ultimate');
+    case 'bin': throw new C64uError('Raw .bin cartridges cannot be sent: use a .crt');
+    default: throw new C64uError(`Cannot send ${f.name} to the Ultimate`);
+  }
+}
+
+const RUNNER = { prg: 'run_prg', crt: 'run_crt', sid: 'sidplay' } as const;
+
+function describe(f: C64uFile, p: Plan): string {
+  if (p.kind === 'prg') return `Running ${f.name}`;
+  if (p.kind === 'crt') return `Cartridge ${f.name} started`;
+  if (p.kind === 'sid') return `Playing ${f.name} (song ${(f.sidSong ?? 0) + 1})`;
+  return p.boot ? `${f.name} on drive A, running "${p.boot.name}"` : `${f.name} on drive A, machine reset`;
+}
+
+// ---------------------------------------------------------------------------
+// FTP first. On C64U firmware 1.1.0 every upload in a REST request body (POST
+// runners:* / drives:mount) leaves a /Temp/tempNNNN copy that is never deleted;
+// after ~230 sends the RAM disk is full and every send fails until a power
+// cycle. Starting a file by path (PUT runners:<runner>?file=, PUT
+// drives/a:mount?image=) leaves nothing, so the file goes up by FTP to
+// /Temp/emu_<send|boot>_<a|b>.<ext> first. The a/b set alternates per send, so
+// an upload never overwrites the disk image that is still mounted, and /Temp
+// holds at most two of each. Any FTP failure (FTP service off, password,
+// time-out) sends that file the old way and skips FTP for 60 seconds.
+// Same scheme as C64 Dev Machine (scr_c64u_send_file), with its own file names.
+
+class FtpFailed extends Error {}
+
+let ftpSet: 'a' | 'b' = 'b';
+let ftpRetryAt = 0;
+
+async function sendByFtp(t: C64uTarget, f: C64uFile, p: Plan): Promise<void> {
+  ftpSet = ftpSet === 'a' ? 'b' : 'a';
+  const remote = `/Temp/emu_send_${ftpSet}.${p.kind}`;
+  const bootRemote = `/Temp/emu_boot_${ftpSet}.prg`;
+  const files = [{ path: remote, data: p.data }];
+  if (p.boot) files.push({ path: bootRemote, data: p.boot.data });
+  // FTP failures are C64uErrors tagged ftp, so the caller can fall back
+  try {
+    await window.host.c64uFtpPut({ ip: t.ip, password: t.password || undefined, files, timeoutMs: 15000 });
+  } catch (e) {
+    throw new FtpFailed(String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, ''));
+  }
+  if (p.kind === 'd64' || p.kind === 'g64') {
+    await rest(t, 'PUT', `/v1/drives/a:mount?image=${q(remote)}&type=${p.kind}&mode=readwrite`);
+    if (p.boot) await rest(t, 'PUT', `/v1/runners:run_prg?file=${q(bootRemote)}`);
+    else await rest(t, 'PUT', '/v1/machine:reset');
+  } else {
+    const song = p.kind === 'sid' ? `&songnr=${(f.sidSong ?? 0) + 1}` : '';
+    await rest(t, 'PUT', `/v1/runners:${RUNNER[p.kind]}?file=${q(remote)}${song}`);
+  }
+}
+
+
+/** The old way: the file in the body of a POST (leaves a temp file on firmware 1.1.0). */
+async function sendByPost(t: C64uTarget, f: C64uFile, p: Plan): Promise<void> {
+  if (p.kind === 'd64' || p.kind === 'g64') {
+    const form = mountForm(p.data, p.kind);
+    await rest(t, 'POST', '/v1/drives/a:mount', form.body, form.contentType, 30000);
+    if (p.boot) await rest(t, 'POST', '/v1/runners:run_prg', p.boot.data, OCTET);
+    else await rest(t, 'PUT', '/v1/machine:reset');
+  } else {
+    const song = p.kind === 'sid' ? `?songnr=${(f.sidSong ?? 0) + 1}` : '';
+    await rest(t, 'POST', `/v1/runners:${RUNNER[p.kind]}${song}`, p.data, OCTET);
+  }
+}
 
 /**
  * Send a file to the Ultimate and start it there. Resolves to a short
  * description of what was done; throws a C64uError with a readable reason.
  */
 export async function c64uSend(t: C64uTarget, f: C64uFile): Promise<string> {
-  const kind = detectMedia(f.name, f.data);
-  switch (kind) {
-    case 'prg':
-      await rest(t, 'POST', '/v1/runners:run_prg', prgData(f.data), OCTET);
-      return `Running ${f.name}`;
-    case 't64':
-      await rest(t, 'POST', '/v1/runners:run_prg', t64ToPrg(f.data), OCTET);
-      return `Running ${f.name}`;
-    case 'crt':
-      await rest(t, 'POST', '/v1/runners:run_crt', f.data, OCTET);
-      return `Cartridge ${f.name} started`;
-    case 'sid': {
-      const song = (f.sidSong ?? 0) + 1;
-      await rest(t, 'POST', `/v1/runners:sidplay?songnr=${song}`, f.data, OCTET);
-      return `Playing ${f.name} (song ${song})`;
+  const p = plan(f);
+  if (Date.now() >= ftpRetryAt) {
+    try {
+      await sendByFtp(t, f, p);
+      return describe(f, p);
+    } catch (e) {
+      if (!(e instanceof FtpFailed)) throw e;
+      ftpRetryAt = Date.now() + 60000;
+      console.warn('C64U FTP failed, sending the old way:', e.message);
+      await sendByPost(t, f, p);
+      return `${describe(f, p)} (FTP failed: ${e.message}; sent the old way)`;
     }
-    case 'd64': case 'g64': {
-      const form = mountForm(f.data, kind);
-      await rest(t, 'POST', '/v1/drives/a:mount', form.body, form.contentType, 30000);
-      const boot = kind === 'd64' ? firstPrg(f.data) : null;
-      if (boot) {
-        await rest(t, 'POST', '/v1/runners:run_prg', boot.data, OCTET);
-        return `${f.name} on drive A, running "${boot.name}"`;
-      }
-      await rest(t, 'PUT', '/v1/machine:reset');
-      return `${f.name} on drive A, machine reset`;
-    }
-    case 'tap': throw new C64uError('Tape images cannot be sent to the Ultimate');
-    case 'bin': throw new C64uError('Raw .bin cartridges cannot be sent: use a .crt');
-    default: throw new C64uError(`Cannot send ${f.name} to the Ultimate`);
   }
+  await sendByPost(t, f, p);
+  return describe(f, p);
 }

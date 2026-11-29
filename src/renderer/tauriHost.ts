@@ -61,6 +61,16 @@ if (T && !(window as unknown as { host?: HostApi }).host) {
       if (r.contentType) h['x-ctype'] = encodeURIComponent(r.contentType);
       return invoke('c64u_request', r.body ?? new Uint8Array(0), { headers: h });
     },
+    c64uFtpPut: async (r) => {
+      // one raw body: the files back to back; x-files = JSON [[path, length], ...]
+      const total = r.files.reduce((a, f) => a + f.data.length, 0);
+      const body = new Uint8Array(total);
+      let o = 0;
+      for (const f of r.files) { body.set(f.data, o); o += f.data.length; }
+      const h: Record<string, string> = { 'x-ip': encodeURIComponent(r.ip), 'x-files': encodeURIComponent(JSON.stringify(r.files.map((f) => [f.path, f.data.length]))), 'x-timeout': String(r.timeoutMs ?? 15000) };
+      if (r.password) h['x-password'] = encodeURIComponent(r.password);
+      await invoke('c64u_ftp_put', body, { headers: h });
+    },
     onBinmon: (cb) => { void T.event.listen('binmon', (e) => cb(e.payload)); },
   } as HostApi;
   (window as unknown as { host: HostApi }).host = api;

@@ -582,6 +582,78 @@ async fn c64u_request(request: Request<'_>) -> Result<HttpReply, String> {
     }).await.map_err(|e| e.to_string())?
 }
 
+/// FTP upload of files to a C64 Ultimate, one session (USER anonymous / PASS
+/// <network password>, TYPE I, PASV + STOR per file, SIZE check). The data
+/// socket is shut down for writing after the file so all of it is sent before
+/// the close. Mirrors 'c64u:ftpPut' in src/main/main.ts.
+#[tauri::command]
+async fn c64u_ftp_put(request: Request<'_>) -> Result<(), String> {
+    let hd = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(percent_decode);
+    let ip = hd("x-ip").ok_or("missing x-ip")?;
+    let password = hd("x-password").unwrap_or_default();
+    let list: Vec<(String, usize)> = serde_json::from_str(&hd("x-files").ok_or("missing x-files")?).map_err(|e| e.to_string())?;
+    let timeout = std::time::Duration::from_millis(hd("x-timeout").and_then(|s| s.parse().ok()).unwrap_or(15000));
+    let body: Vec<u8> = match request.body() { InvokeBody::Raw(d) => d.clone(), _ => vec![] };
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let host = ip.trim().trim_start_matches("http://").split(|c| c == ':' || c == '/').next().unwrap_or("").to_string();
+        let conn = |port: u16| -> Result<TcpStream, String> {
+            let sa = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)).map_err(|e| e.to_string())?.next().ok_or("Bad address")?;
+            let s = TcpStream::connect_timeout(&sa, timeout).map_err(|e| format!("FTP: {e}"))?;
+            s.set_read_timeout(Some(timeout)).ok();
+            s.set_write_timeout(Some(timeout)).ok();
+            Ok(s)
+        };
+        let mut ctrl = conn(21)?;
+        let mut rx: Vec<u8> = vec![];
+        // the last line of the next reply ("nnn text")
+        let mut reply = |ctrl: &mut TcpStream| -> Result<String, String> {
+            loop {
+                while let Some(i) = rx.iter().position(|&b| b == b'\n') {
+                    let line: Vec<u8> = rx.drain(..=i).collect();
+                    let line = String::from_utf8_lossy(&line).trim_end().to_string();
+                    let b = line.as_bytes();
+                    if b.len() >= 4 && b[..3].iter().all(|c| c.is_ascii_digit()) && b[3] == b' ' { return Ok(line); }
+                }
+                let mut tmp = [0u8; 1024];
+                let n = ctrl.read(&mut tmp).map_err(|_| "FTP: no answer".to_string())?;
+                if n == 0 { return Err("FTP: connection closed".into()); }
+                rx.extend_from_slice(&tmp[..n]);
+            }
+        };
+        let code = |l: &str| l.get(..3).and_then(|c| c.parse::<u32>().ok()).unwrap_or(0);
+        let expect = |l: String, ok: &[u32]| if ok.contains(&code(&l)) { Ok(l) } else { Err(format!("FTP: {l}")) };
+        let cmd = |ctrl: &mut TcpStream, c: &str, reply: &mut dyn FnMut(&mut TcpStream) -> Result<String, String>| -> Result<String, String> {
+            ctrl.write_all(format!("{c}\r\n").as_bytes()).map_err(|e| e.to_string())?;
+            reply(ctrl)
+        };
+        expect(reply(&mut ctrl)?, &[220])?;
+        let l = expect(cmd(&mut ctrl, "USER anonymous", &mut reply)?, &[230, 331])?;
+        if code(&l) == 331 { expect(cmd(&mut ctrl, &format!("PASS {password}"), &mut reply)?, &[230, 202])?; }
+        expect(cmd(&mut ctrl, "TYPE I", &mut reply)?, &[200])?;
+        let mut off = 0;
+        for (path, len) in list {
+            let data = body.get(off..off + len).ok_or("bad file list")?;
+            off += len;
+            let p = expect(cmd(&mut ctrl, "PASV", &mut reply)?, &[227])?;
+            let nums: Vec<u16> = p.split(|c| c == '(' || c == ')').nth(1).unwrap_or("").split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            if nums.len() != 6 { return Err("FTP: bad PASV reply".into()); }
+            let mut ds = conn(nums[4] * 256 + nums[5])?;
+            expect(cmd(&mut ctrl, &format!("STOR {path}"), &mut reply)?, &[150, 125])?;
+            ds.write_all(data).map_err(|e| format!("FTP upload: {e}"))?;
+            ds.shutdown(std::net::Shutdown::Write).ok();
+            drop(ds);
+            expect(reply(&mut ctrl)?, &[226, 250])?;
+            let size = cmd(&mut ctrl, &format!("SIZE {path}"), &mut reply)?;
+            if code(&size) == 213 {
+                let have: usize = size[4..].trim().parse().unwrap_or(len);
+                if have != len { return Err(format!("FTP: {path} arrived short ({have} of {len} bytes)")); }
+            }
+        }
+        let _ = ctrl.write_all(b"QUIT\r\n");
+        Ok(())
+    }).await.map_err(|e| e.to_string())?
+}
+
 fn send_launch(app: &AppHandle, a: LaunchArgs) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -622,7 +694,7 @@ fn main() {
             roms_find, roms_palettes, open_file, save_file, choose_dir, read_file, read_text, write_file,
             list_dir, join_path, dirname, home_dir, user_data_dir, app_args, settings_load, settings_save,
             toggle_fullscreen, set_title, toggle_devtools, capture_config, capture_log, capture_eval, capture_quit,
-            binmon_listen, binmon_send, c64u_request
+            binmon_listen, binmon_send, c64u_request, c64u_ftp_put
         ])
         .build(tauri::generate_context!())
         .expect("error while building C64EMUL8R")
