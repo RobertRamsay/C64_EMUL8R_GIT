@@ -55,7 +55,7 @@ export interface Settings {
   /** device: address of a real C64 Ultimate for "Send to C64 Ultimate" (blank = not set), password: its network password */
   ultimate: { browseDir: string; device: string; password: string };
   /** dbgBottom: height of the debugger's bottom panel in px (0 = default) */
-  ui: { debugger: boolean; lastDir: string; recent: string[]; heatmap: boolean; spriteBounds: boolean; autoSymbols: boolean; symbolPath: string; history: boolean; binaryMonitor: boolean; mcpLink: boolean; dbgBottom: number; frameDir: string; frameSkipMoved: boolean; frameAutoCrop: boolean; frameIsolate: number; engineNotice: string };
+  ui: { debugger: boolean; lastDir: string; recent: string[]; heatmap: boolean; spriteBounds: boolean; autoSymbols: boolean; symbolPath: string; panelSizes: string; notesWidth: number; history: boolean; binaryMonitor: boolean; mcpLink: boolean; dbgBottom: number; frameDir: string; frameSkipMoved: boolean; frameAutoCrop: boolean; frameIsolate: number; engineNotice: string };
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -74,7 +74,7 @@ export const DEFAULT_SETTINGS: Settings = {
     autofireHz: 8,
   },
   ultimate: { browseDir: '', device: '', password: '' },
-  ui: { debugger: false, lastDir: '', recent: [], heatmap: false, spriteBounds: false, autoSymbols: false, symbolPath: '', history: true, binaryMonitor: false, mcpLink: false, dbgBottom: 0, frameDir: '', frameSkipMoved: true, frameAutoCrop: false, frameIsolate: 1, engineNotice: '' },
+  ui: { debugger: false, lastDir: '', recent: [], heatmap: false, spriteBounds: false, autoSymbols: false, symbolPath: '', panelSizes: '', notesWidth: 0, history: true, binaryMonitor: false, mcpLink: false, dbgBottom: 0, frameDir: '', frameSkipMoved: true, frameAutoCrop: false, frameIsolate: 1, engineNotice: '' },
 };
 
 // a copy of plain settings data (not structuredClone: macOS WebKit before Safari 15.4 lacks it and startup failed there)

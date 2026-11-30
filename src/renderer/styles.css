@@ -395,3 +395,14 @@ input[type=range] { accent-color: var(--accent); }
 .notes-body .notes-text { min-height: 80px; }
 .dl .cmt .note { color: #e8c26a; }
 .disasm-split .disasm-listing, .notes-text { height: auto; padding: 6px 8px; }
+
+/* Expanded panels: resize from the corner, move by the title bar, maximise */
+.modal.debugger-breakout { resize: both; overflow: hidden; min-width: 520px; min-height: 320px; max-width: 98vw; max-height: 96vh; }
+.modal.debugger-breakout.placed { position: fixed; }
+.modal.debugger-breakout.maximised { left: 1vw !important; top: 2vh !important; width: 98vw !important; height: 96vh !important; resize: none; }
+.modal-head.movable { cursor: move; user-select: none; gap: 8px; }
+.modal-head.movable button { cursor: pointer; }
+.split-handle { flex: 0 0 6px; margin: 10px 2px; border-radius: 3px; cursor: col-resize; background: var(--line); }
+.split-handle:hover { background: var(--accent); }
+.disasm-split .notes-pane { margin-left: 0; }
+.heat-expanded canvas { width: auto; }

@@ -195,15 +195,80 @@ export class DebuggerUI {
 
   private breakout(title: string, body: HTMLElement, onClose?: () => void, tall = true): () => void {
     const focus = document.activeElement as HTMLElement | null;
-    const close = () => { back.remove(); onClose?.(); focus?.focus(); };
+    let observer: ResizeObserver | undefined;
+    const close = () => { observer?.disconnect(); back.remove(); onClose?.(); focus?.focus(); };
     const dismiss = btn('Close', { cls: 'small', onClick: close });
-    const back = h('div', { class: 'modal-back', onMousedown: (e: MouseEvent) => { if (e.target === back) close(); } },
-      h('div', { class: tall ? 'modal debugger-breakout' : 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-        h('div', { class: 'modal-head' }, h('h2', {}, title), dismiss), body));
+    const head = h('div', { class: 'modal-head' }, h('h2', {}, title));
+    const modal = h('div', { class: tall ? 'modal debugger-breakout' : 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, head, body);
+    const back = h('div', { class: 'modal-back', onMousedown: (e: MouseEvent) => { if (e.target === back) close(); } }, modal);
     back.addEventListener('close', close);
+    if (tall) this.makeResizable(modal, head);
+    head.append(dismiss);
     document.getElementById('modal-root')!.append(back);
+    if (tall) observer = this.placePanel(title, modal);
     dismiss.focus();
     return close;
+  }
+
+  /** sizes of the expanded panels by title, as the user left them */
+  private panelSizes(): Record<string, [number, number]> {
+    try { return JSON.parse(this.app.settings.ui.panelSizes || '{}'); } catch { return {}; }
+  }
+
+  /** Maximise button, double-click on the title bar, and dragging the title bar to move the panel */
+  private makeResizable(modal: HTMLElement, head: HTMLElement): void {
+    const max = btn('Maximise', { cls: 'small', title: 'Fill the window (or double-click the title bar). Drag the bottom-right corner to resize.' });
+    const toggle = () => {
+      const on = modal.classList.toggle('maximised');
+      max.textContent = on ? 'Restore' : 'Maximise';
+    };
+    max.addEventListener('click', toggle);
+    head.append(max);
+    head.addEventListener('dblclick', (e) => { if (!(e.target as HTMLElement).closest('button')) toggle(); });
+    head.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest('button') || modal.classList.contains('maximised')) return;
+      e.preventDefault();
+      const r = modal.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+      const move = (m: MouseEvent) => {
+        modal.style.left = `${Math.min(innerWidth - 80, Math.max(-r.width + 120, m.clientX - dx))}px`;
+        modal.style.top = `${Math.min(innerHeight - 40, Math.max(0, m.clientY - dy))}px`;
+      };
+      const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); };
+      addEventListener('mousemove', move);
+      addEventListener('mouseup', up);
+    });
+    head.classList.add('movable');
+  }
+
+  /** Opens the panel at its remembered size, centred, pinned so resizing grows it right and down; saves new sizes. */
+  private placePanel(title: string, modal: HTMLElement): ResizeObserver {
+    const saved = this.panelSizes()[title];
+    if (saved) {
+      modal.style.width = `${Math.min(saved[0], innerWidth * 0.98)}px`;
+      modal.style.height = `${Math.min(saved[1], innerHeight * 0.96)}px`;
+    }
+    const r = modal.getBoundingClientRect();
+    modal.style.width = `${r.width}px`;
+    modal.style.height = `${r.height}px`;
+    modal.style.left = `${Math.max(0, (innerWidth - r.width) / 2)}px`;
+    modal.style.top = `${Math.max(0, (innerHeight - r.height) / 2)}px`;
+    modal.classList.add('placed');
+    const start = `${Math.round(r.width)}x${Math.round(r.height)}`;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new ResizeObserver(() => {
+      if (modal.classList.contains('maximised')) return;
+      const w = Math.round(modal.offsetWidth), h = Math.round(modal.offsetHeight);
+      if (`${w}x${h}` === start) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const sizes = this.panelSizes();
+        sizes[title] = [w, h];
+        this.app.settings.ui.panelSizes = JSON.stringify(sizes);
+        this.app.persist();
+      }, 400);
+    });
+    observer.observe(modal);
+    return observer;
   }
 
   // -------------------------------------------------------------- disasm
@@ -398,8 +463,26 @@ export class DebuggerUI {
         btn('Save as...', { cls: 'small', title: 'Export the notes as a text file', onClick: () => void this.exportNotes() })),
       notesArea,
       h('div', { class: 'hint' }, 'Saved automatically for this program. A line like "$0340 | lives" shows as a comment in the disassembly.'));
-    const body = h('div', { class: 'debugger-breakout-body' }, form, findBar,
-      h('div', { class: 'disasm-split' }, code, notesPane));
+    const divider = h('div', { class: 'split-handle', title: 'Drag to resize the notes' });
+    const split = h('div', { class: 'disasm-split' }, code, divider, notesPane);
+    const notesWidth = (w: number) => {
+      const max = Math.max(200, split.clientWidth - 320);
+      notesPane.style.flex = `0 0 ${Math.round(Math.min(max, Math.max(180, w)))}px`;
+    };
+    if (this.app.settings.ui.notesWidth > 0) notesWidth(this.app.settings.ui.notesWidth);
+    divider.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      const move = (m: MouseEvent) => notesWidth(split.getBoundingClientRect().right - m.clientX - 10);
+      const up = () => {
+        removeEventListener('mousemove', move); removeEventListener('mouseup', up);
+        this.app.settings.ui.notesWidth = Math.round(notesPane.getBoundingClientRect().width);
+        this.app.persist();
+      };
+      addEventListener('mousemove', move);
+      addEventListener('mouseup', up);
+    });
+    divider.addEventListener('dblclick', () => { notesPane.style.flex = ''; this.app.settings.ui.notesWidth = 0; this.app.persist(); });
+    const body = h('div', { class: 'debugger-breakout-body' }, form, findBar, split);
     body.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); find.focus(); find.select(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') { e.preventDefault(); repl.focus(); repl.select(); }
@@ -873,7 +956,16 @@ export class DebuggerUI {
     const heatwrap = h('div', { class: 'heatwrap' }, canvas, info);
     let close: (() => void) | undefined;
     const expand = () => {
-      close = this.breakout('Live memory map', h('div', { class: 'heat-expanded' }, canvas, info), () => {
+      const box = h('div', { class: 'heat-expanded' }, canvas, info);
+      // the map stays square and as large as the panel allows
+      const fit = new ResizeObserver(() => {
+        const side = Math.max(128, Math.floor(Math.min(box.clientWidth - 24, box.clientHeight - info.offsetHeight - 32)));
+        canvas.style.width = canvas.style.height = `${side}px`;
+      });
+      fit.observe(box);
+      close = this.breakout('Live memory map', box, () => {
+        fit.disconnect();
+        canvas.style.width = canvas.style.height = '';
         heatwrap.append(canvas, info);
         close = undefined;
       });
