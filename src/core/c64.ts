@@ -774,6 +774,12 @@ export class C64 implements CpuBus, VicMemory {
     return false;
   }
 
+  /** the part of a condition evalCondition can't read (it treats those as true), or undefined if all is fine */
+  static conditionError(cond: string): string | undefined {
+    return cond.split('&&').map((p) => p.trim()).find((p) => !/^([A-Z]+|@\$?[0-9A-F]+)\s*(==|!=|<=|>=|<|>|=)\s*(\$[0-9A-F]+|%[01]+|\d+)$/i.test(p) ||
+      !/^(A|X|Y|SP|S|P|RL|RASTER|CY|V|VALUE|PC|@.*)$/i.test(p.split(/[=!<>]/)[0].trim()));
+  }
+
   /** Very small condition language: REG op VALUE [&& ...], REG in A X Y SP P RL(raster) CY(cycle) V(value) */
   evalCondition(cond: string, value: number): boolean {
     const regs: Record<string, number> = {
@@ -954,8 +960,12 @@ export class C64 implements CpuBus, VicMemory {
   }
   stepOut(): void { this.stepOutSp = this.cpu.s; }
 
+  /** RAM bytes held at a value (debugger "freeze"): written back at the end of every frame */
+  freezes = new Map<number, number>();
+
   private endOfFrame(): void {
     this.frameCount++;
+    if (this.freezes.size) for (const [a, v] of this.freezes) this.ram[a] = v;
     this.kernalDiskLoad = this.kernalLoadSamples * 2 > this.loadSamples;
     this.loadSamples = this.kernalLoadSamples = 0;
     this.syncSid();

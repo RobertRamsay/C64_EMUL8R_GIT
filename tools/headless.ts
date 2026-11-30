@@ -821,6 +821,22 @@ async function testTextMonitor(): Promise<void> {
     check('snapshot diff runs, joined gaps, skip', JSON.stringify(diffRuns(d1, d2)) === '[{"start":3,"end":4},{"start":9,"end":9},{"start":20,"end":20}]' &&
       diffRuns(d1, d2, 4).length === 2 && diffRuns(d1, d2, 0, (a) => a === 20).length === 2);
   }
+  {
+    const cf = machine(false);
+    cf.ram.set([0xce, 0x40, 0x03, 0x4c, 0x00, 0xc0], 0xc000); // DEC $0340 : JMP $C000
+    cf.ram[0x0340] = 3; cf.cpu.pc = 0xc000;
+    cf.freezes.set(0x0340, 3);
+    runFrames(cf, 2);
+    const held = cf.ram[0x0340];
+    cf.freezes.clear();
+    const bp = cf.addBreakpoint('write', 0x0340, 0x0340, 'V==$10');
+    let stop = '';
+    try { runFrames(cf, 1); } catch (e) { stop = (e as Error).message; }
+    const stoppedAt = cf.ram[0x0340];
+    check('freeze holds a byte each frame; conditional write watchpoint stops on the value', held === 3 && stoppedAt === 0x10 && stop.includes('"value":16') &&
+      C64.conditionError('V==0') === undefined && C64.conditionError('V==FF') === 'V==FF' && C64.conditionError('Q==1') === 'Q==1' &&
+      C64.conditionError('A==$20 && RL>100') === undefined, `held ${held} stopped ${stoppedAt.toString(16)} hits ${bp.hits}`);
+  }
   c.labels.set(0xffff, 'test_label');
   const listing = disassemblyRange((a) => c.ram[a], c.labels, 0xffff, 0);
   check('expanded disassembly crosses the address boundary with labels', listing.next === 1 &&

@@ -420,3 +420,7 @@ input[type=range] { accent-color: var(--accent); }
 .xref .ad { color: var(--silver-hi); }
 .xref .kind { color: #9fb7d9; }
 .xref .cmt { color: #e8c26a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.watch-table .inp.cond { width: 110px; font-family: var(--mono); }
+.watch-table .inp.cond.bad { border-color: #e66; }
+.watch-table .watch-value { cursor: text; }
+.watch-table .watch-value:hover { text-decoration: underline dotted; }

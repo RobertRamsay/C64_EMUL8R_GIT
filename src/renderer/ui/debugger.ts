@@ -4,6 +4,7 @@
 // SID scopes, CIA state, 1541 drive CPU and breakpoint management.
 
 import type { App } from '../app';
+import { C64 } from '../../core/c64';
 import { disassemble, findPrevInstr, hex2, hex4, opLength } from '../../core/disasm';
 import { Monitor, disassemblyRange, historyLines, petsciiChar } from '../../core/monitor';
 import { type Notes, emptyNotes, lineNote, notesFileName, parseNotes, regionAt } from '../../core/notes';
@@ -30,7 +31,7 @@ export class DebuggerUI {
   private memAddr = 0x0800;
   private memBank = 'cpu';
   private memPrev = new Uint8Array(0x10000);
-  private watches = new Map<number, { size: ValueSize; value: number; previous?: number }>();
+  private watches = new Map<number, { size: ValueSize; value: number; previous?: number; cond?: string; frozen?: boolean }>();
   private watchKind: 'write' | 'read' | 'access' = 'write';
   private ramSearch?: { size: ValueSize; snapshot: Uint8Array; candidates: number[]; history: { candidates: number[]; snapshot: Uint8Array }[] };
   private ramMatches?: number[];
@@ -1084,7 +1085,7 @@ export class DebuggerUI {
     value.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') this.filterRam(); });
     el.append(form, h('div', { class: 'panel-body' },
       h('table', { class: 'kv watch-table' }, h('thead', {},
-        h('tr', {}, ...['Address', 'Label / note', 'Size', 'Value', 'Previous', 'CPU watchpoint', ''].map((label) => h('th', {}, label)))),
+        h('tr', {}, ...['Address', 'Label / note', 'Size', 'Value', 'Previous', 'Freeze', 'CPU watchpoint', ''].map((label) => h('th', {}, label)))),
         this.els.watchRows),
       h('div', { class: 'sect-title' }, 'Find RAM values'),
       h('div', { class: 'row' }, btn('New search', { cls: 'small', title: 'Start again from all addresses, taking a snapshot now', onClick: newSearch }),
@@ -1104,34 +1105,104 @@ export class DebuggerUI {
     void this.saveWatches();
   }
 
+  /** the watch's own CPU watchpoint (same access kind and bytes; its condition may differ) */
   private watchpoint(addr: number, size: ValueSize) {
     const end = (addr + size - 1) & 0xffff;
     return this.app.c64.breakpoints.find((b) =>
-      !b.temporary && !b.condition && b.kind === this.watchKind && b.start === addr && b.end === end);
+      !b.temporary && b.kind === this.watchKind && b.start === addr && b.end === end);
+  }
+
+  /** frozen watches hold their bytes in the core's freeze table */
+  private syncFreeze(addr: number, w: { size: ValueSize; value: number; frozen?: boolean }): void {
+    const f = this.app.c64.freezes;
+    for (let i = 0; i < w.size; i++) {
+      const a = (addr + i) & 0xffff;
+      if (w.frozen) { const v = (w.value >> (8 * i)) & 0xff; f.set(a, v); this.app.c64.ram[a] = v; } else f.delete(a);
+    }
   }
 
   private renderWatchRows(): void {
     if (!this.els.watchRows?.isConnected) return;
     const rows = clear(this.els.watchRows);
+    const c = this.app.c64;
     for (const [addr, w] of this.watches) {
       const toggle = btn('Add', { cls: 'small', onClick: () => {
-        const c = this.app.c64;
         const bp = this.watchpoint(addr, w.size);
         if (bp?.enabled) c.removeBreakpoint(bp.id);
-        else if (bp) { bp.enabled = true; c.rebuildBpFlags(); }
-        else c.addBreakpoint(this.watchKind, addr, (addr + w.size - 1) & 0xffff);
+        else if (bp) { bp.enabled = true; bp.condition = w.cond || undefined; c.rebuildBpFlags(); }
+        else c.addBreakpoint(this.watchKind, addr, (addr + w.size - 1) & 0xffff, w.cond || undefined);
         this.updateWatch();
       } });
+      // "break if": the watchpoint only stops when this holds (V = the value read or written)
+      const cond = h('input', { class: 'inp cond', placeholder: 'V==0', value: w.cond ?? '', spellcheck: false,
+        title: 'Stop only when this is true. V is the byte read or written; also A X Y SP P PC RL(raster) CY(cycle), @addr. Join with &&. Hex as $FF.' }) as HTMLInputElement;
+      const applyCond = () => {
+        const text = cond.value.trim();
+        const bad = text ? C64.conditionError(text) : undefined;
+        cond.classList.toggle('bad', !!bad);
+        if (bad) { toast(`Condition not understood: "${bad}" (try V==0, V<$03, A==$20 && RL>100)`, true); return; }
+        w.cond = text || undefined;
+        const bp = this.watchpoint(addr, w.size);
+        if (bp) bp.condition = w.cond;
+        void this.saveWatches();
+      };
+      cond.addEventListener('change', applyCond);
+      cond.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') cond.blur(); });
+      cond.addEventListener('keyup', (e) => e.stopPropagation());
+      const freeze = h('input', { type: 'checkbox', checked: !!w.frozen, title: 'Hold this value: written back every frame (like a trainer)' }) as HTMLInputElement;
+      freeze.addEventListener('change', () => {
+        w.frozen = freeze.checked;
+        w.value = readValue(c.ram, addr, w.size);
+        this.syncFreeze(addr, w);
+        void this.saveWatches();
+      });
+      const value = h('td', { class: 'watch-value', title: 'Click to change the value in RAM' });
+      value.addEventListener('click', () => this.editWatchValue(addr, w, value));
       rows.append(h('tr', { 'data-addr': addr },
-        h('td', {}, '$' + hex4(addr)), h('td'), h('td', {}, w.size === 2 ? 'word' : 'byte'), h('td'), h('td'), h('td', {}, toggle),
+        h('td', {}, '$' + hex4(addr)), h('td'), h('td', {}, w.size === 2 ? 'word' : 'byte'), value, h('td'),
+        h('td', {}, h('label', { class: 'chk' }, freeze, 'freeze')),
+        h('td', {}, toggle, ' if ', cond),
         h('td', {}, btn('Refs', { cls: 'small', title: 'Instructions that use this address', onClick: () => this.showReferences(addr) }), ' ', btn('Remove watch', { cls: 'small', onClick: () => {
+          w.frozen = false;
+          this.syncFreeze(addr, w);
           this.watches.delete(addr);
           this.renderWatchRows();
           void this.saveWatches();
         } }))));
     }
-    if (!this.watches.size) rows.append(h('tr', {}, h('td', { colspan: '7', class: 'hint' }, 'No watches yet: add an address above, or a search match below.')));
+    if (!this.watches.size) rows.append(h('tr', {}, h('td', { colspan: '8', class: 'hint' }, 'No watches yet: add an address above, or a search match below.')));
     this.updateWatch();
+  }
+
+  /** in-place editor for a watch value: decimal or $hex, written to RAM (and to the freeze) */
+  private editWatchValue(addr: number, w: { size: ValueSize; value: number; frozen?: boolean }, cell: HTMLElement): void {
+    if (cell.querySelector('input')) return;
+    const input = h('input', { class: 'inp hex', value: w.size === 2 ? '$' + hex4(w.value) : '$' + hex2(w.value), style: 'text-transform:none;width:80px' }) as HTMLInputElement;
+    clear(cell).append(input);
+    input.focus(); input.select();
+    const done = (save: boolean) => {
+      if (save) {
+        const t = input.value.trim();
+        const v = /^\$[0-9a-f]+$/i.test(t) ? parseInt(t.slice(1), 16) : /^\d+$/.test(t) ? parseInt(t, 10) : NaN;
+        if (isNaN(v) || v > (w.size === 2 ? 0xffff : 0xff)) { toast(`Enter 0-${w.size === 2 ? '65535' : '255'} or $hex`, true); return; }
+        const ram = this.app.c64.ram;
+        ram[addr] = v & 0xff;
+        if (w.size === 2) ram[(addr + 1) & 0xffff] = v >> 8;
+        w.value = v;
+        if (w.frozen) this.syncFreeze(addr, w);
+      }
+      cell.textContent = this.watchText(w.value, w.size);
+      this.refresh(true);
+    };
+    input.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') done(true); else if (e.key === 'Escape') done(false); });
+    input.addEventListener('keyup', (e) => e.stopPropagation());
+    input.addEventListener('blur', () => { if (input.isConnected) done(false); });
+  }
+
+  private heldValue(addr: number, size: ValueSize): number | undefined {
+    const f = this.app.c64.freezes, lo = f.get(addr);
+    if (lo === undefined) return undefined;
+    return size === 1 ? lo : lo | ((f.get((addr + 1) & 0xffff) ?? 0) << 8);
   }
 
   /** "$03 (3)" or "$1234 (4660)" */
@@ -1147,10 +1218,15 @@ export class DebuggerUI {
       const addr = Number(row.dataset.addr), watch = this.watches.get(addr);
       if (!watch) continue;
       row.cells[1].textContent = c.labels.get(addr) ?? this.noteMap.within.get(addr) ?? '';
-      row.cells[3].textContent = this.watchText(watch.value, watch.size);
+      if (!row.cells[3].querySelector('input')) {
+        // a frozen value is put back at the end of each frame; stopped mid-frame it can differ
+        const held = watch.frozen ? this.heldValue(addr, watch.size) : undefined;
+        row.cells[3].textContent = this.watchText(watch.value, watch.size) +
+          (held === undefined ? '' : held === watch.value ? ' ❄' : ` ❄ held at ${this.watchText(held, watch.size)} each frame`);
+      }
       row.cells[4].textContent = this.watchText(watch.previous, watch.size);
       const bp = this.watchpoint(addr, watch.size);
-      row.cells[5].firstElementChild!.textContent = bp?.enabled ? 'Remove' : bp ? 'Enable' : 'Add';
+      row.cells[6].firstElementChild!.textContent = bp?.enabled ? 'Remove' : bp ? 'Enable' : 'Add';
     }
   }
 
@@ -1204,13 +1280,18 @@ export class DebuggerUI {
   private watchFile(): string { return this.notesFile.replace(/\.txt$/, '.watches.json'); }
 
   private async loadWatches(): Promise<void> {
+    // the previous program's frozen bytes are let go
+    for (const [addr, w] of this.watches) if (w.frozen) this.syncFreeze(addr, { ...w, frozen: false });
     this.watches.clear();
     const text = await window.host.readText(this.watchFile()).catch(() => '');
     try {
-      for (const w of JSON.parse(text || '[]') as { addr: number; size: ValueSize }[]) {
+      for (const w of JSON.parse(text || '[]') as { addr: number; size: ValueSize; cond?: string; frozen?: number }[]) {
         if (Number.isInteger(w.addr) && w.addr >= 0 && w.addr <= 0xffff) {
           const size: ValueSize = w.size === 2 ? 2 : 1;
-          this.watches.set(w.addr, { size, value: readValue(this.app.c64.ram, w.addr, size) });
+          const frozen = typeof w.frozen === 'number';
+          const entry = { size, value: frozen ? w.frozen! : readValue(this.app.c64.ram, w.addr, size), cond: typeof w.cond === 'string' ? w.cond : undefined, frozen };
+          this.watches.set(w.addr, entry);
+          if (frozen) this.syncFreeze(w.addr, entry);
         }
       }
     } catch { /* a damaged file just gives no watches */ }
@@ -1219,7 +1300,7 @@ export class DebuggerUI {
 
   private async saveWatches(): Promise<void> {
     if (!this.notesFile) return;
-    const list = [...this.watches].map(([addr, w]) => ({ addr, size: w.size }));
+    const list = [...this.watches].map(([addr, w]) => ({ addr, size: w.size, ...(w.cond ? { cond: w.cond } : {}), ...(w.frozen ? { frozen: this.heldValue(addr, w.size) ?? w.value } : {}) }));
     try { await window.host.writeFile(this.watchFile(), new TextEncoder().encode(JSON.stringify(list, null, 1))); }
     catch (e) { toast('Could not save watches: ' + (e as Error).message, true); }
   }
