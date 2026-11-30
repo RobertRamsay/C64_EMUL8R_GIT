@@ -2,7 +2,8 @@
 
 import type { C64 } from './c64';
 import { assemble, disassemble, hex2, hex4, parseNumber } from './disasm';
-import { type Notes, lineNote } from './notes';
+import { type Notes, lineNote, regionAt } from './notes';
+import { dataLine } from './source';
 
 export interface MonitorHost {
   /** resume emulation */
@@ -64,9 +65,17 @@ export function disassemblyRange(peek: (addr: number) => number, labels: Readonl
   let offset = 0;
   for (let i = 0; offset < length && i < limit; i++) {
     const addr = (start + offset) & 0xffff;
-    const d = disassemble(peek, addr, (a) => labels.get(a));
     const label = labels.get(addr);
     if (label) lines.push(`${label}:`);
+    const region = notes && regionAt(notes, addr);
+    if (region) {
+      const dl = dataLine(peek, addr, region);
+      const note = notes.at.get(addr);
+      lines.push(`.C:${hex4(addr)}  ${''.padEnd(9)}  ${note ? `${dl.text.padEnd(20)} ; ${note}` : dl.text}`);
+      offset += dl.len;
+      continue;
+    }
+    const d = disassemble(peek, addr, (a) => labels.get(a));
     const note = notes && lineNote(notes, addr, d.target);
     const text = note ? `${d.text.padEnd(20)} ; ${note}` : d.text;
     lines.push(`.C:${hex4(addr)}  ${d.bytes.map(hex2).join(' ').padEnd(9)}  ${text}`);

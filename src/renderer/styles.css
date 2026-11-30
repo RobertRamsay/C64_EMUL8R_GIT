@@ -409,3 +409,4 @@ input[type=range] { accent-color: var(--accent); }
 .heat-expanded canvas { width: auto; }
 .ram-results { flex-wrap: wrap; gap: 4px; }
 .watch-table td { white-space: nowrap; }
+.dl.data .ins { color: #9fb7d9; }

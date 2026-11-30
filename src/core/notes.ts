@@ -1,24 +1,39 @@
 // Address notes for the debugger: plain text the user writes while working out
 // a program, one note per line. Lines that start with an address annotate it:
 //   $0340 | possible lives counter
-//   $C000-$C0FF  sprite multiplexer
+//   $0340 .lives possible lives counter        (".name" also makes it a label)
+//   $C000-$C0FF [sprite] player frames          ([tag] marks the range as data)
 //   0810: main loop
+// Data tags: [data] / [bytes], [words], [text], [sprite], [code] (code again).
 // Other lines are free text and are kept as they are.
 
 /** longest address range one note line may cover */
-const MAX_RANGE = 0x1000;
+const MAX_RANGE = 0x4000;
+
+export type RegionKind = 'bytes' | 'words' | 'text' | 'sprite' | 'code';
+export interface Region { start: number; end: number; kind: RegionKind }
 
 /**
  * The user's notes by address: `at` holds notes written for exactly that address
  * (a range counts at its first address), `within` every address a range covers.
- * Several notes on one address are joined with " / ".
+ * Several notes on one address are joined with " / ". `labels` come from ".name"
+ * after the address, `regions` from [tags] (later lines win where they overlap).
  */
-export interface Notes { at: Map<number, string>; within: Map<number, string> }
+export interface Notes {
+  at: Map<number, string>;
+  within: Map<number, string>;
+  labels: Map<number, string>;
+  regions: Region[];
+}
+
+const TAGS: Record<string, RegionKind> = { data: 'bytes', bytes: 'bytes', byte: 'bytes', words: 'words', word: 'words', text: 'text', sprite: 'sprite', sprites: 'sprite', code: 'code' };
 
 const add = (m: Map<number, string>, a: number, t: string) => { const p = m.get(a); m.set(a, p ? `${p} / ${t}` : t); };
 
+export const emptyNotes = (): Notes => ({ at: new Map(), within: new Map(), labels: new Map(), regions: [] });
+
 export function parseNotes(text: string): Notes {
-  const notes: Notes = { at: new Map(), within: new Map() };
+  const notes = emptyNotes();
   for (const line of text.split(/\r?\n/)) {
     // "$hhhh" (1-4 digits) or a bare 4-digit address followed by | or :, an optional
     // "-$hhhh" / "-hhhh" end, then an optional separator before the note
@@ -28,10 +43,30 @@ export function parseNotes(text: string): Notes {
     const endHex = m[2] ?? m[3];
     let end = endHex ? parseInt(endHex, 16) : start;
     if (end < start || end - start >= MAX_RANGE) end = start;
-    add(notes.at, start, m[5]);
-    for (let a = start; a <= end; a++) add(notes.within, a, m[5]);
+    let rest = m[5];
+    // ".name" label and "[tag]" data marking, in either order, before the note text
+    for (let more = true; more;) {
+      more = false;
+      const lab = rest.match(/^\.([A-Za-z_][\w]*)\s*(.*)$/);
+      if (lab) { notes.labels.set(start, lab[1]); rest = lab[2]; more = true; }
+      const tag = rest.match(/^\[(\w+)\]\s*(.*)$/);
+      if (tag && TAGS[tag[1].toLowerCase()]) { notes.regions.push({ start, end, kind: TAGS[tag[1].toLowerCase()] }); rest = tag[2]; more = true; }
+    }
+    if (!rest) continue;
+    add(notes.at, start, rest);
+    for (let a = start; a <= end; a++) add(notes.within, a, rest);
   }
   return notes;
+}
+
+/** the data region covering `addr` (the last matching line wins), undefined = code */
+export function regionAt(notes: Notes | undefined, addr: number): Region | undefined {
+  if (!notes) return undefined;
+  for (let i = notes.regions.length - 1; i >= 0; i--) {
+    const r = notes.regions[i];
+    if (addr >= r.start && addr <= r.end) return r.kind === 'code' ? undefined : r;
+  }
+  return undefined;
 }
 
 /**

@@ -9,7 +9,8 @@ import { D64 } from '../src/core/d64';
 import { attachMedia, parseSid, startSid } from '../src/core/loaders';
 import { BinaryMonitor } from '../src/core/binmon';
 import { Monitor, disassemblyRange, resolvePath } from '../src/core/monitor';
-import { lineNote, notesFileName, parseNotes } from '../src/core/notes';
+import { lineNote, notesFileName, parseNotes, regionAt } from '../src/core/notes';
+import { exportSource, viceLabels, kickLabels } from '../src/core/source';
 import { allAddresses, filterCandidates, readValue } from '../src/core/ramsearch';
 import { SidRecorder, buildPsid, toTicks } from '../src/core/sidrecord';
 import { WavRecorder } from '../src/core/wav';
@@ -791,6 +792,20 @@ async function testTextMonitor(): Promise<void> {
     check('RAM search: byte, wrap, equals, by value, word', dec1.join() === '16,32,64,65' && eq2.join() === '16' &&
       up4.join() === '48' && down.join() === '16,32,64,65' && wdec.includes(0x40) && readValue(now, 0x40, 2) === 0xff &&
       allAddresses(2).length === 0xffff, [dec1, eq2, up4, down, wdec.slice(0, 4)].map((x) => x.join(',')).join(' / '));
+  }
+  {
+    const n2 = parseNotes('$0340 .lives possible lives\n$C100-$C107 [words] .ptrs jump table\n$C108-$C10A [sprite]\n$C10B-$C10B [code]\n$0002 .zp_tmp');
+    check('notes: labels and data tags', n2.labels.get(0x340) === 'lives' && n2.at.get(0x340) === 'possible lives' &&
+      n2.labels.get(0xc100) === 'ptrs' && regionAt(n2, 0xc104)?.kind === 'words' && regionAt(n2, 0xc109)?.kind === 'sprite' &&
+      regionAt(n2, 0xc10b) === undefined && n2.at.get(0xc100) === 'jump table' && !n2.at.has(0xc108) && n2.labels.get(2) === 'zp_tmp');
+    // a little program: self-modifying store, branch, external label, data
+    const prog = [0xa2, 0x00, 0xbd, 0x00, 0xc1, 0x8d, 0x0e, 0xc0, 0xce, 0x40, 0x03, 0xd0, 0xf3, 0xa5, 0x02, 0x0a, 0x60,
+      0x00, 0x80, 0x34, 0x12];
+    const m2 = new Uint8Array(0x10000); m2.set(prog, 0xc000); m2.set([1, 2, 3, 4, 5, 6, 7, 8, 0x18, 0x3c, 0x7e, 0xea], 0xc100);
+    const src = exportSource((a) => m2[a], new Map([[0xc000, 'start']]), n2, 0xc000, 0xc014, 'kickass');
+    check('source export: labels, self-modifying reference, externals', src.includes('start:') && src.includes('.label lives = $0340') &&
+      src.includes('dec lives') && src.includes('sta L_C00D+1') && src.includes('bne start') && src.includes('lda zp_tmp') && src.includes('asl'), src);
+    check('label files', viceLabels(new Map([[0x340, 'lives']])) === 'al C:0340 .lives\n' && kickLabels(new Map([[0x340, 'lda']])) === '.label lda_=$0340\n');
   }
   c.labels.set(0xffff, 'test_label');
   const listing = disassemblyRange((a) => c.ram[a], c.labels, 0xffff, 0);

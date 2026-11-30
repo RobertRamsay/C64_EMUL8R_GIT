@@ -6,7 +6,8 @@
 import type { App } from '../app';
 import { disassemble, findPrevInstr, hex2, hex4, opLength } from '../../core/disasm';
 import { Monitor, disassemblyRange, historyLines, petsciiChar } from '../../core/monitor';
-import { type Notes, lineNote, notesFileName, parseNotes } from '../../core/notes';
+import { type Notes, emptyNotes, lineNote, notesFileName, parseNotes, regionAt } from '../../core/notes';
+import { type SourceFormat, dataLine, exportSource, kickLabels, viceLabels } from '../../core/source';
 import { type SearchTest, type ValueSize, NEEDS_BASELINE, NEEDS_VALUE, allAddresses, filterCandidates, readValue } from '../../core/ramsearch';
 import { C64_COLOR_NAMES } from '../../core/palettes';
 import { btn, clear, dropdown, h, menuItem, toast } from './dom';
@@ -295,6 +296,8 @@ export class DebuggerUI {
       menuItem(`${this.app.settings.ui.autoSymbols ? 'Disable' : 'Enable'} matching symbol files`, () => {
         this.app.setAutoSymbols(!this.app.settings.ui.autoSymbols);
       }),
+      menuItem('Export labels as VICE .lbl...', () => void this.exportLabels('vice')),
+      menuItem('Export labels as Kick Assembler .sym...', () => void this.exportLabels('kick')),
     ], true);
     const head = h('div', { class: 'panel-head' }, h('h3', {}, 'Disassembly'), h('span', { class: 'tb-spacer' }), goto, follow,
       labels, btn('Expand', { cls: 'small', onClick: () => this.expandDisassembly() }));
@@ -351,6 +354,7 @@ export class DebuggerUI {
     const from = h('input', { class: 'inp hex', value: hex4(start), 'aria-label': 'From address' }) as HTMLInputElement;
     const to = h('input', { class: 'inp hex', value: hex4(Math.min(0xffff, start + 0xff)), 'aria-label': 'Through address' }) as HTMLInputElement;
     const code = h('textarea', { class: 'inp disasm-listing', spellcheck: false, wrap: 'off', 'aria-label': 'Disassembly listing (editable)' }) as HTMLTextAreaElement;
+    code.spellcheck = false;
     let generated = '', discardArmed = 0;
     const render = () => {
       const first = this.parseAddr(from.value), last = this.parseAddr(to.value);
@@ -384,6 +388,40 @@ export class DebuggerUI {
       const m = line.match(/^\.C:([0-9a-f]{4})/i) ?? line.match(/\$([0-9a-f]{4})/i);
       if (!m) { toast('Put the cursor on a listing line first', true); return; }
       this.appendNote(`$${m[1].toUpperCase()} | `, notesArea);
+    };
+
+    const lineAt = (pos: number) => {
+      const s0 = code.value.lastIndexOf('\n', pos - 1) + 1;
+      return code.value.slice(s0, code.value.indexOf('\n', s0) >>> 0);
+    };
+    const lineAddr = (line: string) => { const m = line.match(/^\.C:([0-9a-f]{4})/i); return m ? parseInt(m[1], 16) : undefined; };
+    const labelLine = () => {
+      const a = lineAddr(lineAt(code.selectionStart));
+      if (a === undefined) { toast('Put the cursor on a listing line first', true); return; }
+      this.appendNote(`$${hex4(a)} .`, notesArea);
+    };
+    // highlighted lines -> "$start-$end [kind]" (the last line's whole instruction or data line included)
+    const markAs = (kind: string) => {
+      const first = lineAddr(lineAt(code.selectionStart));
+      let lastPos = code.selectionEnd;
+      if (lastPos > code.selectionStart && code.value[lastPos - 1] === '\n') lastPos--;
+      const last = lineAddr(lineAt(lastPos));
+      if (first === undefined || last === undefined || last < first) { toast('Highlight the listing lines to mark first', true); return; }
+      const region = regionAt(this.noteMap, last);
+      const len = region ? dataLine((x) => c.peek(x), last, region).len : disassemble((x) => c.peek(x), last).len;
+      const end = Math.min(0xffff, last + len - 1);
+      this.appendNote(`$${hex4(first)}-$${hex4(end)} [${kind}] `, notesArea);
+      generated = '';
+      code.value = '';
+      render();
+    };
+    const exportAsm = async (format: SourceFormat) => {
+      const first = this.parseAddr(from.value), last = this.parseAddr(to.value);
+      if (first === undefined || last === undefined || last < first) { toast('Enter a start and end address (end not below start)', true); return; }
+      const text = exportSource((a) => c.peek(a), c.labels, this.noteMap, first, last, format);
+      const path = await window.host.saveFile(`${hex4(first).toLowerCase()}-${hex4(last).toLowerCase()}.asm`,
+        new TextEncoder().encode(text.replace(/\n/g, '\r\n')), [{ name: 'Assembler source', extensions: ['asm', 's'] }]);
+      if (path) toast(`Source saved for ${format === 'kickass' ? 'Kick Assembler' : '64tass'}`);
     };
 
     // ---- find and replace (plain text; optional case and whole-word matching)
@@ -450,7 +488,15 @@ export class DebuggerUI {
       h('button', { type: 'submit', class: 'btn small' }, 'Disassemble'),
       btn('Copy', { cls: 'small', title: 'Copy the highlighted text, or the whole listing', onClick: copy }),
       btn('Save as...', { cls: 'small', title: 'Save the listing (with your edits) as a text file', onClick: () => void saveAs() }),
-      btn('Note this line', { cls: 'small', title: 'Add the address under the cursor to the notes', onClick: noteLine }));
+      btn('Note this line', { cls: 'small', title: 'Add the address under the cursor to the notes', onClick: noteLine }),
+      btn('Label this line', { cls: 'small', title: 'Name the address under the cursor (adds "$addr ." to the notes)', onClick: labelLine }),
+      dropdown(btn('Mark as', { cls: 'small', title: 'Mark the highlighted lines as data (or code again) in the notes' }), () =>
+        ([['bytes', 'Bytes'], ['words', 'Words (lo/hi)'], ['text', 'Text'], ['sprite', 'Sprite data'], ['code', 'Code']] as const)
+          .map(([kind, label]) => menuItem(label, () => markAs(kind)))),
+      dropdown(btn('Export source', { cls: 'small', title: 'Save the range as assembler source that builds the same bytes' }), () => [
+        menuItem('Kick Assembler...', () => void exportAsm('kickass')),
+        menuItem('64tass...', () => void exportAsm('64tass')),
+      ]));
     form.addEventListener('submit', (e) => { e.preventDefault(); render(); });
     form.querySelectorAll('button:not([type=submit])').forEach((b) => ((b as HTMLButtonElement).type = 'button'));
     const findBar = h('div', { class: 'panel-head find-bar' }, find,
@@ -466,7 +512,7 @@ export class DebuggerUI {
       h('div', { class: 'notes-head' }, h('h3', {}, 'Notes'), h('span', { class: 'hint notes-program' }, this.notesTitle()),
         btn('Save as...', { cls: 'small', title: 'Export the notes as a text file', onClick: () => void this.exportNotes() })),
       notesArea,
-      h('div', { class: 'hint' }, 'Saved automatically for this program. A line like "$0340 | lives" shows as a comment in the disassembly.'));
+      h('div', { class: 'hint' }, 'Saved automatically for this program. "$0340 | lives" adds a comment, "$0340 .lives" a label, "$C000-$C0FF [bytes]" marks data ([words] [text] [sprite] [code]).'));
     const divider = h('div', { class: 'split-handle', title: 'Drag to resize the notes' });
     const split = h('div', { class: 'disasm-split' }, code, divider, notesPane);
     const notesWidth = (w: number) => {
@@ -501,7 +547,9 @@ export class DebuggerUI {
   // Free text per program, saved in the app's data folder; "$addr | text" lines
   // annotate that address in both disassembly views.
   private notesText = '';
-  private noteMap: Notes = { at: new Map(), within: new Map() };
+  private noteMap: Notes = emptyNotes();
+  /** labels the notes added (".name"), with what they replaced, so edits can take them back */
+  private noteLabels = new Map<number, { label: string; previous?: string }>();
   private notesProgram?: string;
   private notesFile = '';
   private notesDirty = false;
@@ -531,6 +579,7 @@ export class DebuggerUI {
   private setNotes(text: string, edited: boolean, from?: HTMLTextAreaElement): void {
     this.notesText = text;
     this.noteMap = parseNotes(text);
+    this.applyNoteLabels();
     for (const v of this.notesViews) {
       if (!v.isConnected) { this.notesViews.delete(v); continue; }
       if (v !== from && v.value !== text) v.value = text;
@@ -540,6 +589,29 @@ export class DebuggerUI {
     this.notesDirty = true;
     clearTimeout(this.notesTimer);
     this.notesTimer = setTimeout(() => void this.flushNotes(), 700);
+  }
+
+  private applyNoteLabels(): void {
+    const labels = this.app.c64.labels;
+    for (const [addr, { label, previous }] of this.noteLabels) {
+      if (labels.get(addr) !== label) continue;
+      if (previous === undefined) labels.delete(addr); else labels.set(addr, previous);
+    }
+    this.noteLabels.clear();
+    for (const [addr, label] of this.noteMap.labels) {
+      this.noteLabels.set(addr, { label, previous: labels.get(addr) });
+      labels.set(addr, label);
+    }
+  }
+
+  private async exportLabels(kind: 'vice' | 'kick'): Promise<void> {
+    const labels = this.app.c64.labels;
+    if (!labels.size) { toast('No labels to export yet', true); return; }
+    const stem = (this.notesProgram?.split(/[\\/]/).pop() ?? 'labels').replace(/\.[^.]+$/, '');
+    const text = kind === 'vice' ? viceLabels(labels) : kickLabels(labels);
+    const path = await window.host.saveFile(`${stem}.${kind === 'vice' ? 'lbl' : 'sym'}`, new TextEncoder().encode(text),
+      [{ name: kind === 'vice' ? 'VICE labels' : 'Kick Assembler symbols', extensions: [kind === 'vice' ? 'lbl' : 'sym'] }]);
+    if (path) toast(`${labels.size} labels saved`);
   }
 
   private async flushNotes(): Promise<void> {
@@ -552,7 +624,8 @@ export class DebuggerUI {
 
   private notesEditor(): HTMLTextAreaElement {
     const area = h('textarea', { class: 'inp notes-text', spellcheck: false, 'aria-label': 'Notes',
-      placeholder: '$0340 | possible lives counter\n$C000-$C0FF | sprite multiplexer\n\nAnything else you want to remember.' }) as HTMLTextAreaElement;
+      placeholder: '$0340 .lives possible lives counter\n$C000-$C0FF [sprite] player frames\n$0810 | main loop\n\nAnything else you want to remember.' }) as HTMLTextAreaElement;
+    area.spellcheck = false;
     area.value = this.notesText;
     area.addEventListener('input', () => this.setNotes(area.value, true, area));
     area.addEventListener('blur', () => void this.flushNotes());
@@ -605,8 +678,17 @@ export class DebuggerUI {
     let html = '';
     let a = start;
     for (let i = 0; i < rows; i++) {
-      const d = disassemble(peek, a, (x) => labels.get(x));
       const lab = labels.get(a);
+      const region = regionAt(this.noteMap, a);
+      if (region) {
+        if (lab) html += `<div class="dl labelrow">${esc(lab)}:</div>`;
+        const dl = dataLine(peek, a, region);
+        const note = this.noteMap.at.get(a);
+        html += `<div class="dl data${a === pc ? ' pc' : ''}" data-addr="${a}"><span class="bp"></span><span class="ad">${hex4(a)}</span><span class="by"></span><span class="ins">${esc(dl.text)}</span><span class="cmt">${note ? `<span class="note">; ${esc(note)}</span>` : ''}</span></div>`;
+        a = (a + dl.len) & 0xffff;
+        continue;
+      }
+      const d = disassemble(peek, a, (x) => labels.get(x));
       if (lab) html += `<div class="dl labelrow">${esc(lab)}:</div>`;
       const cls = ['dl', a === pc ? 'pc' : '', bpAddrs.has(a) ? 'has-bp' : '', d.illegal ? 'illegal' : '', c.heatEnabled && c.heatExec[a] ? 'heat-x' : ''].join(' ');
       let cmt = '';
