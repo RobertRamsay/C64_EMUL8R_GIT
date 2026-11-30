@@ -8,6 +8,7 @@ import { disassemble, findPrevInstr, hex2, hex4, opLength } from '../../core/dis
 import { Monitor, disassemblyRange, historyLines, petsciiChar } from '../../core/monitor';
 import { type Notes, emptyNotes, lineNote, notesFileName, parseNotes, regionAt } from '../../core/notes';
 import { type SourceFormat, dataLine, exportSource, kickLabels, viceLabels } from '../../core/source';
+import { diffRuns, findReferences } from '../../core/xref';
 import { type SearchTest, type ValueSize, NEEDS_BASELINE, NEEDS_VALUE, allAddresses, filterCandidates, readValue } from '../../core/ramsearch';
 import { C64_COLOR_NAMES } from '../../core/palettes';
 import { btn, clear, dropdown, h, menuItem, toast } from './dom';
@@ -299,8 +300,22 @@ export class DebuggerUI {
       menuItem('Export labels as VICE .lbl...', () => void this.exportLabels('vice')),
       menuItem('Export labels as Kick Assembler .sym...', () => void this.exportLabels('kick')),
     ], true);
+    const jump = dropdown(btn('Go to', { cls: 'small', title: 'Bookmarks: every address with a note or label in the notes' }), () => {
+      const top = this.disasmStart < 0 ? this.app.c64.cpu.pc : this.disasmStart;
+      const marks = [...new Set([...this.noteMap.at.keys(), ...this.noteMap.labels.keys()])].sort((x, y) => x - y).slice(0, 80);
+      return [
+        menuItem(`Bookmark this view ($${hex4(top)})`, () => { this.appendNote(`$${hex4(top)} | bookmark`); toast(`Bookmarked $${hex4(top)}: describe it in Notes`); }),
+        menuItem(`References to $${hex4(top)}...`, () => this.showReferences(top)),
+        ...marks.map((a) => {
+          const text = [this.noteMap.labels.get(a), this.noteMap.at.get(a)].filter(Boolean).join(' · ');
+          return menuItem(`$${hex4(a)}  ${text.length > 48 ? text.slice(0, 47) + '…' : text}`, () => this.showInDisasm(a));
+        }),
+        marks.length ? null : h('div', { class: 'hint', style: 'padding:6px 10px' }, 'No bookmarks yet: add notes like "$C000 | main loop".'),
+      ];
+    }, true);
     const head = h('div', { class: 'panel-head' }, h('h3', {}, 'Disassembly'), h('span', { class: 'tb-spacer' }), goto, follow,
-      labels, btn('Expand', { cls: 'small', onClick: () => this.expandDisassembly() }));
+      jump, labels, btn('Expand', { cls: 'small', onClick: () => this.expandDisassembly() }));
+    this.els.follow = follow.querySelector('input')!;
     this.els.disasm = h('div', { class: 'panel-body disasm' });
     root.append(head, this.els.disasm);
     this.els.disasm.addEventListener('click', (e) => {
@@ -493,6 +508,11 @@ export class DebuggerUI {
       dropdown(btn('Mark as', { cls: 'small', title: 'Mark the highlighted lines as data (or code again) in the notes' }), () =>
         ([['bytes', 'Bytes'], ['words', 'Words (lo/hi)'], ['text', 'Text'], ['sprite', 'Sprite data'], ['code', 'Code']] as const)
           .map(([kind, label]) => menuItem(label, () => markAs(kind)))),
+      btn('References', { cls: 'small', title: 'Instructions that use the address under the cursor (its operand, or the line itself)', onClick: () => {
+        const line = lineAt(code.selectionStart), a = lineAddr(line);
+        const operand = line.match(/^\.C:[0-9a-f]{4}\s+(?:[0-9a-f]{2} ){1,3}\s*[A-Z]{3} [#(]?\$([0-9a-f]{2,4})/i);
+        this.showReferences(operand ? parseInt(operand[1], 16) : a);
+      } }),
       dropdown(btn('Export source', { cls: 'small', title: 'Save the range as assembler source that builds the same bytes' }), () => [
         menuItem('Kick Assembler...', () => void exportAsm('kickass')),
         menuItem('64tass...', () => void exportAsm('64tass')),
@@ -636,10 +656,11 @@ export class DebuggerUI {
     return area;
   }
 
-  private appendNote(prefix: string, area: HTMLTextAreaElement): void {
+  private appendNote(prefix: string, area?: HTMLTextAreaElement): void {
     const text = this.notesText;
     const next = text && !text.endsWith('\n') ? `${text}\n${prefix}` : text + prefix;
     this.setNotes(next, true);
+    if (!area) return;
     area.focus();
     area.setSelectionRange(next.length, next.length);
     area.scrollTop = area.scrollHeight;
@@ -834,7 +855,12 @@ export class DebuggerUI {
     const quick = h('div', { class: 'row' }, ...[['ZP', 0], ['Stack', 0x100], ['Screen', -1], ['$0801', 0x801], ['$C000', 0xc000], ['I/O', 0xd000]].map(([l, a]) =>
       btn(String(l), { cls: 'small', onClick: () => { show(a === -1 ? this.screenBase() : Number(a)); } })));
     this.els.mem = h('div', { class: 'panel-body mem' });
-    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Memory'), addr, h('label', {}, 'Offset ', offset), bank, quick,
+    const snap = btn('Snapshot', { cls: 'small', title: 'Remember all 64K of RAM now, to compare later', onClick: () => {
+      this.memSnapshot = { ram: this.app.c64.ram.slice(), frame: this.app.c64.vic.frame };
+      toast('RAM snapshot taken');
+    } });
+    const compare = btn('Compare', { cls: 'small', title: 'List every RAM byte that differs from the snapshot', onClick: () => this.compareSnapshot((a) => show(a)) });
+    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Memory'), addr, h('label', {}, 'Offset ', offset), bank, quick, snap, compare,
       h('span', { class: 'hint' }, 'click a byte to edit · wheel scrolls')), this.els.mem);
     this.els.mem.addEventListener('wheel', (e) => {
       e.preventDefault();
@@ -904,6 +930,97 @@ export class DebuggerUI {
     }
   }
   private memSnapTaken = false;
+
+  private memSnapshot?: { ram: Uint8Array; frame: number };
+
+  /** RAM differences against the snapshot, as runs of changed bytes */
+  private compareSnapshot(show: (addr: number) => void): void {
+    if (!this.memSnapshot) { toast('Press Snapshot first, then let the program run', true); return; }
+    const c = this.app.c64;
+    const hideStack = h('input', { type: 'checkbox', checked: true }) as HTMLInputElement;
+    const hideScreen = h('input', { type: 'checkbox', checked: true }) as HTMLInputElement;
+    const join = h('select', { class: 'inp', 'aria-label': 'Join runs' },
+      ...[['0', 'exact runs'], ['4', 'join gaps up to 4'], ['16', 'join gaps up to 16']].map(([v, l]) => h('option', { value: v }, l))) as HTMLSelectElement;
+    const summary = h('span', { class: 'hint' });
+    const list = h('div', { class: 'xref-list' });
+    const render = () => {
+      const snap = this.memSnapshot!;
+      const screen = this.screenBase();
+      const skip = (a: number) => (hideStack.checked && a >= 0x100 && a < 0x200) || (hideScreen.checked && a >= screen && a < screen + 1000);
+      const runs = diffRuns(snap.ram, c.ram, Number(join.value), skip);
+      const bytes = runs.reduce((n, r) => n + r.end - r.start + 1, 0);
+      summary.textContent = `${runs.length.toLocaleString()} changed run${runs.length === 1 ? '' : 's'}, ${bytes.toLocaleString()} bytes · snapshot at frame ${snap.frame}, now ${c.vic.frame}`;
+      clear(list);
+      for (const r of runs.slice(0, 1500)) {
+        const n = r.end - r.start + 1;
+        const pairs: string[] = [];
+        for (let a = r.start; a <= Math.min(r.end, r.start + 7); a++) pairs.push(snap.ram[a] === c.ram[a] ? hex2(c.ram[a]) : `${hex2(snap.ram[a])}→${hex2(c.ram[a])}`);
+        const where = n === 1 ? `$${hex4(r.start)}` : `$${hex4(r.start)}-$${hex4(r.end)}`;
+        const note = c.labels.get(r.start) ?? this.noteMap.within.get(r.start) ?? '';
+        const row = h('div', { class: 'xref diff' }, h('span', { class: 'ad' }, where), h('span', { class: 'kind' }, n === 1 ? '' : `${n} bytes`),
+          h('span', { class: 'ins' }, pairs.join(' ') + (n > 8 ? ' …' : '')), h('span', { class: 'cmt' }, note));
+        row.title = 'Click to open in the memory view';
+        row.addEventListener('click', () => show(r.start));
+        if (n <= 2) row.append(btn('Watch', { cls: 'small', onClick: (e: MouseEvent) => { e.stopPropagation(); this.addWatch(r.start, n as ValueSize); toast(`Watching $${hex4(r.start)}`); } }));
+        list.append(row);
+      }
+      if (runs.length > 1500) list.append(h('div', { class: 'hint' }, `…and ${runs.length - 1500} more`));
+    };
+    for (const el of [hideStack, hideScreen, join]) el.addEventListener('change', render);
+    const head = h('div', { class: 'panel-head' },
+      btn('Compare again', { cls: 'small', onClick: render }),
+      btn('New snapshot', { cls: 'small', title: 'Take the snapshot again from RAM now', onClick: () => { this.memSnapshot = { ram: c.ram.slice(), frame: c.vic.frame }; render(); } }),
+      h('label', { class: 'chk' }, hideStack, 'hide stack'), h('label', { class: 'chk' }, hideScreen, 'hide screen RAM'), join, summary);
+    this.breakout('RAM changes since the snapshot', h('div', { class: 'debugger-breakout-body' }, head, list));
+    render();
+  }
+
+  private showInDisasm(addr: number): void {
+    this.disasmStart = addr & 0xffff;
+    this.followPc = false;
+    if (this.els.follow) (this.els.follow as HTMLInputElement).checked = false;
+    this.updateDisasm();
+  }
+
+  /** Instructions that use an address, real code (seen running) first. */
+  private showReferences(start?: number): void {
+    const c = this.app.c64;
+    const input = h('input', { class: 'inp hex', value: start === undefined ? '' : hex4(start), 'aria-label': 'Address or label' }) as HTMLInputElement;
+    const ranOnly = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    const summary = h('span', { class: 'hint' });
+    const list = h('div', { class: 'xref-list' });
+    let lines: string[] = [];
+    const run = () => {
+      const a = this.parseAddr(input.value);
+      if (a === undefined) { toast('Enter an address or label', true); return; }
+      const all = findReferences((x) => c.peek(x), a, c.codeMap, this.noteMap);
+      const refs = ranOnly.checked ? all.filter((r) => r.executed) : all;
+      const ran = all.filter((r) => r.executed).length;
+      summary.textContent = `${all.length} found, ${ran} seen running` + (c.codeMap ? '' : ' (open the debugger before running to tell code from data)');
+      clear(list);
+      lines = [];
+      for (const r of refs) {
+        const how = r.kind + (r.exact ? '' : r.kind === 'pointer' ? ' (high byte)' : ` +${r.offset} indexed`);
+        const note = c.labels.get(r.from) ?? this.noteMap.within.get(r.from) ?? '';
+        lines.push(`$${hex4(r.from)}  ${r.text.padEnd(16)} ${how}${r.executed ? '' : '  (not seen running)'}${note ? '  ; ' + note : ''}`);
+        const row = h('div', { class: 'xref' + (r.executed ? ' ran' : '') },
+          h('span', { class: 'ad' }, '$' + hex4(r.from)), h('span', { class: 'ins' }, r.text), h('span', { class: 'kind' }, how),
+          h('span', { class: 'hint' }, r.executed ? 'ran' : 'not seen running'), h('span', { class: 'cmt' }, note));
+        row.title = 'Click to show in the disassembly';
+        row.addEventListener('click', () => this.showInDisasm(r.from));
+        list.append(row);
+      }
+      if (!refs.length) list.append(h('div', { class: 'hint' }, 'No instruction uses this address directly. It may be reached through a pointer or computed address.'));
+    };
+    const form = h('form', { class: 'panel-head' }, h('label', {}, 'Address ', input), h('button', { type: 'submit', class: 'btn small' }, 'Find'),
+      h('label', { class: 'chk' }, ranOnly, 'only code that ran'),
+      btn('Copy list', { cls: 'small', onClick: () => { void navigator.clipboard.writeText(lines.join('\n')).then(() => toast('References copied')); } }), summary);
+    form.addEventListener('submit', (e) => { e.preventDefault(); run(); });
+    ranOnly.addEventListener('change', run);
+    form.querySelectorAll('button:not([type=submit])').forEach((b) => ((b as HTMLButtonElement).type = 'button'));
+    this.breakout('References', h('div', { class: 'debugger-breakout-body' }, form, list));
+    if (start !== undefined) run(); else input.focus();
+  }
 
   // ------------------------------------------------------------- watches
   private renderWatch(el: HTMLElement): void {
@@ -1007,7 +1124,7 @@ export class DebuggerUI {
       } });
       rows.append(h('tr', { 'data-addr': addr },
         h('td', {}, '$' + hex4(addr)), h('td'), h('td', {}, w.size === 2 ? 'word' : 'byte'), h('td'), h('td'), h('td', {}, toggle),
-        h('td', {}, btn('Remove watch', { cls: 'small', onClick: () => {
+        h('td', {}, btn('Refs', { cls: 'small', title: 'Instructions that use this address', onClick: () => this.showReferences(addr) }), ' ', btn('Remove watch', { cls: 'small', onClick: () => {
           this.watches.delete(addr);
           this.renderWatchRows();
           void this.saveWatches();

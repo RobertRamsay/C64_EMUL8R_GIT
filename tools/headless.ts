@@ -11,6 +11,7 @@ import { BinaryMonitor } from '../src/core/binmon';
 import { Monitor, disassemblyRange, resolvePath } from '../src/core/monitor';
 import { lineNote, notesFileName, parseNotes, regionAt } from '../src/core/notes';
 import { exportSource, viceLabels, kickLabels } from '../src/core/source';
+import { diffRuns, findReferences } from '../src/core/xref';
 import { allAddresses, filterCandidates, readValue } from '../src/core/ramsearch';
 import { SidRecorder, buildPsid, toTicks } from '../src/core/sidrecord';
 import { WavRecorder } from '../src/core/wav';
@@ -806,6 +807,19 @@ async function testTextMonitor(): Promise<void> {
     check('source export: labels, self-modifying reference, externals', src.includes('start:') && src.includes('.label lives = $0340') &&
       src.includes('dec lives') && src.includes('sta L_C00D+1') && src.includes('bne start') && src.includes('lda zp_tmp') && src.includes('asl'), src);
     check('label files', viceLabels(new Map([[0x340, 'lives']])) === 'al C:0340 .lives\n' && kickLabels(new Map([[0x340, 'lda']])) === '.label lda_=$0340\n');
+  }
+  {
+    const m3 = new Uint8Array(0x10000);
+    m3.set([0xce, 0x40, 0x03, 0xbd, 0x00, 0x03, 0x20, 0x40, 0x03, 0x6c, 0x3f, 0x03, 0xad, 0x40, 0x03], 0x1000);
+    const ran = new Uint8Array(0x10000); ran[0x1000] = ran[0x1003] = 1;
+    const refs = findReferences((a) => m3[a], 0x340, ran);
+    const at = (a: number) => refs.find((r) => r.from === a);
+    check('references: kinds, indexed base, pointer high byte, ran first', refs[0].from === 0x1000 && refs[0].kind === 'modify' && refs[0].executed &&
+      at(0x1003)?.offset === 0x40 && at(0x1006)?.kind === 'call' && at(0x1009)?.kind === 'pointer' && !at(0x1009)?.exact && at(0x100c)?.kind === 'read',
+      refs.map((r) => `${r.from.toString(16)}:${r.kind}:${r.exact}:${r.executed}`).join(' '));
+    const d1 = new Uint8Array(32), d2 = new Uint8Array(32); d2[3] = 1; d2[4] = 1; d2[9] = 1; d2[20] = 5;
+    check('snapshot diff runs, joined gaps, skip', JSON.stringify(diffRuns(d1, d2)) === '[{"start":3,"end":4},{"start":9,"end":9},{"start":20,"end":20}]' &&
+      diffRuns(d1, d2, 4).length === 2 && diffRuns(d1, d2, 0, (a) => a === 20).length === 2);
   }
   c.labels.set(0xffff, 'test_label');
   const listing = disassemblyRange((a) => c.ram[a], c.labels, 0xffff, 0);

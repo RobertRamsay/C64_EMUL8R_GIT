@@ -410,3 +410,13 @@ input[type=range] { accent-color: var(--accent); }
 .ram-results { flex-wrap: wrap; gap: 4px; }
 .watch-table td { white-space: nowrap; }
 .dl.data .ins { color: #9fb7d9; }
+
+/* References and RAM-change lists */
+.xref-list { flex: 1; min-height: 0; overflow: auto; padding: 6px 12px 12px; font: 12px/1.6 var(--mono); }
+.xref { display: grid; grid-template-columns: 70px 150px 170px 120px minmax(0, 1fr); gap: 10px; align-items: center; padding: 1px 6px; border-radius: 4px; cursor: pointer; opacity: .6; }
+.xref.ran, .xref.diff { opacity: 1; }
+.xref.diff { grid-template-columns: 110px 70px minmax(0, 1fr) 220px auto; }
+.xref:hover { background: rgba(255, 255, 255, .06); opacity: 1; }
+.xref .ad { color: var(--silver-hi); }
+.xref .kind { color: #9fb7d9; }
+.xref .cmt { color: #e8c26a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

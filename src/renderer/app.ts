@@ -885,6 +885,8 @@ export class App {
     this.dbgBtn?.classList.toggle('on', on);
     this.c64.historyEnabled = on && this.settings.ui.history;
     this.c64.heatEnabled = on && this.settings.ui.heatmap;
+    // which addresses have run as code (cross-references); one byte write per instruction
+    if (on && !this.c64.codeMap) this.c64.codeMap = new Uint8Array(0x10000);
     this.applySpriteBounds();
     if (persist) this.persist();
     requestAnimationFrame(() => { this.video.layout(); this.debugger?.refresh(true); });
