@@ -14,6 +14,19 @@ export interface MonitorHost {
   stepOver(): void;
   stepOut(): void;
   reset(hard: boolean): void;
+  /** folder relative file names start from until "cd" sets one (the loaded program's folder) */
+  defaultDir?(): string;
+}
+
+/** `name` joined onto `dir` unless it is already absolute (pure string work, no host path API) */
+export function resolvePath(dir: string, name: string): string {
+  if (!dir || /^(?:[a-z]:)?[\\/]/i.test(name)) return name;
+  const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/';
+  const parts = dir.replace(/[\\/]+$/, '').split(/[\\/]/);
+  for (const p of name.split(/[\\/]/)) {
+    if (p === '..') { if (parts.length > 1) parts.pop(); } else if (p && p !== '.') parts.push(p);
+  }
+  return parts.join(sep) || name;
 }
 
 export const MONITOR_HELP = `Commands (addresses in hex, ranges as "start end" or "start"):
@@ -35,6 +48,7 @@ export const MONITOR_HELP = `Commands (addresses in hex, ranges as "start end" o
   bsave "file" 0 start end save raw bytes
   l "file" [addr]          load PRG, or raw when addr is given (legacy shorthand)
   s "file" start end       save PRG (legacy shorthand)
+  cd "folder" / pwd       folder for relative file names (default: the loaded program's)
   ll "file"              load labels (VICE .lbl / KickAss .sym / .vs)
   al addr .label         add label              shl         show labels
   io                     I/O chip summary       sp          sprite summary
@@ -60,6 +74,10 @@ export function disassemblyRange(peek: (addr: number) => number, labels: Readonl
 
 export class Monitor {
   bank = 'cpu';
+  /** working folder set by "cd" ('' = the host's default) */
+  cwd = '';
+  private dir(): string { return this.cwd || this.host.defaultDir?.() || ''; }
+  private file(name: string): string { return resolvePath(this.dir(), name); }
   private lastAddr = 0;
   private asmAddr = -1;
   constructor(public c64: C64, public host: MonitorHost) {}
@@ -309,7 +327,7 @@ export class Monitor {
           const raw = cmd === 'bload' || (legacy && offset !== undefined);
           if (raw && !offset) return 'ERROR: Raw files require a start address';
           const start = offset === undefined ? undefined : this.address(offset);
-          return this.importSegment(await this.host.loadFile(path), raw, start);
+          return this.importSegment(await this.host.loadFile(this.file(path)), raw, start);
         }
         case 's': case 'save': case 'bsave': {
           const legacy = cmd === 's' && args.length === 3;
@@ -317,12 +335,12 @@ export class Monitor {
           if (!path || !start || !end || args.length > 4) return 'usage: save "file" 0 start end or bsave "file" 0 start end';
           if (!legacy && args[1] !== '0') return 'ERROR: Use device 0 for host files';
           const s = this.address(start), e = this.address(end);
-          await this.host.saveFile(path, this.exportSegment(s, e, cmd === 'bsave'));
-          return `Saved $${hex4(s)}-$${hex4(e)} to ${path} (${this.bank})`;
+          await this.host.saveFile(this.file(path), this.exportSegment(s, e, cmd === 'bsave'));
+          return `Saved $${hex4(s)}-$${hex4(e)} to ${this.file(path)} (${this.bank})`;
         }
         case 'll': case 'load_labels': {
           if (!args[0]) return 'usage: ll "file"';
-          const n = await this.host.loadLabels(args[0]);
+          const n = await this.host.loadLabels(this.file(args[0]));
           return `${n} labels loaded`;
         }
         case 'al': case 'add_label': {
@@ -332,6 +350,12 @@ export class Monitor {
           return '';
         }
         case 'shl': case 'show_labels': return [...c.labels].sort((a, b) => a[0] - b[0]).map(([a, l]) => `$${hex4(a)} .${l}`).join('\n') || 'no labels';
+        case 'cd': {
+          if (!args[0]) return 'usage: cd "folder"';
+          this.cwd = resolvePath(this.dir(), args[0]);
+          return this.cwd;
+        }
+        case 'pwd': return this.dir() || '(no folder yet: load a program or use cd)';
         case 'clear_labels': c.labels.clear(); return 'labels cleared';
         case 'io': return this.ioSummary();
         case 'sp': return this.spriteSummary();

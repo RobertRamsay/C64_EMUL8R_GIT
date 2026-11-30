@@ -205,6 +205,7 @@ export class Video {
     const { x, y, w, h } = this.crop;
     const ctx = this.ctx, f = this.factor;
     const colours = ['#fff', '#5ff', '#ff5', '#f9f', '#9f9', '#fa6', '#9bf', '#f99'];
+    const numbers: [number, number, number][] = [];
     ctx.save();
     ctx.scale(f, f);
     ctx.lineWidth = 1;
@@ -219,13 +220,26 @@ export class Video {
           const hit = this.spriteRasterRow < 0 || (this.spriteRasterRow >= row && this.spriteRasterRow < bottom);
           if (hit && left < x + w && right > x && bottom > y) {
             if (bottom === row + 1) ctx.fillRect(left - x, row - y, right - left, 1);
-            else ctx.strokeRect(left - x + 0.5, row - y + 0.5, right - left - 1, bottom - row - 1);
+            else {
+              ctx.strokeRect(left - x + 0.5, row - y + 0.5, right - left - 1, bottom - row - 1);
+              numbers.push([sprite, left - x, Math.max(row, y) - y]);
+            }
           }
         }
         row = bottom;
       }
     }
     ctx.restore();
+    // sprite numbers in screen pixels, so they stay readable at any scale
+    ctx.font = 'bold 10px monospace';
+    ctx.textBaseline = 'top';
+    for (const [sprite, bx, by] of numbers) {
+      const px = bx * f + 2, py = by * f + 2;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(px - 1, py - 1, 8, 11);
+      ctx.fillStyle = colours[sprite];
+      ctx.fillText(String(sprite), px, py);
+    }
   }
 
   /**

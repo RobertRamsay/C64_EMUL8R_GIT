@@ -59,6 +59,7 @@ export class DebuggerUI {
       stepOver: () => app.stepOver(),
       stepOut: () => app.stepOut(),
       reset: (hard) => app.reset(hard),
+      defaultDir: () => app.settings.ui.lastDir,
     });
     this.buildCpu();
     this.buildDisasm();
@@ -118,6 +119,13 @@ export class DebuggerUI {
     this.updateDisasm();
     this.rightTabs.find((t) => t.id === this.activeRight)?.update(full);
     this.bottomTabs.find((t) => t.id === this.activeBottom)?.update(full);
+    if (this.activeBottom !== 'watch') this.trackWatches();
+  }
+
+  /** keeps each watch's previous value current while the Watch tab is hidden */
+  private trackWatches(): void {
+    const ram = this.app.c64.ram;
+    for (const [addr, w] of this.watches) if (ram[addr] !== w.value) { w.previous = w.value; w.value = ram[addr]; }
   }
 
   // ------------------------------------------------------------------- CPU

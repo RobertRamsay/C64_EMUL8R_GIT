@@ -8,7 +8,7 @@ import { C64 } from '../src/core/c64';
 import { D64 } from '../src/core/d64';
 import { attachMedia, parseSid, startSid } from '../src/core/loaders';
 import { BinaryMonitor } from '../src/core/binmon';
-import { Monitor, disassemblyRange } from '../src/core/monitor';
+import { Monitor, disassemblyRange, resolvePath } from '../src/core/monitor';
 import { SidRecorder, buildPsid, toTicks } from '../src/core/sidrecord';
 import { WavRecorder } from '../src/core/wav';
 import { decodeSprite, encodeSprite, getPixel, readSpd, readSpriteFile, setPixel, spritesToAsm, transformSprite, writeSpd } from '../src/core/sprites';
@@ -746,6 +746,10 @@ async function testTextMonitor(): Promise<void> {
   await m.exec('l "range.bin" C100');
   c.ram[0xc000] = 0; await m.exec('l "sample code.prg" 0');
   check('text monitor l "file" 0 loads the PRG at its header (VICE device 0)', c.ram[0xc000] === 0xea && c.ram[0xc001] === 0x60);
+  const resolved = [resolvePath('D:\\games\\demo', 'part2.prg'), resolvePath('D:\\games\\demo', '..\\x.bin'),
+    resolvePath('/home/a', 'b/c.prg'), resolvePath('D:\\games', 'C:\\abs.prg'), resolvePath('', 'plain.prg')];
+  check('text monitor resolves relative file names against its folder', resolved.join('|') ===
+    'D:\\games\\demo\\part2.prg|D:\\games\\x.bin|/home/a/b/c.prg|C:\\abs.prg|plain.prg', resolved.join('|'));
   const eq = (path: string, values: number[]) => files.get(path)?.join(',') === values.join(',');
   check('text monitor PRG load, relocation, and inclusive save', c.ram[0xc000] === 0xea &&
     c.ram[0xc001] === 0x60 && eq('relocated code.prg', [0xfe, 0xff, 0xea, 0x60]));
