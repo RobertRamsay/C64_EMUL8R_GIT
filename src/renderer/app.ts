@@ -120,6 +120,10 @@ export class App {
     requestAnimationFrame(this.tick);
     if (this.settings.ui.binaryMonitor) void this.startBinaryMonitor();
     if (this.settings.ui.mcpLink) this.mcp.start();
+    if (this.settings.ui.symbolPath) {
+      try { await this.loadLabelsFile(this.settings.ui.symbolPath); }
+      catch (e) { this.debugger.log(`Cannot load startup symbols: ${(e as Error).message}`); }
+    }
     this.handleLaunch(await window.host.args());
     window.host.onLaunchArgs((a) => this.handleLaunch(a));
     this.engineNotice();
@@ -559,8 +563,8 @@ export class App {
         this.persist();
       }
       const kind = detectMedia(name, data);
-      if (kind === 'snapshot') { this.loadStateObj(deserializeState(data)); toast('Snapshot loaded'); return; }
-      if (kind === 'sid') { this.playSid(data, name); if (autostart) this.sendable = { name, data, path }; return; }
+      if (kind === 'snapshot') { this.loadStateObj(deserializeState(data)); void this.loadMediaSymbols(path); toast('Snapshot loaded'); return; }
+      if (kind === 'sid') { this.playSid(data, name); void this.loadMediaSymbols(path); if (autostart) this.sendable = { name, data, path }; return; }
       // autostarting other media removes a cartridge that would take over on reset
       if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) this.c64.attachCartridge(null);
       this.sidInfo = null;
@@ -568,6 +572,7 @@ export class App {
       // save the outgoing disk's changes before it is replaced
       if (isDisk) void this.flushDisk();
       const desc = attachMedia(this.c64, name, data, autostart);
+      void this.loadMediaSymbols(path);
       if (autostart) this.lastStart = this.sendable = { name, data, path };
       if (isDisk) this.setDiskSource(name, path);
       this.mediaLabel = desc;
@@ -880,8 +885,17 @@ export class App {
     this.dbgBtn?.classList.toggle('on', on);
     this.c64.historyEnabled = on && this.settings.ui.history;
     this.c64.heatEnabled = on && this.settings.ui.heatmap;
+    this.applySpriteBounds();
     if (persist) this.persist();
     requestAnimationFrame(() => { this.video.layout(); this.debugger?.refresh(true); });
+  }
+
+  applySpriteBounds(): void {
+    const v = this.c64.vic;
+    v.setSpriteBoundsTracing(this.settings.ui.debugger && this.settings.ui.spriteBounds);
+    this.video.spriteBounds = v.traceSpriteBounds ? () => v.spriteBounds : null;
+    this.video.spriteRasterRow = -1;
+    this.video.redraw();
   }
 
   // ---- stepping (debugger) ----
@@ -1000,11 +1014,22 @@ export class App {
     this.beamReadout = h('div', { id: 'beam-readout', hidden: '' });
     wrap.append(this.beamReadout);
     wrap.addEventListener('mousemove', (e) => {
+      if (this.video.spriteBounds) {
+        const row = this.video.fbPos(e.clientX, e.clientY)?.y ?? -1;
+        if (row !== this.video.spriteRasterRow) {
+          this.video.spriteRasterRow = row;
+          if (!this.beamScrub) this.video.redraw();
+        }
+      }
       if (!this.beamScrub) return;
       this.beamMouse = this.video.fbPos(e.clientX, e.clientY);
       this.updateBeamCursor(e.clientX, e.clientY);
     });
-    wrap.addEventListener('mouseleave', () => { if (this.beamScrub) { this.beamMouse = null; this.updateBeamCursor(); } });
+    wrap.addEventListener('mouseleave', () => {
+      this.video.spriteRasterRow = -1;
+      if (this.beamScrub) { this.beamMouse = null; this.updateBeamCursor(); }
+      else if (this.video.spriteBounds) this.video.redraw();
+    });
     wrap.addEventListener('mousedown', (e) => {
       if (!this.beamScrub) return;
       e.preventDefault();
@@ -1300,16 +1325,67 @@ export class App {
     });
   }
 
-  async loadLabelsFile(path?: string): Promise<number> {
+  private symbolMediaPath?: string;
+  private symbolLoadGeneration = 0;
+  private mediaSymbols = new Map<number, { label: string; previous?: string }>();
+
+  setAutoSymbols(on: boolean): void {
+    this.settings.ui.autoSymbols = on;
+    this.persist();
+    void this.loadMediaSymbols(this.symbolMediaPath);
+  }
+
+  private async loadMediaSymbols(path?: string): Promise<void> {
+    this.symbolMediaPath = path;
+    const generation = ++this.symbolLoadGeneration;
+    const labels = this.c64.labels;
+    const hadSymbols = this.mediaSymbols.size > 0;
+    for (const [addr, { label, previous }] of this.mediaSymbols) {
+      if (labels.get(addr) !== label) continue;
+      if (previous === undefined) labels.delete(addr);
+      else labels.set(addr, previous);
+    }
+    this.mediaSymbols.clear();
+    if (hadSymbols) this.debugger.refresh(true);
+    if (!path || !this.settings.ui.autoSymbols) return;
+
+    const stem = path.replace(/\.[^./\\]+$/, '');
+    for (const ext of ['lbl', 'sym', 'vs', 'labels', 'txt']) {
+      const sidecar = `${stem}.${ext}`;
+      if (sidecar.toLowerCase() === path.toLowerCase()) continue;
+      const text = await window.host.readText(sidecar).catch(() => '');
+      if (generation !== this.symbolLoadGeneration) return;
+      const symbols = parseLabels(text);
+      if (!symbols.size) continue;
+      for (const [addr, label] of symbols) {
+        this.mediaSymbols.set(addr, { label, previous: labels.get(addr) });
+        labels.set(addr, label);
+      }
+      this.debugger.log(`Loaded ${symbols.size} symbols from ${sidecar}`);
+      this.debugger.refresh(true);
+      return;
+    }
+  }
+
+  async loadLabelsFile(path?: string, atStartup = false): Promise<number> {
     let text: string;
     if (path) text = await window.host.readText(path);
     else {
       const f = await window.host.openFile({ filters: [{ name: 'Labels', extensions: ['lbl', 'sym', 'vs', 'txt', 'labels'] }, { name: 'All files', extensions: ['*'] }] });
       if (!f) return 0;
       text = new TextDecoder().decode(f.data);
+      path = f.path;
     }
     const m = parseLabels(text);
-    for (const [a, l] of m) this.c64.labels.set(a, l);
+    if (!m.size) throw new Error('No supported labels found in the selected file');
+    for (const [a, l] of m) {
+      this.mediaSymbols.delete(a);
+      this.c64.labels.set(a, l);
+    }
+    if (atStartup && path) {
+      this.settings.ui.symbolPath = path;
+      this.persist();
+    }
     this.debugger.refresh(true);
     return m.size;
   }

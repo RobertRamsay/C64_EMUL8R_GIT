@@ -5,9 +5,9 @@
 
 import type { App } from '../app';
 import { disassemble, findPrevInstr, hex2, hex4, opLength } from '../../core/disasm';
-import { Monitor, historyLines, petsciiChar } from '../../core/monitor';
+import { Monitor, disassemblyRange, historyLines, petsciiChar } from '../../core/monitor';
 import { C64_COLOR_NAMES } from '../../core/palettes';
-import { btn, clear, h, toast } from './dom';
+import { btn, clear, dropdown, h, menuItem, toast } from './dom';
 import { SpriteEditor, colourPicker, exportMenu, importSprites, vicColours } from './spriteEditor';
 import { PaletteEditor } from './paletteEditor';
 import type { SpriteColours } from '../../core/sprites';
@@ -26,6 +26,10 @@ export class DebuggerUI {
   private memAddr = 0x0800;
   private memBank = 'cpu';
   private memPrev = new Uint8Array(0x10000);
+  private watches = new Map<number, { value: number; previous?: number }>();
+  private watchKind: 'write' | 'read' | 'access' = 'write';
+  private ramSearch?: { snapshot: Uint8Array; candidates: number[] };
+  private ramMatches?: number[];
   private gfxMode = 'charset-vic';
   private gfxAddr = 0x2000;
   private gfxMc = false;
@@ -35,6 +39,7 @@ export class DebuggerUI {
   private monOut!: HTMLElement;
   private monHistory: string[] = [];
   private monHistPos = 0;
+  private monBusy = false;
   private logBuffer: string[] = [];
   private prevRegs = { a: 0, x: 0, y: 0, s: 0, pc: 0, p: 0 };
   private rightTabs: Tab[] = [];
@@ -67,8 +72,11 @@ export class DebuggerUI {
       { id: 'bps', label: 'Breakpoints', render: (e) => this.renderBps(e), update: (f) => { if (f) this.updateBps(); } },
     ];
     this.bottomTabs = [
-      { id: 'monitor', label: 'Monitor', render: (e) => this.renderMonitor(e), update: () => {} },
+      { id: 'monitor', label: 'Monitor', render: (e) => this.renderMonitor(e), update: () => {
+        this.els.monPrompt.textContent = this.monitor.prompt;
+      } },
       { id: 'memory', label: 'Memory', render: (e) => this.renderMemory(e), update: () => this.updateMemory() },
+      { id: 'watch', label: 'Watch', render: (e) => this.renderWatch(e), update: () => this.updateWatch() },
       { id: 'heat', label: 'Memory map', render: (e) => this.renderHeat(e), update: () => this.updateHeat() },
       { id: 'history', label: 'CPU history', render: (e) => this.renderHistory(e), update: () => this.updateHistory() },
     ];
@@ -173,6 +181,19 @@ export class DebuggerUI {
     if (!this.app.running) this.prevRegs = { a: cpu.a, x: cpu.x, y: cpu.y, s: cpu.s, pc: cpu.pc, p: cpu.p };
   }
 
+  private breakout(title: string, body: HTMLElement, onClose?: () => void, tall = true): () => void {
+    const focus = document.activeElement as HTMLElement | null;
+    const close = () => { back.remove(); onClose?.(); focus?.focus(); };
+    const dismiss = btn('Close', { cls: 'small', onClick: close });
+    const back = h('div', { class: 'modal-back', onMousedown: (e: MouseEvent) => { if (e.target === back) close(); } },
+      h('div', { class: tall ? 'modal debugger-breakout' : 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        h('div', { class: 'modal-head' }, h('h2', {}, title), dismiss), body));
+    back.addEventListener('close', close);
+    document.getElementById('modal-root')!.append(back);
+    dismiss.focus();
+    return close;
+  }
+
   // -------------------------------------------------------------- disasm
   private buildDisasm(): void {
     const root = clear(document.getElementById('panel-disasm')!);
@@ -183,8 +204,19 @@ export class DebuggerUI {
       if (a !== undefined) { this.disasmStart = a; this.followPc = false; follow.querySelector('input')!.checked = false; this.updateDisasm(); }
     });
     const follow = h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: true, onChange: (e: Event) => { this.followPc = (e.target as HTMLInputElement).checked; this.disasmStart = -1; this.updateDisasm(); } }), 'follow PC');
+    const labels = dropdown(btn('Labels', { cls: 'small' }), () => [
+      menuItem('Load symbols...', () => void this.chooseSymbols(false)),
+      menuItem('Load a symbol file at startup...', () => void this.chooseSymbols(true)),
+      this.app.settings.ui.symbolPath ? menuItem('Forget startup symbol file', () => {
+        this.app.settings.ui.symbolPath = '';
+        this.app.persist();
+      }) : null,
+      menuItem(`${this.app.settings.ui.autoSymbols ? 'Disable' : 'Enable'} matching symbol files`, () => {
+        this.app.setAutoSymbols(!this.app.settings.ui.autoSymbols);
+      }),
+    ], true);
     const head = h('div', { class: 'panel-head' }, h('h3', {}, 'Disassembly'), h('span', { class: 'tb-spacer' }), goto, follow,
-      btn('Labels…', { cls: 'small', title: 'Load VICE .lbl / KickAss .sym labels', onClick: async () => { const n = await this.app.loadLabelsFile(); if (n) toast(`${n} labels loaded`); } }));
+      labels, btn('Expand', { cls: 'small', onClick: () => this.expandDisassembly() }));
     this.els.disasm = h('div', { class: 'panel-body disasm' });
     root.append(head, this.els.disasm);
     this.els.disasm.addEventListener('click', (e) => {
@@ -222,8 +254,42 @@ export class DebuggerUI {
     s = s.trim();
     if (!s) return undefined;
     for (const [a, l] of this.app.c64.labels) if (l === s || l === s.replace(/^\./, '')) return a;
-    const n = parseInt(s.replace(/^\$/, ''), 16);
-    return isNaN(n) ? undefined : n & 0xffff;
+    return /^\$?[0-9a-f]{1,4}$/i.test(s) ? parseInt(s.replace(/^\$/, ''), 16) : undefined;
+  }
+
+  private async chooseSymbols(atStartup: boolean): Promise<void> {
+    try {
+      const count = await this.app.loadLabelsFile(undefined, atStartup);
+      if (count) toast(`${count} labels loaded`);
+    } catch (e) { toast((e as Error).message, true); }
+  }
+
+  private expandDisassembly(): void {
+    const c = this.app.c64;
+    const start = this.disasmStart < 0 ? c.cpu.pc : this.disasmStart;
+    const from = h('input', { class: 'inp hex', value: hex4(start) });
+    const to = h('input', { class: 'inp hex', value: hex4(Math.min(0xffff, start + 0xff)) });
+    const code = h('textarea', { class: 'inp disasm-listing', readOnly: true, wrap: 'off', 'aria-label': 'Disassembly listing' });
+    const render = () => {
+      const first = this.parseAddr(from.value), last = this.parseAddr(to.value);
+      if (first === undefined || last === undefined) { toast('Enter a valid start and end address or label', true); return; }
+      code.value = disassemblyRange((a) => c.peek(a), c.labels, first, last).lines.join('\n');
+      code.scrollTop = 0;
+    };
+    const copy = async () => {
+      const first = code.selectionStart, last = code.selectionEnd;
+      const text = first === last ? code.value : code.value.slice(first, last);
+      try { await navigator.clipboard.writeText(text); toast('Disassembly copied'); }
+      catch { code.focus(); if (first === last) code.select(); else code.setSelectionRange(first, last); toast('Press Ctrl+C or Cmd+C to copy'); }
+    };
+    const copyButton = btn('Copy', { cls: 'small', title: 'Copy the highlighted text or the entire listing', onClick: copy });
+    copyButton.type = 'button';
+    const form = h('form', { class: 'panel-head' }, h('label', {}, 'From ', from), h('label', {}, 'Through ', to),
+      h('button', { type: 'submit', class: 'btn small' }, 'Disassemble'), copyButton);
+    form.addEventListener('submit', (e) => { e.preventDefault(); render(); });
+    this.breakout('Disassembly', h('div', { class: 'debugger-breakout-body' }, form, code));
+    render();
+    code.focus();
   }
 
   private updateDisasm(): void {
@@ -265,10 +331,15 @@ export class DebuggerUI {
 
   // ------------------------------------------------------------- monitor
   private renderMonitor(el: HTMLElement): void {
-    this.monOut = h('div', { class: 'mon-out' });
+    this.monOut ??= h('div', { class: 'mon-out' });
     const input = h('input', { spellcheck: false, placeholder: 'type a command — "help" for the list' }) as HTMLInputElement;
     const prompt = h('span', {}, this.monitor.prompt);
-    el.append(h('div', { class: 'monitor' }, this.monOut, h('div', { class: 'mon-in' }, prompt, input)));
+    el.append(h('div', { class: 'monitor' },
+      h('div', { class: 'panel-head' }, h('h3', {}, 'Machine-code monitor'),
+        btn('Load / save memory', { cls: 'small', onClick: () => this.openMonitorFiles() })),
+      this.monOut, h('div', { class: 'mon-in' }, prompt, input)));
+    this.els.monPrompt = prompt;
+    this.monOut.scrollTop = this.monOut.scrollHeight;
     if (!this.monOut.childElementCount) {
       this.appendMon('C64EMUL8R monitor — VICE compatible commands. Type "help".', 'muted');
       for (const l of this.logBuffer.slice(-20)) this.appendMon(l, 'muted');
@@ -276,14 +347,13 @@ export class DebuggerUI {
     input.addEventListener('keydown', async (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') {
+        if (this.monBusy) return;
         const cmd = input.value;
         input.value = '';
         if (cmd.trim()) { this.monHistory.push(cmd); this.monHistPos = this.monHistory.length; }
+        else if (!this.monitor.inAssemblyMode) return;
         this.appendMon(this.monitor.prompt + cmd, 'cmd');
-        const out = await this.monitor.exec(cmd);
-        if (out) this.appendMon(out, out.startsWith('ERROR') ? 'err' : '');
-        prompt.textContent = this.monitor.prompt;
-        this.refresh(true);
+        await this.performMonitorAction(() => this.monitor.exec(cmd));
       } else if (e.key === 'ArrowUp') {
         if (this.monHistPos > 0) input.value = this.monHistory[--this.monHistPos];
         e.preventDefault();
@@ -293,6 +363,65 @@ export class DebuggerUI {
       }
     });
     input.addEventListener('keyup', (e) => e.stopPropagation());
+  }
+
+  private async performMonitorAction(action: () => Promise<string>): Promise<void> {
+    if (this.monBusy) return;
+    this.monBusy = true;
+    try {
+      if (this.app.running) this.app.pause();
+      const result = await action();
+      if (result) this.appendMon(result, result.startsWith('ERROR') ? 'err' : '');
+    } catch (e) {
+      this.appendMon('ERROR: ' + (e as Error).message, 'err');
+      toast((e as Error).message, true);
+    } finally {
+      this.monBusy = false;
+      this.els.monPrompt.textContent = this.monitor.prompt;
+      this.refresh(true);
+    }
+  }
+
+  private openMonitorFiles(): void {
+    if (this.monBusy) return;
+    const bank = h('select', { class: 'inp' });
+    for (const [value, label] of [['ram', 'RAM'], ['cpu', 'CPU view'], ['drive', '1541 drive']]) {
+      bank.append(h('option', { value }, label));
+    }
+    bank.value = ['ram', 'cpu', 'drive'].includes(this.monitor.bank) ? this.monitor.bank : 'ram';
+    const raw = h('input', { type: 'checkbox' });
+    const start = h('input', { class: 'inp hex', placeholder: 'PRG header' });
+    const end = h('input', { class: 'inp hex', placeholder: 'end' });
+    let close: () => void;
+    const transfer = (load: boolean) => {
+      const from = this.parseAddr(start.value), through = this.parseAddr(end.value);
+      if ((start.value.trim() && from === undefined) || (!load && (from === undefined || through === undefined)) ||
+          (load && raw.checked && from === undefined)) {
+        toast('Enter the required start and end addresses or labels', true);
+        return;
+      }
+      const binary = raw.checked;
+      const selectedBank = bank.value;
+      const extension = binary ? 'bin' : 'prg';
+      const filters = [{ name: binary ? 'Raw binary' : 'Commodore PRG', extensions: [extension] }];
+      close();
+      void this.performMonitorAction(async () => {
+        this.monitor.bank = selectedBank;
+        if (load) {
+          const file = await window.host.openFile({ filters: [...filters, { name: 'All files', extensions: ['*'] }] });
+          return file ? this.monitor.importSegment(file.data, binary, from) : '';
+        }
+        const data = this.monitor.exportSegment(from!, through!, binary);
+        const path = await window.host.saveFile(`memory-${hex4(from!)}.${extension}`, data, filters);
+        return path ? `Saved $${hex4(from!)}-$${hex4(through!)} to ${path} (${selectedBank})` : '';
+      });
+    };
+    close = this.breakout('Load or save memory', h('div', { class: 'modal-page monitor-files' },
+      h('div', { class: 'row' }, h('label', {}, 'Memory bank ', bank), h('label', { class: 'chk' }, raw, 'Raw binary')),
+      h('div', { class: 'row' }, h('label', {}, 'Start ', start), h('label', {}, 'Save through ', end)),
+      h('p', { class: 'hint' }, 'Leave Start blank to load a PRG at its header address. Enter a start address to relocate it.'),
+      h('div', { class: 'row' }, btn('Load file...', { onClick: () => transfer(true) }), btn('Save range...', { onClick: () => transfer(false) }))),
+      undefined, false);
   }
 
   private appendMon(text: string, cls: string): void {
@@ -305,24 +434,32 @@ export class DebuggerUI {
   // -------------------------------------------------------------- memory
   private renderMemory(el: HTMLElement): void {
     const addr = h('input', { class: 'inp hex', value: hex4(this.memAddr), title: 'Address (hex or label), Enter' }) as HTMLInputElement;
+    const offset = h('select', { class: 'inp', 'aria-label': 'Row byte offset' });
+    for (let i = 0; i < 16; i++) offset.append(h('option', { value: String(i) }, String(i)));
+    const show = (a: number) => {
+      this.memAddr = a & 0xffff;
+      addr.value = hex4(this.memAddr);
+      offset.value = String(this.memAddr & 15);
+      this.updateMemory();
+    };
+    offset.value = String(this.memAddr & 15);
+    offset.addEventListener('change', () => show((this.memAddr & 0xfff0) | Number(offset.value)));
     addr.addEventListener('keydown', (e) => {
       e.stopPropagation();
-      if (e.key === 'Enter') { const a = this.parseAddr(addr.value); if (a !== undefined) { this.memAddr = a & 0xfff0; this.updateMemory(); } }
+      if (e.key === 'Enter') { const a = this.parseAddr(addr.value); if (a !== undefined) show(a); }
     });
-    const bank = h('select', { class: 'inp', onChange: () => { this.memBank = bank.value; this.updateMemory(); } }) as HTMLSelectElement;
+    const bank = h('select', { class: 'inp', onChange: () => { this.memBank = bank.value; this.memSnapTaken = false; this.updateMemory(); } }) as HTMLSelectElement;
     for (const [v, l] of [['cpu', 'CPU view'], ['ram', 'RAM'], ['rom', 'ROM'], ['vic', 'VIC bank'], ['drive', '1541 drive']]) {
       const o = h('option', { value: v }, l); if (v === this.memBank) o.selected = true; bank.append(o);
     }
     const quick = h('div', { class: 'row' }, ...[['ZP', 0], ['Stack', 0x100], ['Screen', -1], ['$0801', 0x801], ['$C000', 0xc000], ['I/O', 0xd000]].map(([l, a]) =>
-      btn(String(l), { cls: 'small', onClick: () => { this.memAddr = a === -1 ? this.screenBase() : (a as number); addr.value = hex4(this.memAddr); this.updateMemory(); } })));
+      btn(String(l), { cls: 'small', onClick: () => { show(a === -1 ? this.screenBase() : Number(a)); } })));
     this.els.mem = h('div', { class: 'panel-body mem' });
-    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Memory'), addr, bank, quick,
+    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Memory'), addr, h('label', {}, 'Offset ', offset), bank, quick,
       h('span', { class: 'hint' }, 'click a byte to edit · wheel scrolls')), this.els.mem);
     this.els.mem.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.memAddr = (this.memAddr + (e.deltaY > 0 ? 0x40 : -0x40)) & 0xfff0;
-      addr.value = hex4(this.memAddr);
-      this.updateMemory();
+      show(this.memAddr + (e.deltaY > 0 ? 0x40 : -0x40));
     }, { passive: false });
     this.els.mem.addEventListener('click', (e) => {
       const t = e.target as HTMLElement;
@@ -389,6 +526,126 @@ export class DebuggerUI {
   }
   private memSnapTaken = false;
 
+  // ------------------------------------------------------------- watches
+  private renderWatch(el: HTMLElement): void {
+    const addr = h('input', { class: 'inp hex', placeholder: 'addr', 'aria-label': 'Watch address or label' });
+    const kind = h('select', { class: 'inp', 'aria-label': 'Watchpoint access' },
+      h('option', { value: 'write' }, 'Write'), h('option', { value: 'read' }, 'Read'), h('option', { value: 'access' }, 'Read or write'));
+    kind.value = this.watchKind;
+    kind.addEventListener('change', () => {
+      this.watchKind = kind.value as typeof this.watchKind;
+      this.renderWatchRows();
+    });
+    const form = h('form', { class: 'panel-head' }, h('h3', {}, 'RAM watches'), addr,
+      h('button', { type: 'submit', class: 'btn small' }, 'Add watch'), h('label', {}, 'Break on ', kind));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const a = this.parseAddr(addr.value);
+      if (a === undefined) { toast('Enter a valid watch address or label', true); return; }
+      this.addWatch(a);
+      addr.value = '';
+    });
+    this.els.watchRows = h('tbody');
+    this.els.ramResults = h('div', { class: 'row' });
+    const change = h('select', { class: 'inp', 'aria-label': 'RAM change between snapshots' },
+      h('option', { value: 'decreased' }, 'Decreased by 1'),
+      h('option', { value: 'increased' }, 'Increased by 1'),
+      h('option', { value: 'changed' }, 'Changed'),
+      h('option', { value: 'same' }, 'Unchanged'));
+    this.els.ramCompare = btn('Filter matches', { cls: 'small', onClick: () => this.filterRam(change.value) });
+    el.append(form, h('div', { class: 'panel-body' },
+      h('table', { class: 'kv' }, h('thead', {},
+        h('tr', {}, ...['Address', 'Label', 'RAM', 'Previous', 'CPU watchpoint', ''].map((label) => h('th', {}, label)))),
+        this.els.watchRows),
+      h('div', { class: 'sect-title' }, 'Find changing RAM values'),
+      h('div', { class: 'row' }, btn('New baseline', { cls: 'small', onClick: () => {
+        this.ramSearch = { snapshot: this.app.c64.ram.slice(), candidates: Array.from({ length: 0x10000 }, (_, a) => a) };
+        this.ramMatches = undefined;
+        this.renderRamMatches();
+      } }), change, this.els.ramCompare),
+      this.els.ramResults));
+    this.renderWatchRows();
+    this.renderRamMatches();
+  }
+
+  private addWatch(addr: number): void {
+    if (!this.watches.has(addr)) this.watches.set(addr, { value: this.app.c64.ram[addr] });
+    this.renderWatchRows();
+  }
+
+  private watchpoint(addr: number) {
+    return this.app.c64.breakpoints.find((b) =>
+      !b.temporary && !b.condition && b.kind === this.watchKind && b.start === addr && b.end === addr);
+  }
+
+  private renderWatchRows(): void {
+    const rows = clear(this.els.watchRows);
+    for (const addr of this.watches.keys()) {
+      const toggle = btn('Add', { cls: 'small', onClick: () => {
+        const c = this.app.c64;
+        const bp = this.watchpoint(addr);
+        if (bp?.enabled) c.removeBreakpoint(bp.id);
+        else if (bp) { bp.enabled = true; c.rebuildBpFlags(); }
+        else c.addBreakpoint(this.watchKind, addr);
+        this.updateWatch();
+      } });
+      rows.append(h('tr', { 'data-addr': addr },
+        h('td', {}, '$' + hex4(addr)), h('td'), h('td'), h('td'), h('td', {}, toggle),
+        h('td', {}, btn('Remove watch', { cls: 'small', onClick: () => {
+          this.watches.delete(addr);
+          this.renderWatchRows();
+        } }))));
+    }
+    this.updateWatch();
+  }
+
+  private updateWatch(): void {
+    const c = this.app.c64;
+    for (const row of this.els.watchRows.querySelectorAll<HTMLTableRowElement>('tr')) {
+      const addr = Number(row.dataset.addr), watch = this.watches.get(addr)!;
+      const value = c.ram[addr];
+      if (value !== watch.value) { watch.previous = watch.value; watch.value = value; }
+      row.cells[1].textContent = c.labels.get(addr) ?? '';
+      row.cells[2].textContent = '$' + hex2(value);
+      row.cells[3].textContent = watch.previous === undefined ? '' : '$' + hex2(watch.previous);
+      const bp = this.watchpoint(addr);
+      row.cells[4].firstElementChild!.textContent = bp?.enabled ? 'Remove' : bp ? 'Enable' : 'Add';
+    }
+  }
+
+  private filterRam(change: string): void {
+    const search = this.ramSearch;
+    if (!search) return;
+    const ram = this.app.c64.ram;
+    search.candidates = search.candidates.filter((a) => {
+      // byte arithmetic: a counter wrapping $00 -> $FF still decreased by one
+      const diff = (ram[a] - search.snapshot[a]) & 0xff;
+      if (change === 'decreased') return diff === 0xff;
+      if (change === 'increased') return diff === 1;
+      if (change === 'changed') return diff !== 0;
+      return diff === 0;
+    });
+    search.snapshot.set(ram);
+    this.ramMatches = search.candidates;
+    this.renderRamMatches();
+  }
+
+  private renderRamMatches(): void {
+    const el = clear(this.els.ramResults);
+    (this.els.ramCompare as HTMLButtonElement).disabled = !this.ramSearch;
+    const matches = this.ramMatches;
+    if (!matches) {
+      el.textContent = this.ramSearch ? 'Run to the next change, then filter against the baseline.' : 'Capture a baseline before running the program.';
+      return;
+    }
+    const limit = 100;
+    el.append(h('span', { class: 'hint' },
+      `${matches.length.toLocaleString()} matches${matches.length > limit ? ' (first 100 shown)' : ''}`));
+    for (const a of matches.slice(0, limit)) {
+      el.append(btn('$' + hex4(a), { cls: 'small', title: 'Add to RAM watches', onClick: () => this.addWatch(a) }));
+    }
+  }
+
   // ------------------------------------------------------------- heatmap
   private renderHeat(el: HTMLElement): void {
     const c = this.app.c64;
@@ -398,24 +655,36 @@ export class DebuggerUI {
       type: 'checkbox', checked: this.app.settings.ui.heatmap,
       onChange: (e: Event) => { this.app.settings.ui.heatmap = (e.target as HTMLInputElement).checked; c.heatEnabled = this.app.settings.ui.heatmap; this.app.persist(); },
     }), 'record accesses');
-    canvas.addEventListener('mousemove', (e) => {
+    const hoveredAddress = (e: MouseEvent) => {
       const r = canvas.getBoundingClientRect();
-      const x = Math.floor(((e.clientX - r.left) / r.width) * 256), y = Math.floor(((e.clientY - r.top) / r.height) * 256);
-      const a = (y << 8) | x;
-      info.textContent = `$${hex4(a)}  value $${hex2(c.peek(a))}  ${c.labels.get(a) ?? ''}`;
+      const x = Math.min(255, Math.max(0, Math.floor((e.clientX - r.left) * 256 / r.width)));
+      const y = Math.min(255, Math.max(0, Math.floor((e.clientY - r.top) * 256 / r.height)));
+      return (y << 8) | x;
+    };
+    const heatwrap = h('div', { class: 'heatwrap' }, canvas, info);
+    let close: (() => void) | undefined;
+    const expand = () => {
+      close = this.breakout('Live memory map', h('div', { class: 'heat-expanded' }, canvas, info), () => {
+        heatwrap.append(canvas, info);
+        close = undefined;
+      });
+    };
+    canvas.addEventListener('mousemove', (e) => {
+      const a = hoveredAddress(e);
+      info.textContent = `$${hex4(a)}  RAM $${hex2(c.ram[a])}  ${c.labels.get(a) ?? ''}`;
     });
     canvas.addEventListener('click', (e) => {
-      const r = canvas.getBoundingClientRect();
-      const x = Math.floor(((e.clientX - r.left) / r.width) * 256), y = Math.floor(((e.clientY - r.top) / r.height) * 256);
-      this.memAddr = ((y << 8) | x) & 0xfff0;
+      this.memAddr = hoveredAddress(e);
+      this.memBank = 'ram';
+      this.memSnapTaken = false;
+      close?.();
       this.activeBottom = 'memory';
       this.buildTabs('panel-bottom-tabs', this.bottomTabs, () => this.activeBottom, (id) => (this.activeBottom = id));
     });
     this.els.heat = canvas;
-    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Live memory map'), enable,
+    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Live memory map'), enable, btn('Expand', { cls: 'small', onClick: expand }),
       h('span', { class: 'legend hint' }, h('i', { style: 'background:var(--read)' }), 'read ', h('i', { style: 'background:var(--write)' }), 'write ', h('i', { style: 'background:var(--exec)' }), 'execute')),
-      h('div', { class: 'panel-body' }, h('div', { class: 'heatwrap' }, canvas, h('div', {}, info,
-        h('div', { class: 'hint', style: 'margin-top:8px;max-width:220px' }, 'Like C64 Debugger: memory values in grey, recent reads blue, writes red, executed code green. Click to open the address in the memory view.')))));
+      h('div', { class: 'panel-body' }, heatwrap));
   }
 
   private updateHeat(): void {
@@ -510,7 +779,16 @@ export class DebuggerUI {
   // ------------------------------------------------------------- sprites
   private renderSprites(el: HTMLElement): void {
     this.els.sprites = h('div', { class: 'sprites' });
-    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Sprites'),
+    const bounds = h('label', { class: 'chk' }, h('input', {
+      type: 'checkbox', checked: this.app.settings.ui.spriteBounds,
+      onChange: (e: Event) => {
+        this.app.settings.ui.spriteBounds = (e.target as HTMLInputElement).checked;
+        this.app.applySpriteBounds();
+        this.app.persist();
+      },
+    }), 'Screen outlines');
+    bounds.title = 'Shows sprite bounds from the last traced frame. Move over the screen to filter by raster row.';
+    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Sprites'), bounds,
       h('span', { class: 'hint', title: 'Recorded as the VIC fetched them, so split screens and multiplexers show what was really on screen' }, 'as displayed last frame · click one to edit')),
       h('div', { class: 'panel-body' }, this.els.sprites));
   }

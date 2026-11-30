@@ -28,15 +28,35 @@ export const MONITOR_HELP = `Commands (addresses in hex, ranges as "start end" o
   break [load|store|exec] [range] [if cond]  add breakpoint   (bk = list)
   watch range            read+write watch       raster line  break on raster line
   del [id]               delete breakpoint(s)   enable/disable id
-  bank [cpu|ram|rom|io|drive]  memory bank for m/d/i/>
-  l "file" [addr]        load PRG (or raw at addr)
-  s "file" start end     save PRG
+  bank [cpu|ram|rom|io|vic|drive]  memory bank
+  load "file" 0 [addr]     load host PRG, optionally relocate
+  save "file" 0 start end save host PRG (end inclusive)
+  bload "file" 0 addr      load raw bytes
+  bsave "file" 0 start end save raw bytes
+  l "file" [addr]          load PRG, or raw when addr is given (legacy shorthand)
+  s "file" start end       save PRG (legacy shorthand)
   ll "file"              load labels (VICE .lbl / KickAss .sym / .vs)
   al addr .label         add label              shl         show labels
   io                     I/O chip summary       sp          sprite summary
   reset [1]              soft / hard reset      cpuhistory [n]  last executed instructions
   ? / help               this help
 Conditions: A X Y SP P PC RL(raster) CY(cycle) V(value) @addr  ops == != < > <= >=, join with &&`;
+
+export function disassemblyRange(peek: (addr: number) => number, labels: ReadonlyMap<number, string>,
+    start: number, end: number, limit = 0x10000): { lines: string[]; next: number } {
+  const lines: string[] = [];
+  const length = ((end - start) & 0xffff) + 1;
+  let offset = 0;
+  for (let i = 0; offset < length && i < limit; i++) {
+    const addr = (start + offset) & 0xffff;
+    const d = disassemble(peek, addr, (a) => labels.get(a));
+    const label = labels.get(addr);
+    if (label) lines.push(`${label}:`);
+    lines.push(`.C:${hex4(addr)}  ${d.bytes.map(hex2).join(' ').padEnd(9)}  ${d.text}`);
+    offset += d.len;
+  }
+  return { lines, next: (start + offset) & 0xffff };
+}
 
 export class Monitor {
   bank = 'cpu';
@@ -50,19 +70,61 @@ export class Monitor {
   private peek(a: number): number { return this.c64.peekBank(this.bank, a & 0xffff); }
   private poke(a: number, v: number): void { this.c64.pokeBank(this.bank, a & 0xffff, v); }
 
+  importSegment(data: Uint8Array, raw: boolean, at?: number): string {
+    if (this.bank === 'rom' || this.bank === 'vic') throw new Error('Select a writable bank before loading');
+    if (raw && at === undefined) throw new Error('Raw files require a start address');
+    if (!raw && data.length < 2) throw new Error('PRG is missing its two-byte load address');
+    const body = raw ? data : data.subarray(2);
+    if (!body.length || body.length > 0x10000) throw new Error('File must contain 1 to 65536 data bytes');
+    const start = at ?? (data[0] | (data[1] << 8));
+    body.forEach((value, i) => this.poke(start + i, value));
+    return `Loaded ${body.length} bytes at $${hex4(start)}-$${hex4((start + body.length - 1) & 0xffff)} (${this.bank})`;
+  }
+
+  exportSegment(start: number, end: number, raw: boolean): Uint8Array {
+    const size = ((end - start) & 0xffff) + 1;
+    const header = raw ? 0 : 2;
+    const data = new Uint8Array(size + header);
+    if (!raw) { data[0] = start & 0xff; data[1] = start >> 8; }
+    for (let i = 0; i < size; i++) data[header + i] = this.peek(start + i);
+    return data;
+  }
+
+  private address(s: string): number {
+    const addr = this.num(s);
+    if (addr === undefined || !Number.isInteger(addr) || addr < 0 || addr > 0xffff) {
+      throw new Error(`Invalid address: ${s || '(missing)'}`);
+    }
+    return addr;
+  }
+
+  private byte(s: string): number {
+    const value = this.num(s);
+    if (value === undefined || value < 0 || value > 0xff) throw new Error(`Invalid byte: ${s}`);
+    return value;
+  }
+
   private sym = (name: string): number | undefined => {
     const n = name.startsWith('.') ? name.slice(1) : name;
     for (const [a, l] of this.c64.labels) if (l === n || l === '.' + n) return a;
+    const upper = n.toUpperCase();
+    for (const [a, l] of this.c64.labels) if (l.replace(/^\./, '').toUpperCase() === upper) return a;
     const r = name.toUpperCase();
     const cpu = this.c64.cpu;
     if (r === 'PC') return cpu.pc;
     return undefined;
   };
-  private num(s: string | undefined): number | undefined { return s === undefined ? undefined : parseNumber(s, this.sym); }
+  private num(s: string | undefined): number | undefined {
+    if (s === undefined) return undefined;
+    s = s.replace(/^C:/i, '');
+    if (/^[$%+]/.test(s) && !/^(?:\$[0-9a-f]+|%[01]+|\+\d+)$/i.test(s)) return undefined;
+    const n = parseNumber(s, this.sym);
+    return n !== undefined && Number.isSafeInteger(n) ? n : undefined;
+  }
 
   private range(args: string[], defLen: number): [number, number] {
-    const s = this.num(args[0]) ?? this.lastAddr;
-    const e = args[1] !== undefined ? this.num(args[1]) ?? s + defLen - 1 : s + defLen - 1;
+    const s = args[0] === undefined ? this.lastAddr : this.address(args[0]);
+    const e = args[1] === undefined ? s + defLen - 1 : this.address(args[1]);
     return [s & 0xffff, e & 0xffff];
   }
 
@@ -74,20 +136,9 @@ export class Monitor {
   }
 
   disasmLines(start: number, end: number): string[] {
-    const out: string[] = [];
-    let a = start, guard = 0;
-    const labels = this.c64.labels;
-    while (guard++ < 2000) {
-      const l = disassemble((x) => this.peek(x), a, (x) => labels.get(x));
-      const lab = labels.get(a);
-      if (lab) out.push(`${lab}:`);
-      out.push(`.C:${hex4(a)}  ${l.bytes.map(hex2).join(' ').padEnd(9)}  ${l.text}`);
-      const next = (a + l.len) & 0xffff;
-      if (((end - a) & 0xffff) < l.len || next < a) { a = next; break; }
-      a = next;
-    }
-    this.lastAddr = a;
-    return out;
+    const { lines, next } = disassemblyRange((a) => this.peek(a), this.c64.labels, start, end, 2000);
+    this.lastAddr = next;
+    return lines;
   }
 
   async exec(line: string): Promise<string> {
@@ -109,7 +160,7 @@ export class Monitor {
     try {
       switch (cmd) {
         case '?': case 'help': return MONITOR_HELP;
-        case 'r': {
+        case 'r': case 'registers': {
           for (const a of args) {
             const m = a.match(/^(\w+)=(.+)$/);
             if (!m) continue;
@@ -125,7 +176,7 @@ export class Monitor {
           }
           return this.regs();
         }
-        case 'm': {
+        case 'm': case 'mem': {
           const [s, e] = this.range(args, 0x80);
           const out: string[] = [];
           for (let a = s; ; a = (a + 16) & 0xffff) {
@@ -147,12 +198,12 @@ export class Monitor {
           }
           return out.join('\n');
         }
-        case 'd': {
-          const s = this.num(args[0]) ?? (args.length ? 0 : this.lastAddr || c.cpu.pc);
-          const e = args[1] !== undefined ? this.num(args[1])! : s + 0x30;
+        case 'd': case 'disass': case 'disassemble': {
+          const s = args[0] === undefined ? this.lastAddr || c.cpu.pc : this.address(args[0]);
+          const e = args[1] === undefined ? s + 0x30 : this.address(args[1]);
           return this.disasmLines(s & 0xffff, e & 0xffff).join('\n');
         }
-        case 'a': {
+        case 'a': case 'assemble': {
           const addr = this.num(args[0]);
           if (addr === undefined) return 'usage: a addr [instruction]';
           this.asmAddr = addr & 0xffff;
@@ -160,34 +211,36 @@ export class Monitor {
           return '';
         }
         case '>': {
-          let a = this.num(args[0]) ?? 0;
-          for (const b of args.slice(1)) { this.poke(a, (this.num(b) ?? 0) & 0xff); a++; }
+          const a = this.address(args[0] ?? '');
+          const bytes = args.slice(1).map((b) => this.byte(b));
+          bytes.forEach((b, i) => this.poke(a + i, b));
           return '';
         }
-        case 'f': {
-          const s = this.num(args[0])!, e = this.num(args[1])!;
-          const vals = args.slice(2).map((b) => (this.num(b) ?? 0) & 0xff);
+        case 'f': case 'fill': {
+          const s = this.address(args[0] ?? ''), e = this.address(args[1] ?? '');
+          const vals = args.slice(2).map((b) => this.byte(b));
           if (!vals.length) return 'usage: f start end byte..';
           for (let a = s, i = 0; ; a = (a + 1) & 0xffff, i++) { this.poke(a, vals[i % vals.length]); if (a === e) break; }
           return '';
         }
-        case 't': {
-          const s = this.num(args[0])!, e = this.num(args[1])!, d = this.num(args[2])!;
+        case 't': case 'move': {
+          const s = this.address(args[0] ?? ''), e = this.address(args[1] ?? ''), d = this.address(args[2] ?? '');
           const len = ((e - s) & 0xffff) + 1;
           const buf: number[] = [];
           for (let i = 0; i < len; i++) buf.push(this.peek(s + i));
           buf.forEach((b, i) => this.poke(d + i, b));
           return '';
         }
-        case 'c': {
-          const s = this.num(args[0])!, e = this.num(args[1])!, d = this.num(args[2])!;
+        case 'c': case 'compare': {
+          const s = this.address(args[0] ?? ''), e = this.address(args[1] ?? ''), d = this.address(args[2] ?? '');
           const out: string[] = [];
           for (let i = 0; i <= ((e - s) & 0xffff); i++) if (this.peek(s + i) !== this.peek(d + i)) out.push(hex4((s + i) & 0xffff));
           return out.length ? out.join(' ') : 'no differences';
         }
-        case 'h': {
-          const s = this.num(args[0])!, e = this.num(args[1])!;
-          const pat = args.slice(2).map((b) => (b === 'xx' || b === '??' ? -1 : (this.num(b) ?? 0) & 0xff));
+        case 'h': case 'hunt': {
+          const s = this.address(args[0] ?? ''), e = this.address(args[1] ?? '');
+          const pat = args.slice(2).map((b) => (b.toLowerCase() === 'xx' || b === '??' ? -1 : this.byte(b)));
+          if (!pat.length) return 'usage: h start end byte..';
           const out: string[] = [];
           for (let a = s; ; a = (a + 1) & 0xffff) {
             if (pat.every((p, i) => p < 0 || this.peek(a + i) === p)) out.push(hex4(a));
@@ -195,15 +248,15 @@ export class Monitor {
           }
           return out.join(' ') || 'not found';
         }
-        case 'g': {
+        case 'g': case 'goto': {
           if (args[0]) c.cpu.pc = (this.num(args[0]) ?? c.cpu.pc) & 0xffff;
           this.host.go();
           return '';
         }
         case 'x': this.host.go(); return '';
-        case 'z': this.host.stepInto(); return '';
-        case 'n': this.host.stepOver(); return '';
-        case 'ret': this.host.stepOut(); return '';
+        case 'z': case 'step': this.host.stepInto(); return '';
+        case 'n': case 'next': this.host.stepOver(); return '';
+        case 'ret': case 'return': this.host.stepOut(); return '';
         case 'break': case 'bk': case 'watch': case 'w': case 'raster': {
           if (cmd === 'raster') {
             const line = this.num(args[0]);
@@ -227,7 +280,7 @@ export class Monitor {
           const bp = c.addBreakpoint(kind, s, e, cond);
           return `BREAK: ${bp.id}  ${kind} ${hex4(bp.start)}${bp.end !== bp.start ? '-' + hex4(bp.end) : ''}${cond ? ' if ' + cond : ''}`;
         }
-        case 'del': {
+        case 'del': case 'delete': {
           if (!args.length) { c.breakpoints = []; c.rebuildBpFlags(); return 'all breakpoints deleted'; }
           for (const a of args) c.removeBreakpoint(parseInt(a, 10));
           return '';
@@ -238,42 +291,47 @@ export class Monitor {
           return '';
         }
         case 'bank': {
-          if (args[0]) this.bank = args[0].toLowerCase();
+          if (args[0]) {
+            const bank = args[0].toLowerCase();
+            if (!['cpu', 'ram', 'rom', 'io', 'vic', 'drive'].includes(bank)) return 'ERROR: Unknown bank';
+            this.bank = bank;
+          }
           return `bank: ${this.bank}`;
         }
-        case 'l': {
-          const path = args[0];
-          if (!path) return 'usage: l "file" [addr]';
-          const data = await this.host.loadFile(path);
-          const at = this.num(args[1]);
-          let start: number, body: Uint8Array;
-          if (at !== undefined) { start = at; body = data; } else { start = data[0] | (data[1] << 8); body = data.subarray(2); }
-          body.forEach((b, i) => this.poke(start + i, b));
-          return `Loaded ${body.length} bytes at $${hex4(start)}-$${hex4((start + body.length - 1) & 0xffff)}`;
+        case 'l': case 'load': case 'bload': {
+          const [path, deviceOrAddress, address] = args;
+          if (!path) return 'usage: load "file" 0 [addr] or bload "file" 0 addr';
+          // VICE's `l "file" 0` is device 0 (host files), not raw bytes at $0000
+          const legacy = cmd === 'l' && args.length < 3 && deviceOrAddress !== '0';
+          if (!legacy && deviceOrAddress !== '0') return 'ERROR: Use device 0 for host files';
+          if (args.length > 3) return 'ERROR: Unexpected load argument';
+          const offset = legacy ? deviceOrAddress : address;
+          const raw = cmd === 'bload' || (legacy && offset !== undefined);
+          if (raw && !offset) return 'ERROR: Raw files require a start address';
+          const start = offset === undefined ? undefined : this.address(offset);
+          return this.importSegment(await this.host.loadFile(path), raw, start);
         }
-        case 's': {
-          const path = args[0];
-          const s = this.num(args[1]), e = this.num(args[2]);
-          if (!path || s === undefined || e === undefined) return 'usage: s "file" start end';
-          const len = ((e - s) & 0xffff) + 1;
-          const out = new Uint8Array(len + 2);
-          out[0] = s & 0xff; out[1] = s >> 8;
-          for (let i = 0; i < len; i++) out[i + 2] = this.peek(s + i);
-          await this.host.saveFile(path, out);
-          return `Saved $${hex4(s)}-$${hex4(e)} to ${path}`;
+        case 's': case 'save': case 'bsave': {
+          const legacy = cmd === 's' && args.length === 3;
+          const path = args[0], start = args[legacy ? 1 : 2], end = args[legacy ? 2 : 3];
+          if (!path || !start || !end || args.length > 4) return 'usage: save "file" 0 start end or bsave "file" 0 start end';
+          if (!legacy && args[1] !== '0') return 'ERROR: Use device 0 for host files';
+          const s = this.address(start), e = this.address(end);
+          await this.host.saveFile(path, this.exportSegment(s, e, cmd === 'bsave'));
+          return `Saved $${hex4(s)}-$${hex4(e)} to ${path} (${this.bank})`;
         }
-        case 'll': {
+        case 'll': case 'load_labels': {
           if (!args[0]) return 'usage: ll "file"';
           const n = await this.host.loadLabels(args[0]);
           return `${n} labels loaded`;
         }
-        case 'al': {
+        case 'al': case 'add_label': {
           const a = this.num(args[0]);
           if (a === undefined || !args[1]) return 'usage: al addr .label';
           c.labels.set(a, args[1].replace(/^\./, ''));
           return '';
         }
-        case 'shl': return [...c.labels].sort((a, b) => a[0] - b[0]).map(([a, l]) => `$${hex4(a)} .${l}`).join('\n') || 'no labels';
+        case 'shl': case 'show_labels': return [...c.labels].sort((a, b) => a[0] - b[0]).map(([a, l]) => `$${hex4(a)} .${l}`).join('\n') || 'no labels';
         case 'clear_labels': c.labels.clear(); return 'labels cleared';
         case 'io': return this.ioSummary();
         case 'sp': return this.spriteSummary();

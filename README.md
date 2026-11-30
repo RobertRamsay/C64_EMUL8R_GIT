@@ -81,17 +81,18 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 
 **Debugger** (F12)
 - CPU registers and flags, both editable
-- Disassembly that follows PC, with labels, breakpoint gutter, run-to-cursor and set-PC
+- Disassembly that follows PC, with labels, breakpoint gutter, run-to-cursor and set-PC. Use **Expand** to select an address range, highlight text and copy it.
 - Step into/over/out, run one raster line or one frame, and a raster beam marker on the screen
 - Beam scrub (crosshair button): a crosshair follows the mouse and shows the raster line, cycle and region under it. Left click runs to that beam position, right click goes back to it a frame earlier. The debugger keeps the last 5 seconds of frames, so stepping back is exact.
 - Breakpoints on exec, read, write or access ranges and on raster lines. They can take conditions (`A==$20 && RL>100`). The debugger can also break on IRQ or JAM.
-- Memory editor with views for each bank (CPU, RAM, ROM, VIC, 1541), highlighting changed bytes and reads/writes/execution
-- Live memory map heatmap, as in C64 Debugger
+- Memory editor with views for each bank (CPU, RAM, ROM, VIC, 1541), highlighting changed bytes and reads/writes/execution. Enter an exact address or choose a row offset from 0 to 15.
+- **Memory map** shows recent reads, writes and execution. Use **Expand** for a larger map and click a pixel to open its RAM address.
+- **Watch** shows current and previous RAM values and provides CPU read/write watchpoints. Capture a baseline before playing, then filter repeatedly for changes such as a byte decreasing by one.
 - CPU history of the last 4096 instructions
-- VICE-compatible monitor: `m d a > f t c h r g z n ret break watch raster del bank l s ll al io sp screen cpuhistory`, and so on
+- Machine-code monitor with VICE-style commands and a **Load / save memory** dialog for PRG and raw binaries. Use host device `0` with `load`, `save`, `bload`, and `bsave`. Other commands include `m d a > f t c h r g z n ret break watch raster del bank l s ll al io sp screen cpuhistory`, and so on
 - VICE binary monitor protocol over TCP for IDE debuggers (`-binarymonitor`)
-- Label import from VICE `.lbl` and KickAss `.sym`
-- Viewers for VIC state, sprites, and graphics (charset, screen, bitmap and sprites at any address)
+- The disassembly **Labels** menu imports VICE and Kick Assembler symbols, remembers a file to load at startup, or loads matching sidecars automatically (for example `demo.lbl` beside `demo.prg`).
+- Viewers for VIC state, sprites, and graphics (charset, screen, bitmap and sprites at any address). **Sprites** > **Screen outlines** shows boxes from the last traced frame. Move over the picture to show the boxes crossing that raster row, including multiplexed positions.
 - SID voice scopes with mute, CIA timers and ports, and 1541 CPU/VIA/head state with drive breakpoints
 
 **Input**

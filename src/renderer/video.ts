@@ -78,6 +78,8 @@ export class Video {
   /** beam scrub crosshair at this framebuffer position (debugger; -1 = none) */
   cursorX = -1;
   cursorY = -1;
+  spriteBounds: (() => Int16Array) | null = null;
+  spriteRasterRow = -1;
 
   constructor(public canvas: HTMLCanvasElement, private wrap: HTMLElement) {
     this.ctx = canvas.getContext('2d', { alpha: false })!;
@@ -196,6 +198,34 @@ export class Video {
     }
     if (this.factor > 1) this.upscale();
     this.ctx.putImageData(this.img, 0, 0);
+    if (this.spriteBounds) this.drawSpriteBounds(this.spriteBounds());
+  }
+
+  private drawSpriteBounds(spans: Int16Array): void {
+    const { x, y, w, h } = this.crop;
+    const ctx = this.ctx, f = this.factor;
+    const colours = ['#fff', '#5ff', '#ff5', '#f9f', '#9f9', '#fa6', '#9bf', '#f99'];
+    ctx.save();
+    ctx.scale(f, f);
+    ctx.lineWidth = 1;
+    for (let sprite = 0; sprite < 8; sprite++) {
+      ctx.strokeStyle = ctx.fillStyle = colours[sprite];
+      for (let row = 0; row < y + h;) {
+        const idx = row * 16 + sprite * 2;
+        const left = spans[idx], right = spans[idx + 1];
+        let bottom = row + 1;
+        if (right > left) {
+          while (bottom < spans.length / 16 && spans[bottom * 16 + sprite * 2] === left && spans[bottom * 16 + sprite * 2 + 1] === right) bottom++;
+          const hit = this.spriteRasterRow < 0 || (this.spriteRasterRow >= row && this.spriteRasterRow < bottom);
+          if (hit && left < x + w && right > x && bottom > y) {
+            if (bottom === row + 1) ctx.fillRect(left - x, row - y, right - left, 1);
+            else ctx.strokeRect(left - x + 0.5, row - y + 0.5, right - left - 1, bottom - row - 1);
+          }
+        }
+        row = bottom;
+      }
+    }
+    ctx.restore();
   }
 
   /**

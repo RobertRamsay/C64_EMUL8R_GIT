@@ -8,6 +8,7 @@ import { C64 } from '../src/core/c64';
 import { D64 } from '../src/core/d64';
 import { attachMedia, parseSid, startSid } from '../src/core/loaders';
 import { BinaryMonitor } from '../src/core/binmon';
+import { Monitor, disassemblyRange } from '../src/core/monitor';
 import { SidRecorder, buildPsid, toTicks } from '../src/core/sidrecord';
 import { WavRecorder } from '../src/core/wav';
 import { decodeSprite, encodeSprite, getPixel, readSpd, readSpriteFile, setPixel, spritesToAsm, transformSprite, writeSpd } from '../src/core/sprites';
@@ -445,14 +446,22 @@ if (roms.dos1541) {
   runFrames(c, 120);
   // wait line $30: bank 0, sprite Y 64 / wait line $90: bank 1, sprite Y 160 / loop
   const code = [0x78, 0xa9, 0x30, 0xcd, 0x12, 0xd0, 0xd0, 0xfb, 0xa9, 0x03, 0x8d, 0x00, 0xdd, 0xa9, 0x40, 0x8d, 0x01, 0xd0,
-    0xa9, 0x90, 0xcd, 0x12, 0xd0, 0xd0, 0xfb, 0xa9, 0x02, 0x8d, 0x00, 0xdd, 0xa9, 0xa0, 0x8d, 0x01, 0xd0, 0x4c, 0x01, 0xc0];
+    0xa9, 100, 0x8d, 0x00, 0xd0, 0xa9, 0x90, 0xcd, 0x12, 0xd0, 0xd0, 0xfb, 0xa9, 0x02, 0x8d, 0x00, 0xdd, 0xa9, 0xa0, 0x8d, 0x01, 0xd0, 0xa9, 180, 0x8d, 0x00, 0xd0, 0x4c, 0x01, 0xc0];
   c.ram.set(code, 0xc000);
   c.ram[0x07f8] = 0x80; c.ram[0x47f8] = 0x81;
   c.poke(0xd015, 1); c.poke(0xd000, 100); c.poke(0xd017, 1); c.poke(0xd027, 7);
+  c.poke(0xd01d, 1);
+  c.vic.setSpriteBoundsTracing(true);
   c.cpu.pc = 0xc000;
   runFrames(c, 3);
   const seen = c.vic.spSeen.map((s) => `${s.n}:${s.addr.toString(16)}:${s.y}:${s.ye ? 'ye' : ''}`);
   check('sprites as displayed across a bank split', seen.join(' ') === '0:2000:64:ye 0:6040:160:ye', seen.join(' '));
+  const spriteRow = (line: number) => {
+    const i = (line - c.vic.model.firstVisibleLine) * 16;
+    return c.vic.spriteBounds.subarray(i, i + 2).join(',');
+  };
+  check('sprite outline records both expanded multiplex positions', spriteRow(80) === '108,156' &&
+    spriteRow(120) === '0,0' && spriteRow(180) === '188,236', [80, 120, 180].map(spriteRow).join(' / '));
 }
 
 
@@ -716,6 +725,47 @@ if (roms.dos1541) {
   check('mcp: multicolour sprite rows', spriteRows(m, true)[3] === '..3.........' && rowsToSprite(spriteRows(m, true), true, m).every((v, i) => v === m[i]));
 }
 
-if (process.argv.includes('--dump')) writeFileSync('screen.txt', '');
-console.log(failures ? `${failures} test(s) failed` : 'all tests passed');
-process.exit(failures ? 1 : 0);
+async function testTextMonitor(): Promise<void> {
+  const c = machine(false);
+  const files = new Map<string, Uint8Array>([
+    ['sample code.prg', Uint8Array.of(0x00, 0xc0, 0xea, 0x60)],
+    ['bad.prg', Uint8Array.of(0x00)],
+  ]);
+  const m = new Monitor(c, {
+    go() {}, stepInto() {}, stepOver() {}, stepOut() {}, reset() {},
+    loadFile: async (path) => files.get(path)!,
+    saveFile: async (path, data) => { files.set(path, data); },
+    loadLabels: async () => 0,
+  });
+  await m.exec('bank ram');
+  await m.exec('load "sample code.prg" 0');
+  await m.exec('load "sample code.prg" 0 C:FFFE');
+  await m.exec('save "relocated code.prg" 0 FFFE FFFF');
+  await m.exec('bsave "range.bin" 0 FFFE FFFF');
+  await m.exec('bload "range.bin" 0 FFFF');
+  await m.exec('l "range.bin" C100');
+  c.ram[0xc000] = 0; await m.exec('l "sample code.prg" 0');
+  check('text monitor l "file" 0 loads the PRG at its header (VICE device 0)', c.ram[0xc000] === 0xea && c.ram[0xc001] === 0x60);
+  const eq = (path: string, values: number[]) => files.get(path)?.join(',') === values.join(',');
+  check('text monitor PRG load, relocation, and inclusive save', c.ram[0xc000] === 0xea &&
+    c.ram[0xc001] === 0x60 && eq('relocated code.prg', [0xfe, 0xff, 0xea, 0x60]));
+  check('text monitor raw save, wrapping load, and legacy command', eq('range.bin', [0xea, 0x60]) &&
+    c.ram[0xffff] === 0xea && c.ram[0] === 0x60 && c.ram[0xc100] === 0xea);
+  const invalid = await m.exec('load "bad.prg" 0');
+  const badRange = await m.exec('f FFFE $nothex 12');
+  check('text monitor rejects invalid files and ranges before writing', invalid.startsWith('ERROR') &&
+    badRange.startsWith('ERROR') && c.ram[0xfffe] === 0xea);
+  c.labels.set(0xffff, 'test_label');
+  const listing = disassemblyRange((a) => c.ram[a], c.labels, 0xffff, 0);
+  check('expanded disassembly crosses the address boundary with labels', listing.next === 1 &&
+    listing.lines[0] === 'test_label:' && listing.lines[2].startsWith('.C:0000'));
+}
+
+testTextMonitor().then(() => {
+  if (process.argv.includes('--dump')) writeFileSync('screen.txt', '');
+  console.log(failures ? `${failures} test(s) failed` : 'all tests passed');
+  process.exit(failures ? 1 : 0);
+}, (e) => {
+  console.error(e);
+  process.exit(1);
+});

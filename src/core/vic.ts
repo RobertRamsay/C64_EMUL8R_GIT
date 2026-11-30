@@ -123,6 +123,7 @@ export class VICII {
   // shifted out pixel by pixel from the X position where each sprite starts
   private spLineD = new Int32Array(8);
   private spLineMask = 0;
+  private spTraceMask = 0;
   private spPos = new Int16Array(8);   // pixels shifted out; -1 waiting for X, -2 finished
   private spPtr = new Uint8Array(8);
   /** sprites of spLineMask waiting for their X position, and those shifting out now */
@@ -134,6 +135,21 @@ export class VICII {
   private baSprites = new Uint8Array(0);
   /** sprites displayed during the last complete frame, in order (debugger) */
   spSeen: SpriteSeen[] = [];
+  traceSpriteBounds = false;
+  // Each framebuffer row contains one [start, end) pair per sprite.
+  spriteBounds = new Int16Array(312 * 16);
+  private spriteBoundsNext = new Int16Array(312 * 16);
+
+  setSpriteBoundsTracing(enabled: boolean): void {
+    if (this.traceSpriteBounds !== enabled) this.clearSpriteBounds();
+    this.traceSpriteBounds = enabled;
+  }
+
+  private clearSpriteBounds(): void {
+    this.spTraceMask = 0;
+    this.spriteBounds.fill(0);
+    this.spriteBoundsNext.fill(0);
+  }
   private spSeenCur: SpriteSeen[] = [];
   private spSeenLine = new Int16Array(8).fill(-9);
   spSpriteColl = 0;
@@ -207,6 +223,7 @@ export class VICII {
   constructor(public mem: VicMemory) { this.buildTables(); }
 
   setModel(m: VicModel): void {
+    this.clearSpriteBounds();
     this.model = m;
     this.framebuffer = new Uint8Array(SCREEN_W * m.visibleLines);
     this.fb32 = new Uint32Array(this.framebuffer.buffer);
@@ -235,6 +252,7 @@ export class VICII {
   }
 
   reset(): void {
+    this.clearSpriteBounds();
     this.regs.fill(0);
     this.spX.fill(0); this.spY.fill(0);
     this.raster = 0; this.cycle = 1;
@@ -474,13 +492,17 @@ export class VICII {
     switch (c) {
       case 10: {
         // all of this line's sprite data has arrived (sprite 7's s-access ends in cycle 9)
-        let mask = 0;
+        let mask = 0, fetched = 0;
+        const trace = this.traceSpriteBounds && !this.skipRender &&
+          this.raster >= m.firstVisibleLine && this.raster < m.firstVisibleLine + m.visibleLines;
         for (let i = 0; i < 8; i++) {
+          if (trace && this.spFetched[i]) fetched |= 1 << i;
           const d = this.spFetched[i] ? (this.spData[i * 3] << 16) | (this.spData[i * 3 + 1] << 8) | this.spData[i * 3 + 2] : 0;
           this.spLineD[i] = d;
           if (d) mask |= 1 << i;
         }
         this.spLineMask = mask;
+        this.spTraceMask = fetched;
         break;
       }
       case 14:
@@ -577,6 +599,10 @@ export class VICII {
       this.vcBase = 0;
       this.frame++;
       this.frameReady = true;
+      if (this.traceSpriteBounds) {
+        if (!this.skipRender) [this.spriteBounds, this.spriteBoundsNext] = [this.spriteBoundsNext, this.spriteBounds];
+        this.spriteBoundsNext.fill(0);
+      }
       this.spSeen = this.spSeenCur;
       this.spSeenCur = [];
     }
@@ -739,10 +765,11 @@ export class VICII {
     const border = inWindow ? this.renderBackground(c, x0, active, r11, top, bottom, left, right) : 0;
     // sprites are shifted out across the whole line, hidden parts included, so
     // they collide and start at the right X even outside the visible window
-    if (c >= SPRITE_START_CYCLE && this.spLineMask) {
+    const sprites = this.spLineMask | this.spTraceMask;
+    if (sprites) {
       if (c === SPRITE_START_CYCLE) {
         this.spPos.fill(-1);
-        this.spWait = this.spLineMask; this.spRun = 0;
+        this.spWait = sprites; this.spRun = 0;
         // X positions of cycles 1..10, before this line's data was complete
         for (let xb = 8 - 112; xb < x0; xb += 8) this.spritePixels(xb);
       }
@@ -889,7 +916,16 @@ export class VICII {
       } else if ((d >> (23 - b)) & 1) {
         pc = r[0x27 + i] & 15;
       }
-      if (++pos >= 24 * exp) { this.spPos[i] = -2; this.spRun ^= bit; } else this.spPos[i] = pos;
+      const done = ++pos >= 24 * exp;
+      if (this.traceSpriteBounds && !this.skipRender && this.lineVisible && (pos === 1 || done)) {
+        const idx = (this.raster - this.model.firstVisibleLine) * 16 + i * 2;
+        if (pos === 1) {
+          this.spriteBoundsNext[idx] = x + 8;
+          this.spriteBoundsNext[idx + 1] = x + 8 + 24 * exp;
+        }
+        if (done && this.spriteBoundsNext[idx + 1]) this.spriteBoundsNext[idx + 1] = x + 9;
+      }
+      if (done) { this.spPos[i] = -2; this.spRun ^= bit; } else this.spPos[i] = pos;
       if (pc < 0) continue;
       hits |= 1 << i;
       // sprite 0 has the highest priority: the first sprite with a pixel wins
@@ -933,6 +969,7 @@ export class VICII {
     };
   }
   loadState(s: any): void {
+    this.clearSpriteBounds();
     this.regs.set(s.regs); this.spX.set(s.spX); this.spY.set(s.spY);
     this.raster = s.raster; this.cycle = s.cycle; this.vc = s.vc; this.vcBase = s.vcBase; this.rc = s.rc; this.vmli = s.vmli;
     this.displayState = s.displayState; this.denLatched = s.denLatched; this.irqFlags = s.irqFlags; this.rasterCompare = s.rasterCompare;
