@@ -10,6 +10,7 @@ import { attachMedia, parseSid, startSid } from '../src/core/loaders';
 import { BinaryMonitor } from '../src/core/binmon';
 import { Monitor, disassemblyRange, resolvePath } from '../src/core/monitor';
 import { lineNote, notesFileName, parseNotes } from '../src/core/notes';
+import { allAddresses, filterCandidates, readValue } from '../src/core/ramsearch';
 import { SidRecorder, buildPsid, toTicks } from '../src/core/sidrecord';
 import { WavRecorder } from '../src/core/wav';
 import { decodeSprite, encodeSprite, getPixel, readSpd, readSpriteFile, setPixel, spritesToAsm, transformSprite, writeSpd } from '../src/core/sprites';
@@ -775,6 +776,22 @@ async function testTextMonitor(): Promise<void> {
   c.ram.set([0xce, 0x40, 0x03], 0x2000);
   const noted = disassemblyRange((a) => c.ram[a], new Map(), 0x2000, 0x2000, 10, notes).lines[0];
   check('notes: comment on an instruction that uses the address', noted.endsWith('; $0340: possible lives / also lives') && noted.includes('DEC $0340'), noted);
+  {
+    const before = new Uint8Array(0x10000), now = new Uint8Array(0x10000);
+    before[0x10] = 3; now[0x10] = 2;          // lives 3 -> 2
+    before[0x20] = 0; now[0x20] = 0xff;       // byte wraps down
+    before[0x30] = 5; now[0x30] = 9;          // up by 4
+    before[0x40] = 0x00; before[0x41] = 0x01; now[0x40] = 0xff; now[0x41] = 0x00; // word $0100 -> $00FF
+    const all = allAddresses(1);
+    const dec1 = filterCandidates(now, before, all, 'decreased1', 1);
+    const eq2 = filterCandidates(now, before, all, 'equals', 1, 2);
+    const up4 = filterCandidates(now, before, all, 'increasedBy', 1, 4);
+    const down = filterCandidates(now, before, all, 'decreased', 1);
+    const wdec = filterCandidates(now, before, allAddresses(2), 'decreased1', 2);
+    check('RAM search: byte, wrap, equals, by value, word', dec1.join() === '16,32,64,65' && eq2.join() === '16' &&
+      up4.join() === '48' && down.join() === '16,32,64,65' && wdec.includes(0x40) && readValue(now, 0x40, 2) === 0xff &&
+      allAddresses(2).length === 0xffff, [dec1, eq2, up4, down, wdec.slice(0, 4)].map((x) => x.join(',')).join(' / '));
+  }
   c.labels.set(0xffff, 'test_label');
   const listing = disassemblyRange((a) => c.ram[a], c.labels, 0xffff, 0);
   check('expanded disassembly crosses the address boundary with labels', listing.next === 1 &&

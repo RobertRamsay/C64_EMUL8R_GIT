@@ -895,6 +895,7 @@ export class App {
     v.setSpriteBoundsTracing(this.settings.ui.debugger && this.settings.ui.spriteBounds);
     this.video.spriteBounds = v.traceSpriteBounds ? () => v.spriteBounds : null;
     this.video.spriteRasterRow = -1;
+    if (!this.beamScrub && this.beamReadout) this.beamReadout.hidden = true;
     this.video.redraw();
   }
 
@@ -962,6 +963,35 @@ export class App {
     return { line: p.y + this.c64.vic.model.firstVisibleLine, cycle: Math.floor((p.x + 104) / 8) };
   }
 
+  /** With sprite outlines on: which sprites the hovered raster line crosses, from the last traced frame. */
+  private showSpriteRow(row: number, clientX: number, clientY: number): void {
+    const ro = this.beamReadout, v = this.c64.vic;
+    if (row < 0) { ro.hidden = true; return; }
+    const line = row + v.model.firstVisibleLine, spans = v.spriteBounds;
+    const items: string[] = [];
+    for (let n = 0; n < 8; n++) {
+      const left = spans[row * 16 + n * 2], right = spans[row * 16 + n * 2 + 1];
+      if (right <= left) continue;
+      // the last placement of this sprite starting at or above the line (multiplexers reuse sprites)
+      let seen: { addr: number; y: number; ye: boolean } | undefined;
+      for (const s of v.spSeen) if (s.n === n && s.y <= line && (!seen || s.y >= seen.y)) seen = s;
+      const col = this.video.palette[v.regs[0x27 + n] & 15] ?? 0;
+      const css = `#${[col & 255, (col >> 8) & 255, (col >> 16) & 255].map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+      const x = left - 8;
+      items.push(`<i style="background:${css}"></i><b>#${n}</b> X ${x} ($${x.toString(16).toUpperCase().padStart(3, '0')})` +
+        (seen ? ` · Y ${seen.y} · data $${seen.addr.toString(16).toUpperCase().padStart(4, '0')}` : '') +
+        (right - left > 24 ? ' · wide' : '') + (seen?.ye ? ' · tall' : ''));
+    }
+    ro.innerHTML = `line <b>${line}</b> ($${line.toString(16).toUpperCase().padStart(3, '0')}) · ` +
+      (items.length ? `${items.length} sprite${items.length > 1 ? 's' : ''}<br>${items.join('<br>')}` : 'no sprites') +
+      '<br><span class="dim">from the last traced frame</span>';
+    ro.hidden = false;
+    const wrap = document.getElementById('screen-wrap')!.getBoundingClientRect();
+    const mx = clientX - wrap.left, my = clientY - wrap.top;
+    ro.style.left = `${mx + 14 + ro.offsetWidth > wrap.width ? mx - 14 - ro.offsetWidth : mx + 14}px`;
+    ro.style.top = `${my + 14 + ro.offsetHeight > wrap.height ? my - 14 - ro.offsetHeight : my + 14}px`;
+  }
+
   private updateBeamCursor(clientX = 0, clientY = 0): void {
     const p = this.beamMouse, ro = this.beamReadout;
     this.video.cursorX = p ? p.x : -1;
@@ -1020,6 +1050,7 @@ export class App {
           this.video.spriteRasterRow = row;
           if (!this.beamScrub) this.video.redraw();
         }
+        if (!this.beamScrub) this.showSpriteRow(row, e.clientX, e.clientY);
       }
       if (!this.beamScrub) return;
       this.beamMouse = this.video.fbPos(e.clientX, e.clientY);
@@ -1027,6 +1058,7 @@ export class App {
     });
     wrap.addEventListener('mouseleave', () => {
       this.video.spriteRasterRow = -1;
+      if (!this.beamScrub) this.beamReadout.hidden = true;
       if (this.beamScrub) { this.beamMouse = null; this.updateBeamCursor(); }
       else if (this.video.spriteBounds) this.video.redraw();
     });

@@ -7,6 +7,7 @@ import type { App } from '../app';
 import { disassemble, findPrevInstr, hex2, hex4, opLength } from '../../core/disasm';
 import { Monitor, disassemblyRange, historyLines, petsciiChar } from '../../core/monitor';
 import { type Notes, lineNote, notesFileName, parseNotes } from '../../core/notes';
+import { type SearchTest, type ValueSize, NEEDS_BASELINE, NEEDS_VALUE, allAddresses, filterCandidates, readValue } from '../../core/ramsearch';
 import { C64_COLOR_NAMES } from '../../core/palettes';
 import { btn, clear, dropdown, h, menuItem, toast } from './dom';
 import { SpriteEditor, colourPicker, exportMenu, importSprites, vicColours } from './spriteEditor';
@@ -27,9 +28,9 @@ export class DebuggerUI {
   private memAddr = 0x0800;
   private memBank = 'cpu';
   private memPrev = new Uint8Array(0x10000);
-  private watches = new Map<number, { value: number; previous?: number }>();
+  private watches = new Map<number, { size: ValueSize; value: number; previous?: number }>();
   private watchKind: 'write' | 'read' | 'access' = 'write';
-  private ramSearch?: { snapshot: Uint8Array; candidates: number[] };
+  private ramSearch?: { size: ValueSize; snapshot: Uint8Array; candidates: number[]; history: { candidates: number[]; snapshot: Uint8Array }[] };
   private ramMatches?: number[];
   private gfxMode = 'charset-vic';
   private gfxAddr = 0x2000;
@@ -129,7 +130,10 @@ export class DebuggerUI {
   /** keeps each watch's previous value current while the Watch tab is hidden */
   private trackWatches(): void {
     const ram = this.app.c64.ram;
-    for (const [addr, w] of this.watches) if (ram[addr] !== w.value) { w.previous = w.value; w.value = ram[addr]; }
+    for (const [addr, w] of this.watches) {
+      const v = readValue(ram, addr, w.size);
+      if (v !== w.value) { w.previous = w.value; w.value = v; }
+    }
   }
 
   // ------------------------------------------------------------------- CPU
@@ -516,6 +520,7 @@ export class DebuggerUI {
     if (gen !== this.notesLoadGen) return;
     this.notesFile = file;
     this.setNotes(text, false);
+    await this.loadWatches();
     for (const el of document.querySelectorAll('.notes-program')) el.textContent = this.notesTitle();
   }
 
@@ -820,122 +825,204 @@ export class DebuggerUI {
 
   // ------------------------------------------------------------- watches
   private renderWatch(el: HTMLElement): void {
-    const addr = h('input', { class: 'inp hex', placeholder: 'addr', 'aria-label': 'Watch address or label' });
+    const addr = h('input', { class: 'inp hex', placeholder: 'addr', 'aria-label': 'Watch address or label' }) as HTMLInputElement;
+    const size = h('select', { class: 'inp', 'aria-label': 'Watch size' },
+      h('option', { value: '1' }, 'Byte'), h('option', { value: '2' }, 'Word (lo/hi)')) as HTMLSelectElement;
     const kind = h('select', { class: 'inp', 'aria-label': 'Watchpoint access' },
-      h('option', { value: 'write' }, 'Write'), h('option', { value: 'read' }, 'Read'), h('option', { value: 'access' }, 'Read or write'));
+      h('option', { value: 'write' }, 'Write'), h('option', { value: 'read' }, 'Read'), h('option', { value: 'access' }, 'Read or write')) as HTMLSelectElement;
     kind.value = this.watchKind;
     kind.addEventListener('change', () => {
       this.watchKind = kind.value as typeof this.watchKind;
       this.renderWatchRows();
     });
-    const form = h('form', { class: 'panel-head' }, h('h3', {}, 'RAM watches'), addr,
-      h('button', { type: 'submit', class: 'btn small' }, 'Add watch'), h('label', {}, 'Break on ', kind));
+    const form = h('form', { class: 'panel-head' }, h('h3', {}, 'RAM watches'), addr, size,
+      h('button', { type: 'submit', class: 'btn small' }, 'Add watch'), h('label', {}, 'Break on ', kind),
+      h('span', { class: 'hint' }, 'saved with this program'));
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const a = this.parseAddr(addr.value);
       if (a === undefined) { toast('Enter a valid watch address or label', true); return; }
-      this.addWatch(a);
+      this.addWatch(a, Number(size.value) as ValueSize);
       addr.value = '';
     });
     this.els.watchRows = h('tbody');
-    this.els.ramResults = h('div', { class: 'row' });
-    const change = h('select', { class: 'inp', 'aria-label': 'RAM change between snapshots' },
-      h('option', { value: 'decreased' }, 'Decreased by 1'),
-      h('option', { value: 'increased' }, 'Increased by 1'),
-      h('option', { value: 'changed' }, 'Changed'),
-      h('option', { value: 'same' }, 'Unchanged'));
-    this.els.ramCompare = btn('Filter matches', { cls: 'small', onClick: () => this.filterRam(change.value) });
+    this.els.ramResults = h('div', { class: 'row ram-results' });
+
+    // ---- search
+    const sSize = h('select', { class: 'inp', 'aria-label': 'Search value size' },
+      h('option', { value: '1' }, 'Byte'), h('option', { value: '2' }, 'Word')) as HTMLSelectElement;
+    sSize.value = String(this.ramSearch?.size ?? 1);
+    const test = h('select', { class: 'inp', 'aria-label': 'Search test' },
+      ...([['equals', 'Equals value'], ['decreased1', 'Decreased by 1'], ['increased1', 'Increased by 1'],
+        ['decreasedBy', 'Decreased by value'], ['increasedBy', 'Increased by value'], ['decreased', 'Decreased'],
+        ['increased', 'Increased'], ['changed', 'Changed'], ['same', 'Unchanged']] as const)
+        .map(([v, l]) => h('option', { value: v }, l))) as HTMLSelectElement;
+    test.value = this.searchTest;
+    const value = h('input', { class: 'inp hex', placeholder: '3 or $03', 'aria-label': 'Search value (decimal, or $hex)', style: 'text-transform:none' }) as HTMLInputElement;
+    value.value = this.searchValue;
+    const sync = () => {
+      this.searchTest = test.value as SearchTest;
+      this.searchValue = value.value;
+      value.disabled = !NEEDS_VALUE.has(this.searchTest);
+    };
+    test.addEventListener('change', sync);
+    value.addEventListener('input', sync);
+    sync();
+    const newSearch = () => {
+      this.ramSearch = { size: Number(sSize.value) as ValueSize, snapshot: this.app.c64.ram.slice(), candidates: allAddresses(Number(sSize.value) as ValueSize), history: [] };
+      this.ramMatches = undefined;
+      this.renderRamMatches();
+    };
+    sSize.addEventListener('change', newSearch);
+    this.els.ramCompare = btn('Filter', { cls: 'small', title: 'Keep only the addresses that pass the test (Enter in the value box)', onClick: () => this.filterRam() });
+    this.els.ramUndo = btn('Undo filter', { cls: 'small', onClick: () => {
+      const s = this.ramSearch, prev = s?.history.pop();
+      if (!s || !prev) return;
+      s.candidates = prev.candidates; s.snapshot = prev.snapshot;
+      this.ramMatches = s.history.length ? s.candidates : undefined;
+      this.renderRamMatches();
+    } });
+    value.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') this.filterRam(); });
     el.append(form, h('div', { class: 'panel-body' },
-      h('table', { class: 'kv' }, h('thead', {},
-        h('tr', {}, ...['Address', 'Label', 'RAM', 'Previous', 'CPU watchpoint', ''].map((label) => h('th', {}, label)))),
+      h('table', { class: 'kv watch-table' }, h('thead', {},
+        h('tr', {}, ...['Address', 'Label / note', 'Size', 'Value', 'Previous', 'CPU watchpoint', ''].map((label) => h('th', {}, label)))),
         this.els.watchRows),
-      h('div', { class: 'sect-title' }, 'Find changing RAM values'),
-      h('div', { class: 'row' }, btn('New baseline', { cls: 'small', onClick: () => {
-        this.ramSearch = { snapshot: this.app.c64.ram.slice(), candidates: Array.from({ length: 0x10000 }, (_, a) => a) };
-        this.ramMatches = undefined;
-        this.renderRamMatches();
-      } }), change, this.els.ramCompare),
+      h('div', { class: 'sect-title' }, 'Find RAM values'),
+      h('div', { class: 'row' }, btn('New search', { cls: 'small', title: 'Start again from all addresses, taking a snapshot now', onClick: newSearch }),
+        sSize, test, value, this.els.ramCompare, this.els.ramUndo),
       this.els.ramResults));
     this.renderWatchRows();
     this.renderRamMatches();
   }
 
-  private addWatch(addr: number): void {
-    if (!this.watches.has(addr)) this.watches.set(addr, { value: this.app.c64.ram[addr] });
+  private searchTest: SearchTest = 'decreased1';
+  private searchValue = '';
+
+  private addWatch(addr: number, size: ValueSize = 1): void {
+    const old = this.watches.get(addr);
+    if (!old || old.size !== size) this.watches.set(addr, { size, value: readValue(this.app.c64.ram, addr, size) });
     this.renderWatchRows();
+    void this.saveWatches();
   }
 
-  private watchpoint(addr: number) {
+  private watchpoint(addr: number, size: ValueSize) {
+    const end = (addr + size - 1) & 0xffff;
     return this.app.c64.breakpoints.find((b) =>
-      !b.temporary && !b.condition && b.kind === this.watchKind && b.start === addr && b.end === addr);
+      !b.temporary && !b.condition && b.kind === this.watchKind && b.start === addr && b.end === end);
   }
 
   private renderWatchRows(): void {
+    if (!this.els.watchRows?.isConnected) return;
     const rows = clear(this.els.watchRows);
-    for (const addr of this.watches.keys()) {
+    for (const [addr, w] of this.watches) {
       const toggle = btn('Add', { cls: 'small', onClick: () => {
         const c = this.app.c64;
-        const bp = this.watchpoint(addr);
+        const bp = this.watchpoint(addr, w.size);
         if (bp?.enabled) c.removeBreakpoint(bp.id);
         else if (bp) { bp.enabled = true; c.rebuildBpFlags(); }
-        else c.addBreakpoint(this.watchKind, addr);
+        else c.addBreakpoint(this.watchKind, addr, (addr + w.size - 1) & 0xffff);
         this.updateWatch();
       } });
       rows.append(h('tr', { 'data-addr': addr },
-        h('td', {}, '$' + hex4(addr)), h('td'), h('td'), h('td'), h('td', {}, toggle),
+        h('td', {}, '$' + hex4(addr)), h('td'), h('td', {}, w.size === 2 ? 'word' : 'byte'), h('td'), h('td'), h('td', {}, toggle),
         h('td', {}, btn('Remove watch', { cls: 'small', onClick: () => {
           this.watches.delete(addr);
           this.renderWatchRows();
+          void this.saveWatches();
         } }))));
     }
+    if (!this.watches.size) rows.append(h('tr', {}, h('td', { colspan: '7', class: 'hint' }, 'No watches yet: add an address above, or a search match below.')));
     this.updateWatch();
   }
 
+  /** "$03 (3)" or "$1234 (4660)" */
+  private watchText(v: number | undefined, size: ValueSize): string {
+    return v === undefined ? '' : `$${size === 2 ? hex4(v) : hex2(v)} (${v})`;
+  }
+
   private updateWatch(): void {
+    if (!this.els.watchRows) return;
+    this.trackWatches();
     const c = this.app.c64;
-    for (const row of this.els.watchRows.querySelectorAll<HTMLTableRowElement>('tr')) {
-      const addr = Number(row.dataset.addr), watch = this.watches.get(addr)!;
-      const value = c.ram[addr];
-      if (value !== watch.value) { watch.previous = watch.value; watch.value = value; }
-      row.cells[1].textContent = c.labels.get(addr) ?? '';
-      row.cells[2].textContent = '$' + hex2(value);
-      row.cells[3].textContent = watch.previous === undefined ? '' : '$' + hex2(watch.previous);
-      const bp = this.watchpoint(addr);
-      row.cells[4].firstElementChild!.textContent = bp?.enabled ? 'Remove' : bp ? 'Enable' : 'Add';
+    for (const row of this.els.watchRows.querySelectorAll<HTMLTableRowElement>('tr[data-addr]')) {
+      const addr = Number(row.dataset.addr), watch = this.watches.get(addr);
+      if (!watch) continue;
+      row.cells[1].textContent = c.labels.get(addr) ?? this.noteMap.within.get(addr) ?? '';
+      row.cells[3].textContent = this.watchText(watch.value, watch.size);
+      row.cells[4].textContent = this.watchText(watch.previous, watch.size);
+      const bp = this.watchpoint(addr, watch.size);
+      row.cells[5].firstElementChild!.textContent = bp?.enabled ? 'Remove' : bp ? 'Enable' : 'Add';
     }
   }
 
-  private filterRam(change: string): void {
-    const search = this.ramSearch;
-    if (!search) return;
-    const ram = this.app.c64.ram;
-    search.candidates = search.candidates.filter((a) => {
-      // byte arithmetic: a counter wrapping $00 -> $FF still decreased by one
-      const diff = (ram[a] - search.snapshot[a]) & 0xff;
-      if (change === 'decreased') return diff === 0xff;
-      if (change === 'increased') return diff === 1;
-      if (change === 'changed') return diff !== 0;
-      return diff === 0;
-    });
-    search.snapshot.set(ram);
-    this.ramMatches = search.candidates;
+  private filterRam(): void {
+    const ram = this.app.c64.ram, t = this.searchTest;
+    let n = 0;
+    if (NEEDS_VALUE.has(t)) {
+      const v = this.searchValue.trim();
+      const parsed = /^\$[0-9a-f]+$/i.test(v) ? parseInt(v.slice(1), 16) : /^\d+$/.test(v) ? parseInt(v, 10) : NaN;
+      if (isNaN(parsed)) { toast('Enter a value: decimal (3) or hex ($03)', true); return; }
+      n = parsed;
+    }
+    // "equals" works without a baseline: start a search on the spot
+    if (!this.ramSearch) {
+      if (NEEDS_BASELINE.has(t)) { toast('Press New search first, then let the value change', true); return; }
+      this.ramSearch = { size: 1, snapshot: ram.slice(), candidates: allAddresses(1), history: [] };
+    }
+    const s = this.ramSearch;
+    s.history.push({ candidates: s.candidates, snapshot: s.snapshot.slice() });
+    if (s.history.length > 20) s.history.shift();
+    s.candidates = filterCandidates(ram, s.snapshot, s.candidates, t, s.size, n);
+    s.snapshot.set(ram);
+    this.ramMatches = s.candidates;
     this.renderRamMatches();
   }
 
   private renderRamMatches(): void {
-    const el = clear(this.els.ramResults);
-    (this.els.ramCompare as HTMLButtonElement).disabled = !this.ramSearch;
+    const el = this.els.ramResults;
+    if (!el?.isConnected) return;
+    clear(el);
+    const s = this.ramSearch;
+    (this.els.ramUndo as HTMLButtonElement).disabled = !s?.history.length;
     const matches = this.ramMatches;
     if (!matches) {
-      el.textContent = this.ramSearch ? 'Run to the next change, then filter against the baseline.' : 'Capture a baseline before running the program.';
+      el.textContent = s ? `Searching ${s.size === 2 ? 'words' : 'bytes'}: play until the value changes, then filter.`
+        : 'Press New search, play until the value changes (lose a life), then filter with Decreased by 1. Or filter on Equals value straight away.';
       return;
     }
-    const limit = 100;
+    const limit = 100, ram = this.app.c64.ram, size = s?.size ?? 1;
     el.append(h('span', { class: 'hint' },
-      `${matches.length.toLocaleString()} matches${matches.length > limit ? ' (first 100 shown)' : ''}`));
+      `${matches.length.toLocaleString()} match${matches.length === 1 ? '' : 'es'}${matches.length > limit ? ' (first 100 shown)' : ''}`));
     for (const a of matches.slice(0, limit)) {
-      el.append(btn('$' + hex4(a), { cls: 'small', title: 'Add to RAM watches', onClick: () => this.addWatch(a) }));
+      el.append(btn(`$${hex4(a)} = ${readValue(ram, a, size)}`, { cls: 'small', title: 'Add to RAM watches', onClick: () => this.addWatch(a, size) }));
     }
+    if (matches.length > 1 && matches.length <= 16) {
+      el.append(btn('Watch all', { cls: 'small', onClick: () => { for (const a of matches) this.addWatch(a, size); } }));
+    }
+  }
+
+  // watches are saved beside the notes, per program
+  private watchFile(): string { return this.notesFile.replace(/\.txt$/, '.watches.json'); }
+
+  private async loadWatches(): Promise<void> {
+    this.watches.clear();
+    const text = await window.host.readText(this.watchFile()).catch(() => '');
+    try {
+      for (const w of JSON.parse(text || '[]') as { addr: number; size: ValueSize }[]) {
+        if (Number.isInteger(w.addr) && w.addr >= 0 && w.addr <= 0xffff) {
+          const size: ValueSize = w.size === 2 ? 2 : 1;
+          this.watches.set(w.addr, { size, value: readValue(this.app.c64.ram, w.addr, size) });
+        }
+      }
+    } catch { /* a damaged file just gives no watches */ }
+    this.renderWatchRows();
+  }
+
+  private async saveWatches(): Promise<void> {
+    if (!this.notesFile) return;
+    const list = [...this.watches].map(([addr, w]) => ({ addr, size: w.size }));
+    try { await window.host.writeFile(this.watchFile(), new TextEncoder().encode(JSON.stringify(list, null, 1))); }
+    catch (e) { toast('Could not save watches: ' + (e as Error).message, true); }
   }
 
   // ------------------------------------------------------------- heatmap
