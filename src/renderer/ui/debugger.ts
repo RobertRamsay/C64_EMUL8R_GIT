@@ -6,6 +6,7 @@
 import type { App } from '../app';
 import { disassemble, findPrevInstr, hex2, hex4, opLength } from '../../core/disasm';
 import { Monitor, disassemblyRange, historyLines, petsciiChar } from '../../core/monitor';
+import { type Notes, lineNote, notesFileName, parseNotes } from '../../core/notes';
 import { C64_COLOR_NAMES } from '../../core/palettes';
 import { btn, clear, dropdown, h, menuItem, toast } from './dom';
 import { SpriteEditor, colourPicker, exportMenu, importSprites, vicColours } from './spriteEditor';
@@ -80,9 +81,12 @@ export class DebuggerUI {
       { id: 'watch', label: 'Watch', render: (e) => this.renderWatch(e), update: () => this.updateWatch() },
       { id: 'heat', label: 'Memory map', render: (e) => this.renderHeat(e), update: () => this.updateHeat() },
       { id: 'history', label: 'CPU history', render: (e) => this.renderHistory(e), update: () => this.updateHistory() },
+      { id: 'notes', label: 'Notes', render: (e) => this.renderNotes(e), update: () => {} },
     ];
     this.buildTabs('panel-right-tabs', this.rightTabs, () => this.activeRight, (id) => (this.activeRight = id));
     this.buildTabs('panel-bottom-tabs', this.bottomTabs, () => this.activeBottom, (id) => (this.activeBottom = id));
+    void this.setProgram(undefined);
+    window.addEventListener('beforeunload', () => void this.flushNotes());
   }
 
   log(msg: string): void {
@@ -275,29 +279,224 @@ export class DebuggerUI {
   private expandDisassembly(): void {
     const c = this.app.c64;
     const start = this.disasmStart < 0 ? c.cpu.pc : this.disasmStart;
-    const from = h('input', { class: 'inp hex', value: hex4(start) });
-    const to = h('input', { class: 'inp hex', value: hex4(Math.min(0xffff, start + 0xff)) });
-    const code = h('textarea', { class: 'inp disasm-listing', readOnly: true, wrap: 'off', 'aria-label': 'Disassembly listing' });
+    const from = h('input', { class: 'inp hex', value: hex4(start), 'aria-label': 'From address' }) as HTMLInputElement;
+    const to = h('input', { class: 'inp hex', value: hex4(Math.min(0xffff, start + 0xff)), 'aria-label': 'Through address' }) as HTMLInputElement;
+    const code = h('textarea', { class: 'inp disasm-listing', spellcheck: false, wrap: 'off', 'aria-label': 'Disassembly listing (editable)' }) as HTMLTextAreaElement;
+    let generated = '', discardArmed = 0;
     const render = () => {
       const first = this.parseAddr(from.value), last = this.parseAddr(to.value);
       if (first === undefined || last === undefined) { toast('Enter a valid start and end address or label', true); return; }
-      code.value = disassemblyRange((a) => c.peek(a), c.labels, first, last).lines.join('\n');
+      // edits (renamed addresses and so on) are only thrown away on a second press
+      if (code.value !== generated && Date.now() > discardArmed) {
+        discardArmed = Date.now() + 4000;
+        toast('Your edits to the listing will be replaced: press Disassemble again');
+        return;
+      }
+      generated = code.value = disassemblyRange((a) => c.peek(a), c.labels, first, last, 0x10000, this.noteMap).lines.join('\n');
       code.scrollTop = 0;
+      status.textContent = '';
     };
     const copy = async () => {
       const first = code.selectionStart, last = code.selectionEnd;
       const text = first === last ? code.value : code.value.slice(first, last);
-      try { await navigator.clipboard.writeText(text); toast('Disassembly copied'); }
+      try { await navigator.clipboard.writeText(text); toast(first === last ? 'Listing copied' : 'Selection copied'); }
       catch { code.focus(); if (first === last) code.select(); else code.setSelectionRange(first, last); toast('Press Ctrl+C or Cmd+C to copy'); }
     };
-    const copyButton = btn('Copy', { cls: 'small', title: 'Copy the highlighted text or the entire listing', onClick: copy });
-    copyButton.type = 'button';
+    const saveAs = async () => {
+      const name = `disasm-${from.value.replace(/\W/g, '')}-${to.value.replace(/\W/g, '')}.asm`;
+      const path = await window.host.saveFile(name, new TextEncoder().encode(code.value.replace(/\n/g, '\r\n') + '\r\n'),
+        [{ name: 'Assembly listing', extensions: ['asm', 's', 'txt'] }]);
+      if (path) toast('Listing saved');
+    };
+    // the address of the line the caret is on goes into the notes, ready for a description
+    const noteLine = () => {
+      const lineStart = code.value.lastIndexOf('\n', code.selectionStart - 1) + 1;
+      const line = code.value.slice(lineStart, code.value.indexOf('\n', lineStart) >>> 0);
+      const m = line.match(/^\.C:([0-9a-f]{4})/i) ?? line.match(/\$([0-9a-f]{4})/i);
+      if (!m) { toast('Put the cursor on a listing line first', true); return; }
+      this.appendNote(`$${m[1].toUpperCase()} | `, notesArea);
+    };
+
+    // ---- find and replace (plain text; optional case and whole-word matching)
+    const find = h('input', { class: 'inp find', placeholder: 'Find', 'aria-label': 'Find', spellcheck: false }) as HTMLInputElement;
+    const repl = h('input', { class: 'inp find', placeholder: 'Replace with', 'aria-label': 'Replace with', spellcheck: false }) as HTMLInputElement;
+    const matchCase = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    const wholeWord = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    const status = h('span', { class: 'hint find-status' });
+    const isWord = (ch?: string) => !!ch && /[A-Za-z0-9_]/.test(ch);
+    const matches = (): number[] => {
+      const q = find.value;
+      if (!q) return [];
+      const text = matchCase.checked ? code.value : code.value.toLowerCase();
+      const needle = matchCase.checked ? q : q.toLowerCase();
+      const out: number[] = [];
+      for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length)) {
+        if (wholeWord.checked && (isWord(text[i - 1]) || isWord(text[i + needle.length]))) continue;
+        out.push(i);
+      }
+      return out;
+    };
+    const select = (i: number) => {
+      code.focus();
+      code.setSelectionRange(i, i + find.value.length);
+      const line = code.value.slice(0, i).split('\n').length - 1;
+      const lh = parseFloat(getComputedStyle(code).lineHeight) || 19;
+      code.scrollTop = Math.max(0, line * lh - code.clientHeight / 2);
+    };
+    const go = (dir: 1 | -1) => {
+      const all = matches();
+      if (!all.length) { status.textContent = find.value ? 'No matches' : ''; return; }
+      let k: number;
+      if (dir > 0) { k = all.findIndex((i) => i >= code.selectionEnd); if (k < 0) k = 0; }
+      else { k = all.length - 1; while (k >= 0 && all[k] >= code.selectionStart) k--; if (k < 0) k = all.length - 1; }
+      select(all[k]);
+      status.textContent = `${k + 1} of ${all.length}`;
+    };
+    // typed edits and replacements go through the textarea's own undo (Ctrl+Z)
+    const insert = (text: string) => {
+      if (!document.execCommand('insertText', false, text)) code.setRangeText(text, code.selectionStart, code.selectionEnd, 'end');
+    };
+    const replaceOne = () => {
+      if (!find.value) return;
+      const s0 = code.selectionStart;
+      if (code.selectionEnd - s0 === find.value.length && matches().includes(s0)) { code.focus(); insert(repl.value); }
+      go(1);
+    };
+    const replaceAll = () => {
+      const all = matches();
+      if (!all.length) { status.textContent = find.value ? 'No matches' : ''; return; }
+      let out = '', last = 0;
+      for (const i of all) { out += code.value.slice(last, i) + repl.value; last = i + find.value.length; }
+      out += code.value.slice(last);
+      const top = code.scrollTop;
+      code.focus(); code.select(); insert(out);
+      code.setSelectionRange(0, 0); code.scrollTop = top;
+      status.textContent = `Replaced ${all.length}`;
+    };
+    find.addEventListener('input', () => { const n = matches().length; status.textContent = find.value ? `${n} match${n === 1 ? '' : 'es'}` : ''; });
+    find.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(e.shiftKey ? -1 : 1); } });
+    repl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (e.ctrlKey || e.metaKey) replaceAll(); else replaceOne(); } });
+
     const form = h('form', { class: 'panel-head' }, h('label', {}, 'From ', from), h('label', {}, 'Through ', to),
-      h('button', { type: 'submit', class: 'btn small' }, 'Disassemble'), copyButton);
+      h('button', { type: 'submit', class: 'btn small' }, 'Disassemble'),
+      btn('Copy', { cls: 'small', title: 'Copy the highlighted text, or the whole listing', onClick: copy }),
+      btn('Save as...', { cls: 'small', title: 'Save the listing (with your edits) as a text file', onClick: () => void saveAs() }),
+      btn('Note this line', { cls: 'small', title: 'Add the address under the cursor to the notes', onClick: noteLine }));
     form.addEventListener('submit', (e) => { e.preventDefault(); render(); });
-    this.breakout('Disassembly', h('div', { class: 'debugger-breakout-body' }, form, code));
+    form.querySelectorAll('button:not([type=submit])').forEach((b) => ((b as HTMLButtonElement).type = 'button'));
+    const findBar = h('div', { class: 'panel-head find-bar' }, find,
+      btn('Previous', { cls: 'small', title: 'Shift+Enter or Shift+F3', onClick: () => go(-1) }),
+      btn('Next', { cls: 'small', title: 'Enter or F3', onClick: () => go(1) }),
+      repl,
+      btn('Replace', { cls: 'small', title: 'Replace this match and find the next (Enter)', onClick: replaceOne }),
+      btn('Replace all', { cls: 'small', title: 'Ctrl+Enter', onClick: replaceAll }),
+      h('label', { class: 'chk' }, matchCase, 'Match case'), h('label', { class: 'chk' }, wholeWord, 'Whole word'), status);
+
+    const notesArea = this.notesEditor();
+    const notesPane = h('div', { class: 'notes-pane' },
+      h('div', { class: 'notes-head' }, h('h3', {}, 'Notes'), h('span', { class: 'hint notes-program' }, this.notesTitle()),
+        btn('Save as...', { cls: 'small', title: 'Export the notes as a text file', onClick: () => void this.exportNotes() })),
+      notesArea,
+      h('div', { class: 'hint' }, 'Saved automatically for this program. A line like "$0340 | lives" shows as a comment in the disassembly.'));
+    const body = h('div', { class: 'debugger-breakout-body' }, form, findBar,
+      h('div', { class: 'disasm-split' }, code, notesPane));
+    body.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); find.focus(); find.select(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') { e.preventDefault(); repl.focus(); repl.select(); }
+      else if (e.key === 'F3') { e.preventDefault(); go(e.shiftKey ? -1 : 1); }
+    });
+    this.breakout('Disassembly', body, () => this.updateDisasm());
     render();
     code.focus();
+  }
+
+  // --------------------------------------------------------------- notes
+  // Free text per program, saved in the app's data folder; "$addr | text" lines
+  // annotate that address in both disassembly views.
+  private notesText = '';
+  private noteMap: Notes = { at: new Map(), within: new Map() };
+  private notesProgram?: string;
+  private notesFile = '';
+  private notesDirty = false;
+  private notesTimer?: ReturnType<typeof setTimeout>;
+  private notesLoadGen = 0;
+  private notesViews = new Set<HTMLTextAreaElement>();
+
+  /** switches the notes to those of a newly loaded program (saving the old ones first) */
+  async setProgram(path?: string): Promise<void> {
+    if (this.notesFile && path === this.notesProgram) return;
+    await this.flushNotes();
+    this.notesProgram = path;
+    const gen = ++this.notesLoadGen;
+    const file = `${await window.host.userDataDir()}/notes/${notesFileName(path)}`;
+    const text = await window.host.readText(file).catch(() => '');
+    if (gen !== this.notesLoadGen) return;
+    this.notesFile = file;
+    this.setNotes(text, false);
+    for (const el of document.querySelectorAll('.notes-program')) el.textContent = this.notesTitle();
+  }
+
+  private notesTitle(): string {
+    return this.notesProgram ? (this.notesProgram.split(/[\\/]/).pop() ?? '') : 'no program loaded';
+  }
+
+  private setNotes(text: string, edited: boolean, from?: HTMLTextAreaElement): void {
+    this.notesText = text;
+    this.noteMap = parseNotes(text);
+    for (const v of this.notesViews) {
+      if (!v.isConnected) { this.notesViews.delete(v); continue; }
+      if (v !== from && v.value !== text) v.value = text;
+    }
+    this.updateDisasm();
+    if (!edited) return;
+    this.notesDirty = true;
+    clearTimeout(this.notesTimer);
+    this.notesTimer = setTimeout(() => void this.flushNotes(), 700);
+  }
+
+  private async flushNotes(): Promise<void> {
+    clearTimeout(this.notesTimer);
+    if (!this.notesDirty || !this.notesFile) return;
+    this.notesDirty = false;
+    try { await window.host.writeFile(this.notesFile, new TextEncoder().encode(this.notesText)); }
+    catch (e) { this.notesDirty = true; toast('Could not save notes: ' + (e as Error).message, true); }
+  }
+
+  private notesEditor(): HTMLTextAreaElement {
+    const area = h('textarea', { class: 'inp notes-text', spellcheck: false, 'aria-label': 'Notes',
+      placeholder: '$0340 | possible lives counter\n$C000-$C0FF | sprite multiplexer\n\nAnything else you want to remember.' }) as HTMLTextAreaElement;
+    area.value = this.notesText;
+    area.addEventListener('input', () => this.setNotes(area.value, true, area));
+    area.addEventListener('blur', () => void this.flushNotes());
+    // typing here is text, not C64 keys or emulator hotkeys
+    area.addEventListener('keydown', (e) => e.stopPropagation());
+    area.addEventListener('keyup', (e) => e.stopPropagation());
+    this.notesViews.add(area);
+    return area;
+  }
+
+  private appendNote(prefix: string, area: HTMLTextAreaElement): void {
+    const text = this.notesText;
+    const next = text && !text.endsWith('\n') ? `${text}\n${prefix}` : text + prefix;
+    this.setNotes(next, true);
+    area.focus();
+    area.setSelectionRange(next.length, next.length);
+    area.scrollTop = area.scrollHeight;
+  }
+
+  private async exportNotes(): Promise<void> {
+    const stem = (this.notesProgram?.split(/[\\/]/).pop() ?? 'c64').replace(/\.[^.]+$/, '');
+    const path = await window.host.saveFile(`${stem}-notes.txt`, new TextEncoder().encode(this.notesText.replace(/\r?\n/g, '\r\n')),
+      [{ name: 'Text', extensions: ['txt'] }]);
+    if (path) toast('Notes saved');
+  }
+
+  private renderNotes(el: HTMLElement): void {
+    const area = this.notesEditor();
+    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Notes'), h('span', { class: 'hint notes-program' }, this.notesTitle()),
+      btn('Save as...', { cls: 'small', title: 'Export the notes as a text file', onClick: () => void this.exportNotes() }),
+      h('span', { class: 'hint' }, 'saved automatically per program · "$0340 | lives" adds a disassembly comment')),
+      h('div', { class: 'panel-body notes-body' }, area));
   }
 
   private updateDisasm(): void {
@@ -324,6 +523,8 @@ export class DebuggerUI {
       const cls = ['dl', a === pc ? 'pc' : '', bpAddrs.has(a) ? 'has-bp' : '', d.illegal ? 'illegal' : '', c.heatEnabled && c.heatExec[a] ? 'heat-x' : ''].join(' ');
       let cmt = '';
       if (a === pc && d.target !== undefined && d.text.match(/^(LDA|LDX|LDY|STA|STX|STY|CMP|BIT|INC|DEC|ADC|SBC|AND|ORA|EOR|LAX|ASL|LSR|ROL|ROR)/)) cmt = `= $${hex2(c.peek(d.target))}`;
+      const note = lineNote(this.noteMap, a, d.target);
+      if (note) cmt += `${cmt ? '  ' : ''}<span class="note">; ${esc(note)}</span>`;
       html += `<div class="${cls}" data-addr="${a}"><span class="bp">●</span><span class="ad">${hex4(a)}</span><span class="by">${d.bytes.map(hex2).join(' ')}</span><span class="ins">${esc(d.text).replace(/(\$[0-9A-F]{4}|\$[0-9A-F]{2})/, '$1')}</span><span class="cmt">${cmt}</span></div>`;
       a = (a + d.len) & 0xffff;
     }

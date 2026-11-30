@@ -1337,6 +1337,7 @@ export class App {
 
   private async loadMediaSymbols(path?: string): Promise<void> {
     this.symbolMediaPath = path;
+    void this.debugger.setProgram(path);
     const generation = ++this.symbolLoadGeneration;
     const labels = this.c64.labels;
     const hadSymbols = this.mediaSymbols.size > 0;

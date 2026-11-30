@@ -9,6 +9,7 @@ import { D64 } from '../src/core/d64';
 import { attachMedia, parseSid, startSid } from '../src/core/loaders';
 import { BinaryMonitor } from '../src/core/binmon';
 import { Monitor, disassemblyRange, resolvePath } from '../src/core/monitor';
+import { lineNote, notesFileName, parseNotes } from '../src/core/notes';
 import { SidRecorder, buildPsid, toTicks } from '../src/core/sidrecord';
 import { WavRecorder } from '../src/core/wav';
 import { decodeSprite, encodeSprite, getPixel, readSpd, readSpriteFile, setPixel, spritesToAsm, transformSprite, writeSpd } from '../src/core/sprites';
@@ -759,6 +760,21 @@ async function testTextMonitor(): Promise<void> {
   const badRange = await m.exec('f FFFE $nothex 12');
   check('text monitor rejects invalid files and ranges before writing', invalid.startsWith('ERROR') &&
     badRange.startsWith('ERROR') && c.ram[0xfffe] === 0xea);
+  const notes = parseNotes('$0340 | possible lives\n0810: main loop\n$C000-$C002 table\nadd 12 more\ndead beef\n$0340 = also lives\n$1000-1001 pair');
+  const w = notes.within;
+  check('notes: address lines parsed, free text ignored', w.get(0x340) === 'possible lives / also lives' &&
+    w.get(0x810) === 'main loop' && w.get(0xc002) === 'table' && !w.has(0xc003) && !w.has(0xadd) &&
+    !w.has(0xdead) && w.get(0x1001) === 'pair' && w.size === 7 && notes.at.size === 4, [...w].map(([a, t]) => a.toString(16) + '=' + t).join(' '));
+  check('notes: range note once at its start, used addresses inside it, both shown together',
+    lineNote(notes, 0xc000) === 'table' && lineNote(notes, 0xc001) === undefined &&
+    lineNote(notes, 0x2000, 0xc001) === '$C001: table' && lineNote(notes, 0xc000, 0x340) === 'table · $0340: possible lives / also lives',
+    [lineNote(notes, 0xc000), lineNote(notes, 0xc001), lineNote(notes, 0x2000, 0xc001), lineNote(notes, 0xc000, 0x340)].join(' | '));
+  check('notes: file names per program path', notesFileName() === 'untitled.txt' &&
+    notesFileName('D:\\games\\My Game.prg') !== notesFileName('D:\\other\\My Game.prg') &&
+    notesFileName('D:\\games\\My Game.prg').startsWith('My_Game.prg-'));
+  c.ram.set([0xce, 0x40, 0x03], 0x2000);
+  const noted = disassemblyRange((a) => c.ram[a], new Map(), 0x2000, 0x2000, 10, notes).lines[0];
+  check('notes: comment on an instruction that uses the address', noted.endsWith('; $0340: possible lives / also lives') && noted.includes('DEC $0340'), noted);
   c.labels.set(0xffff, 'test_label');
   const listing = disassemblyRange((a) => c.ram[a], c.labels, 0xffff, 0);
   check('expanded disassembly crosses the address boundary with labels', listing.next === 1 &&

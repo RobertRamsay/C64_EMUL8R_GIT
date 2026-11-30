@@ -2,6 +2,7 @@
 
 import type { C64 } from './c64';
 import { assemble, disassemble, hex2, hex4, parseNumber } from './disasm';
+import { type Notes, lineNote } from './notes';
 
 export interface MonitorHost {
   /** resume emulation */
@@ -57,7 +58,7 @@ export const MONITOR_HELP = `Commands (addresses in hex, ranges as "start end" o
 Conditions: A X Y SP P PC RL(raster) CY(cycle) V(value) @addr  ops == != < > <= >=, join with &&`;
 
 export function disassemblyRange(peek: (addr: number) => number, labels: ReadonlyMap<number, string>,
-    start: number, end: number, limit = 0x10000): { lines: string[]; next: number } {
+    start: number, end: number, limit = 0x10000, notes?: Notes): { lines: string[]; next: number } {
   const lines: string[] = [];
   const length = ((end - start) & 0xffff) + 1;
   let offset = 0;
@@ -66,7 +67,9 @@ export function disassemblyRange(peek: (addr: number) => number, labels: Readonl
     const d = disassemble(peek, addr, (a) => labels.get(a));
     const label = labels.get(addr);
     if (label) lines.push(`${label}:`);
-    lines.push(`.C:${hex4(addr)}  ${d.bytes.map(hex2).join(' ').padEnd(9)}  ${d.text}`);
+    const note = notes && lineNote(notes, addr, d.target);
+    const text = note ? `${d.text.padEnd(20)} ; ${note}` : d.text;
+    lines.push(`.C:${hex4(addr)}  ${d.bytes.map(hex2).join(' ').padEnd(9)}  ${text}`);
     offset += d.len;
   }
   return { lines, next: (start + offset) & 0xffff };

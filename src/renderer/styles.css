@@ -378,3 +378,20 @@ input[type=range] { accent-color: var(--accent); }
 .heat-expanded canvas { width: min(71vh, 82vw, 820px); height: auto; max-width: 100%; aspect-ratio: 1; flex: none; image-rendering: pixelated; cursor: crosshair; }
 .heat-expanded .mono { min-height: 18px; }
 .monitor-files > .row + .row { margin-top: 8px; }
+
+/* Disassembly breakout: find/replace and notes */
+.modal.debugger-breakout { width: min(1400px, 96vw); }
+.find-bar { flex-wrap: wrap; gap: 6px; }
+.find-bar .inp.find { width: 150px; }
+.find-status { min-width: 80px; }
+.disasm-split { display: flex; flex: 1; min-height: 0; gap: 0; }
+.disasm-split .disasm-listing { flex: 2 1 0; min-width: 0; }
+.notes-pane { flex: 1 1 0; min-width: 220px; display: flex; flex-direction: column; gap: 6px; margin: 10px 10px 10px 0; min-height: 0; }
+.notes-head { display: flex; align-items: center; gap: 8px; }
+.notes-head h3 { margin: 0; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }
+.notes-program { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notes-text { flex: 1; min-height: 0; resize: none; font: 13px/1.45 var(--mono); user-select: text; }
+.notes-body { display: flex; flex-direction: column; }
+.notes-body .notes-text { min-height: 80px; }
+.dl .cmt .note { color: #e8c26a; }
+.disasm-split .disasm-listing, .notes-text { height: auto; padding: 6px 8px; }
