@@ -430,28 +430,42 @@ export class App {
     right.append(btn('', { icon: 'full', title: 'Full screen, screen only (Alt+Enter). Shift+click or Ctrl+Enter: full screen keeping the toolbar and debugger', onClick: (e) => { if (e.shiftKey) window.host.toggleFullscreen(); else void this.setPure(true); } }));
   }
 
-  /** Keyboard joysticks plugged into a port, drawn on the screen as a little pad (fire in the middle); pressed keys light up. */
+  /** which keyboard joystick the pad shows ('port:keyset'); follows the last one pressed, or the toggle under the pad */
+  private joyShown = '';
+
+  /** Keyboard joysticks plugged into a port, drawn beside the screen as a little pad (fire in the middle); pressed keys light up. One pad at a time, a toggle picks which. */
   paintJoyKeys(): void {
     const el = document.getElementById('joy-keys');
     if (!el) return;
     const ports = this.settings.input.ports;
     const on = this.settings.ui.joyKeys && !this.input.keysetsOff && !this.pure;
-    const sets = on ? ([1, 2] as const).flatMap((p) => ports[p].filter((d) => d === 'keysetA' || d === 'keysetB').map((d) => ({ p, id: d.slice(6) as 'A' | 'B' }))) : [];
+    const sets = on ? ([1, 2] as const).flatMap((p) => ports[p].filter((d) => d === 'keysetA' || d === 'keysetB').map((d) => ({ p, id: d.slice(6) as 'A' | 'B', key: `${p}:${d}` }))) : [];
     const state = sets.map((s) => this.input.devState.get('keyset' + s.id) ?? 0);
-    const keys = sets.map((s) => this.settings.input.keysets[s.id]);
-    const sig = JSON.stringify([sets, state, keys]);
+    // the active joystick: the one being pressed, else the one picked, else the first
+    const pressed = sets.findIndex((_, i) => state[i]);
+    if (pressed >= 0) this.joyShown = sets[pressed].key;
+    let i = sets.findIndex((s) => s.key === this.joyShown);
+    if (i < 0) i = 0;
+    const s = sets[i];
+    const ks = s ? this.settings.input.keysets[s.id] : null;
+    const sig = JSON.stringify([sets, i, state[i], ks]);
     if (sig === this.joyKeysSig) return;
     this.joyKeysSig = sig;
-    el.hidden = !sets.length;
+    el.hidden = !s;
     clear(el);
-    sets.forEach((s, i) => {
-      const ks = keys[i], st = state[i];
-      const k = (dir: 'up' | 'down' | 'left' | 'right' | 'fire', bit: number) =>
-        h('span', { class: `jk jk-${dir}${st & bit ? ' on' : ''}` }, keyLabel(ks[dir]));
-      el.append(h('div', { class: 'joy-pad', title: `Keyset ${s.id} steers joystick port ${s.p} (Ctrl+K turns keyboard joysticks off; hide this pad from the Input menu)` },
-        h('div', { class: 'jp-title' }, `JOY ${s.p}`),
-        h('div', { class: 'jp-grid' }, k('up', 1), k('left', 4), k('fire', 16), k('right', 8), k('down', 2))));
-    });
+    if (!s || !ks) return;
+    const st = state[i];
+    const k = (dir: 'up' | 'down' | 'left' | 'right' | 'fire', bit: number) =>
+      h('span', { class: `jk jk-${dir}${st & bit ? ' on' : ''}` }, keyLabel(ks[dir]));
+    el.append(h('div', { class: 'joy-pad', title: `Keyset ${s.id} steers joystick port ${s.p} (Ctrl+K turns keyboard joysticks off; hide this pad from the Input menu)` },
+      h('div', { class: 'jp-grid' }, k('up', 1), k('left', 4), k('fire', 16), k('right', 8), k('down', 2))));
+    const samePort = sets.length === 2 && sets[0].p === sets[1].p;
+    const label = (x: typeof s) => `JOY ${x.p}${samePort ? ' ' + x.id : ''}`;
+    el.append(h('div', { class: 'jp-tabs' }, ...sets.map((x) => sets.length > 1
+      ? btn(label(x), { cls: x.key === s.key ? 'jp-tab on' : 'jp-tab', title: `Show the keys for joystick port ${x.p}`, onClick: () => {
+        this.joyShown = x.key; this.paintJoyKeys(); document.getElementById('screen-wrap')!.focus();
+      } })
+      : h('span', { class: 'jp-tab on' }, label(x)))));
   }
 
   /** Full screen showing only the C64 screen: no toolbar, status bar or debugger. Alt+Enter / Ctrl+Enter leave. */

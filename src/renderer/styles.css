@@ -427,11 +427,13 @@ input[type=range] { accent-color: var(--accent); }
 .watch-table .watch-value:hover { text-decoration: underline dotted; }
 
 /* keyboard joystick keys on the screen: a little pad, fire in the middle, pressed keys light up */
-#joy-keys { position: absolute; top: 10px; right: 10px; display: flex; gap: 8px; line-height: 1.2; opacity: .6; transition: opacity .15s; user-select: none; }
-#joy-keys:hover { opacity: .95; }
-#pause-badge:not([hidden]) ~ #joy-keys { top: 40px; }
-.joy-pad { padding: 3px 4px 4px; background: rgba(12, 14, 22, .78); border: 1px solid rgba(201, 206, 218, .25); border-radius: 6px; font: 10px var(--mono, monospace); color: var(--silver-hi, #eee); }
-.jp-title { text-align: center; font-size: 9px; letter-spacing: .08em; color: var(--muted, #999); margin-bottom: 2px; }
+#joy-keys { position: absolute; top: 10px; right: 10px; z-index: 4; display: flex; flex-direction: column; align-items: stretch; gap: 4px; line-height: 1.2; opacity: .85; transition: opacity .15s; user-select: none; }
+#joy-keys:hover { opacity: 1; }
+.joy-pad { padding: 4px; background: rgba(12, 14, 22, .78); border: 1px solid rgba(201, 206, 218, .25); border-radius: 6px; font: 10px var(--mono, monospace); color: var(--silver-hi, #eee); }
+.jp-tabs { display: flex; gap: 2px; justify-content: center; }
+.jp-tab { flex: 1; padding: 2px 6px; min-height: 0; height: auto; border-radius: 4px; font: 10px var(--mono, monospace); letter-spacing: .06em; text-align: center; color: var(--muted, #999); background: rgba(12, 14, 22, .78); border: 1px solid rgba(201, 206, 218, .2); cursor: pointer; }
+span.jp-tab { cursor: default; }
+.jp-tab.on { color: #fff; border-color: var(--accent, #6c5eb5); background: rgba(108, 94, 181, .45); }
 .jp-grid { display: grid; grid-template-columns: repeat(3, minmax(20px, auto)); grid-template-areas: ". up ." "left fire right" ". down ."; gap: 2px; }
 .jk { display: flex; align-items: center; justify-content: center; min-height: 16px; padding: 0 3px; border-radius: 3px; background: rgba(255, 255, 255, .08); border: 1px solid rgba(255, 255, 255, .14); white-space: nowrap; }
 .jk-up { grid-area: up; }
