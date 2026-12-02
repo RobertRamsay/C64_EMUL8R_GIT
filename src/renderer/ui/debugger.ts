@@ -46,6 +46,8 @@ export class DebuggerUI {
   private ramMatches?: number[];
   private gfxMode = 'charset-vic';
   private gfxAddr = 0x2000;
+  /** screen matrix for Bitmap @ addr; null = the one the VIC shows now */
+  private gfxScrAddr: number | null = null;
   private gfxMc = false;
   private gfxDecode: GfxDecode = 'live';
   /** sprite sheet preview colours; null = from the VIC registers */
@@ -1563,6 +1565,18 @@ export class DebuggerUI {
     this.els.gfxAddrIn = addr;
     const step = (d: number) => btn(d > 0 ? '+' : '−', { cls: 'small', onClick: () => { const m = this.gfxMode; const s = m === 'sprites' ? 0x40 * 16 : m === 'bitmap' ? 0x2000 : m === 'screen-addr' ? 0x400 : 0x800; this.gfxAddr = (this.gfxAddr + d * s) & 0xffff; addr.value = hex4(this.gfxAddr); this.updateGfx(); } });
     this.els.gfxStep = h('span', { style: 'display:contents' }, addr, step(-1), step(1));
+    // Bitmap @ addr: where its colours (screen matrix) come from; blank = the VIC's current screen
+    const scr = h('input', { class: 'inp hex', placeholder: 'VIC', value: this.gfxScrAddr === null ? '' : hex4(this.gfxScrAddr),
+      title: 'Screen matrix (colours) for this bitmap. Leave blank to use the screen the VIC shows now; Enter to apply' }) as HTMLInputElement;
+    const setScr = (a: number | null) => { this.gfxScrAddr = a; scr.value = a === null ? '' : hex4(a); this.updateGfx(); };
+    scr.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key !== 'Enter') return;
+      if (!scr.value.trim()) setScr(null);
+      else { const a = this.parseAddr(scr.value); if (a !== undefined) setScr(a); }
+    });
+    const scrStep = (d: number) => btn(d > 0 ? '+' : '−', { cls: 'small', title: d > 0 ? 'Next screen ($400 on)' : 'Previous screen ($400 back)', onClick: () => setScr(((this.gfxScrAddr ?? this.gfxBases().screen) + d * 0x400) & 0xffff) });
+    this.els.gfxScr = h('span', { style: 'display:contents' }, h('span', { class: 'hint' }, 'screen'), scr, scrStep(-1), scrStep(1));
     this.els.gfx = h('canvas', { class: 'pix', width: 320, height: 200, style: 'width:100%;max-width:640px' });
     // sprite sheet: preview colours, export/import, click a sprite to edit it
     const vic = () => vicColours(this.app, 0);
@@ -1590,7 +1604,7 @@ export class DebuggerUI {
       if (sx < 0 || sy < 0 || sx > 7 || sy > 7) return;
       SpriteEditor.open(this.app, { addr: (this.gfxAddr + (sy * 8 + sx) * 64) & 0xffff, mc: this.gfxMc, cols: this.sheetColours() });
     });
-    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Graphics'), mode, this.els.gfxStep, mc, this.els.gfxDecode, h('span', { class: 'tb-spacer' }), save), this.els.gfxSpr, h('div', { class: 'panel-body' }, this.els.gfx));
+    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Graphics'), mode, this.els.gfxStep, this.els.gfxScr, mc, this.els.gfxDecode, h('span', { class: 'tb-spacer' }), save), this.els.gfxSpr, h('div', { class: 'panel-body' }, this.els.gfx));
   }
 
   /** a byte as the VIC sees it at an absolute address (char ROM in banks 0/2) */
@@ -1605,7 +1619,7 @@ export class DebuggerUI {
     const bank = (3 - (c.cia2.portAOut() & 3)) << 14;
     return {
       charset: m === 'charset' ? this.gfxAddr : (bank + v.charAddr()) & 0xffff,
-      screen: m === 'screen-addr' ? this.gfxAddr : (bank + v.screenAddr()) & 0xffff,
+      screen: m === 'screen-addr' ? this.gfxAddr : m === 'bitmap' && this.gfxScrAddr !== null ? this.gfxScrAddr : (bank + v.screenAddr()) & 0xffff,
       bitmap: m === 'bitmap' ? this.gfxAddr : (bank + v.bitmapAddr()) & 0xffff,
     };
   }
@@ -1625,6 +1639,7 @@ export class DebuggerUI {
     this.els.gfxSpr.style.display = sheet ? '' : 'none';
     this.els.gfxSave.style.display = sheet ? 'none' : ''; // the sprite sheet has its own Export menu
     this.els.gfxStep.style.display = mode === 'charset' || mode === 'screen-addr' || mode === 'bitmap' || sheet ? 'contents' : 'none';
+    this.els.gfxScr.style.display = mode === 'bitmap' ? 'contents' : 'none';
     this.els.gfxMcChk.style.display = mode === 'charset' || mode === 'charset-vic' || sheet ? '' : 'none';
     this.els.gfxDecode.style.display = fullScreen && mode !== 'colour' ? '' : 'none';
     cv.style.cursor = sheet ? 'crosshair' : '';
