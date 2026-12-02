@@ -2,7 +2,7 @@
 // frame loop, and hosts the toolbar, status bar, debugger and dialogs.
 
 import './tauriHost'; // provides window.host in the Tauri build
-import { C64, StopReason } from '../core/c64';
+import { C64, StopReason, type DirectStart } from '../core/c64';
 import { C64_COLOR_NAMES, PALETTES, parseVpl } from '../core/palettes';
 import { cssColour } from './ui/spriteEditor';
 import { PaletteEditor } from './ui/paletteEditor';
@@ -306,6 +306,7 @@ export class App {
       h('div', { class: 'menu-title' }, 'Media'),
       menuItem('Autostart file…', () => this.openDialog(true), 'Ctrl+O', 'play'),
       menuItem('Attach without starting…', () => this.openDialog(false), '', 'open'),
+      menuItem(`${this.settings.ui.debugStart ? '\u2611' : '\u2610'} Debug start PRGs (jump in, type no SYS/RUN)`, () => this.setDebugStart(!this.settings.ui.debugStart)),
       menuItem('Ultimate file browser', () => this.ultimate.open(), 'Ctrl+U', 'ultimate'),
       menuItem(this.sendable ? `Send ${this.sendable.name} to C64 Ultimate` : 'Send to C64 Ultimate', () => void this.sendToUltimate(), 'Ctrl+Shift+U', 'ultimate'),
       h('hr'),
@@ -488,6 +489,14 @@ export class App {
     this.pureIdle = window.setTimeout(() => { hint.classList.add('fade'); document.body.classList.add('idle'); }, 3000);
   };
 
+  setDebugStart(on: boolean): void {
+    this.settings.ui.debugStart = on;
+    this.persist();
+    const at = this.settings.ui.startAddr.trim();
+    toast(on ? `Debug start on: PRGs are loaded and started at ${at ? '$' + at.replace(/^\$/, '').toUpperCase() : 'their SYS address or load address'} without typing anything (start address in Settings > Machine)`
+      : 'Debug start off: PRGs are started by typing RUN or SYS', false, 4000);
+  }
+
   portLabel(p: 1 | 2): string {
     const d = this.settings.input.ports[p];
     const off = this.input?.keysetsOff;
@@ -597,8 +606,10 @@ export class App {
   }
 
   /** Options from the command line or a second launch (VICE-style or our own). */
-  async handleLaunch(a: { file?: string; reu?: number; reuImage?: string; sid2?: number; warp?: boolean; attachOnly?: boolean; binmon?: boolean; binmonAddress?: string }): Promise<void> {
+  async handleLaunch(a: { file?: string; reu?: number; reuImage?: string; sid2?: number; warp?: boolean; attachOnly?: boolean; binmon?: boolean; binmonAddress?: string; debugStart?: boolean; entry?: number }): Promise<void> {
     if (!a) return;
+    // -debugstart / -entry apply to this file (and rebooting it), not to files opened later
+    if (a.file) this.launchDirect = a.debugStart ? { path: a.file, direct: a.entry ?? 'auto' } : null;
     if (a.binmon) await this.startBinaryMonitor(a.binmonAddress);
     // session overrides: they apply until settings are changed, and are not saved
     if (a.reu !== undefined) this.c64.applyConfig({ reuSize: a.reu });
@@ -622,6 +633,18 @@ export class App {
     } catch (e) { toast('Cannot open ' + path + ': ' + (e as Error).message, true); }
   }
 
+  /** -debugstart / -entry from the command line, for the file it named */
+  private launchDirect: { path: string; direct: DirectStart } | null = null;
+
+  /** debug start for this file: the command line's, else the setting (blank start address = automatic) */
+  directStartFor(path?: string): DirectStart | undefined {
+    if (path && this.launchDirect?.path === path) return this.launchDirect.direct;
+    if (!this.settings.ui.debugStart) return undefined;
+    const t = this.settings.ui.startAddr.trim().replace(/^\$|^0x/i, '');
+    const v = parseInt(t, 16);
+    return t && /^[0-9a-f]{1,4}$/i.test(t) ? v : 'auto';
+  }
+
   attach(name: string, data: Uint8Array, autostart: boolean, path?: string): void {
     if (!this.c64.hasRoms) { toast('Load ROMs first', true); return; }
     try {
@@ -641,7 +664,8 @@ export class App {
       const isDisk = kind === 'd64' || kind === 'g64';
       // save the outgoing disk's changes before it is replaced
       if (isDisk) void this.flushDisk();
-      const desc = attachMedia(this.c64, name, data, autostart);
+      const direct = autostart ? this.directStartFor(path) : undefined;
+      const desc = attachMedia(this.c64, name, data, autostart, direct);
       void this.loadMediaSymbols(path);
       if (autostart) this.lastStart = this.sendable = { name, data, path };
       if (isDisk) this.setDiskSource(name, path);
@@ -649,7 +673,8 @@ export class App {
       this.running = true;
       this.updatePauseUi();
       this.updateStatus();
-      toast((autostart ? 'Autostarting ' : 'Attached ') + desc);
+      const debugStart = direct !== undefined && (kind === 'prg' || kind === 't64');
+      toast((autostart ? (debugStart ? `Debug start (${direct === 'auto' ? 'auto' : '$' + hex4(direct)}, nothing typed) ` : 'Autostarting ') : 'Attached ') + desc);
       window.host.setTitle(`C64EMUL8R — ${name}`);
       document.getElementById('screen-wrap')!.focus();
     } catch (e) {

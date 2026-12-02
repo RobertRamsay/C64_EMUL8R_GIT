@@ -36,6 +36,16 @@ C64EMUL8R.exe -reu -reusize 16384 -reuimage data.reu -sidextra 1 -sid2address 0x
 
 It runs as a single window. Launching it again hands the new file to the running emulator, which resets and autostarts it. That makes the edit → build → run loop quick.
 
+### Debug start
+Autostarting a PRG normally types `RUN` or `SYS` at the READY prompt, like VICE. That echoes into screen RAM at $0400 and leaves the cursor blinking there, so code or data loaded at the screen gets overwritten. Debug start loads the PRG and jumps straight to its code instead, with nothing typed and the cursor blink stopped:
+
+```bash
+C64EMUL8R.exe -debugstart game.prg     # jump to the BASIC SYS address, or the load address
+C64EMUL8R.exe -entry $1000 game.prg    # jump to $1000 (also 0x1000 or 4096)
+```
+
+The command-line flags apply to that file (and rebooting it). *Open → Debug start PRGs* or *Settings → Machine → Debug start* turns it on for every PRG, with an optional fixed start address. An RTS from the program returns to BASIC's READY prompt, as after SYS.
+
 ### Binary monitor
 `-binarymonitor` (optionally with `-binarymonitoraddress ip4://127.0.0.1:6502`, VICE's default) accepts VICE binary monitor clients, so IDE debuggers written for VICE can drive C64EMUL8R. *Settings → Machine → Binary monitor* turns it on at every start. As in VICE, any command stops the emulation until the Exit command. Supported: memory get/set (main CPU and drive 8), checkpoints (exec, load, store, temporary, count-only) with conditions, registers get/set, advance instructions, execute until return, keyboard feed, reset, autostart, ping, banks and registers available, display get, palette get and VICE info, plus the stopped, resumed, JAM and checkpoint-hit events. Snapshots, resources, joyport and userport commands reply "not supported". `python tools/binmon_client.py` checks a running instance end to end.
 

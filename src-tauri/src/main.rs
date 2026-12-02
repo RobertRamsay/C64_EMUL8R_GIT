@@ -40,6 +40,10 @@ struct LaunchArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     binmon: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    debug_start: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entry: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     binmon_address: Option<String>,
 }
 
@@ -82,6 +86,12 @@ fn parse_args(argv: &[String]) -> LaunchArgs {
             "reuimage" | "reu-image" => { a.reu_image = next.cloned(); i += 1; if a.reu.is_none() { a.reu = Some(16384); } }
             "sid2" | "sid2address" => { a.sid2 = num(next); i += 1; }
             "warp" => a.warp = Some(true),
+            // debug start: load the PRG and jump to its code without typing SYS/RUN (which writes to the screen at $0400)
+            "debugstart" => a.debug_start = Some(true),
+            "entry" | "startaddress" => {
+                if let Some(v) = num(next).filter(|v| (0..=0xffff).contains(v)) { a.entry = Some(v); a.debug_start = Some(true); }
+                i += 1;
+            }
             // VICE binary monitor: -binarymonitor [-binarymonitoraddress ip4://127.0.0.1:6502]
             "binarymonitor" => a.binmon = Some(true),
             "binarymonitoraddress" => { a.binmon_address = next.cloned(); a.binmon = Some(true); i += 1; }

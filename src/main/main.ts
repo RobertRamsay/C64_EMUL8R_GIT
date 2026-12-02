@@ -12,7 +12,7 @@ const settingsFile = () => join(app.getPath('userData'), 'settings.json');
 // ---------------------------------------------------------------- command line
 /** Launch options. VICE's spellings are accepted so tools that drive x64sc
  *  (e.g. C64 Dev Machine) can pass the same arguments. */
-export interface LaunchArgs { file?: string; reu?: number; reuImage?: string; sid2?: number; warp?: boolean; attachOnly?: boolean; romDirs?: string[]; binmon?: boolean; binmonAddress?: string }
+export interface LaunchArgs { file?: string; reu?: number; reuImage?: string; sid2?: number; warp?: boolean; attachOnly?: boolean; romDirs?: string[]; binmon?: boolean; binmonAddress?: string; debugStart?: boolean; entry?: number }
 
 function parseArgs(argv: string[]): LaunchArgs {
   const a: LaunchArgs = {};
@@ -32,6 +32,9 @@ function parseArgs(argv: string[]): LaunchArgs {
       case 'reuimage': case 'reu-image': a.reuImage = argv[++i]; if (a.reu === undefined) a.reu = 16384; break;
       case 'sid2': case 'sid2address': a.sid2 = num(argv[++i]); break;
       case 'warp': a.warp = true; break;
+      // debug start: load the PRG and jump to its code without typing SYS/RUN (which writes to the screen at $0400)
+      case 'debugstart': a.debugStart = true; break;
+      case 'entry': case 'startaddress': { const v = num(argv[++i]); if (v >= 0 && v <= 0xffff) { a.entry = v; a.debugStart = true; } break; }
       // VICE binary monitor: -binarymonitor [-binarymonitoraddress ip4://127.0.0.1:6502]
       case 'binarymonitor': a.binmon = true; break;
       case 'binarymonitoraddress': a.binmonAddress = argv[++i]; a.binmon = true; break;

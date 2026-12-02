@@ -1,6 +1,6 @@
 // Media type detection, autostart and the PSID/RSID music player.
 
-import type { C64 } from './c64';
+import type { C64, DirectStart } from './c64';
 import { Cartridge } from './cartridge';
 import { assemble } from './disasm';
 import { D64 } from './d64';
@@ -155,17 +155,18 @@ export function startSid(c64: C64, info: SidInfo, song: number): void {
 }
 
 /** Attach a media file to the machine. Returns a human readable description. */
-export function attachMedia(c64: C64, name: string, data: Uint8Array, autostart: boolean): string {
+/** direct: debug start for PRG / T64 (jump to the code, type nothing) - see C64.directStart */
+export function attachMedia(c64: C64, name: string, data: Uint8Array, autostart: boolean, direct?: DirectStart): string {
   const kind = detectMedia(name, data);
   switch (kind) {
     case 'prg': {
       const prg = prgData(data);
-      if (autostart) c64.startAutostart(prg); else c64.injectPrg(prg, false);
+      if (autostart) c64.startAutostart(prg, undefined, direct); else c64.injectPrg(prg, false);
       return `PRG ${name}`;
     }
     case 't64': {
       const prg = t64ToPrg(data);
-      if (autostart) c64.startAutostart(prg); else c64.injectPrg(prg, false);
+      if (autostart) c64.startAutostart(prg, undefined, direct); else c64.injectPrg(prg, false);
       return `T64 ${name}`;
     }
     case 'd64': case 'g64':

@@ -84,6 +84,17 @@ function passwordInput(value: string, onChange: (v: string) => void): HTMLInputE
   return i;
 }
 
+function startAddr(app: App): HTMLElement {
+  const i = h('input', { class: 'inp hex', placeholder: 'auto', value: app.settings.ui.startAddr, style: 'width:80px' }) as HTMLInputElement;
+  i.addEventListener('keydown', (e) => e.stopPropagation());
+  i.addEventListener('change', () => {
+    const t = i.value.trim().replace(/^\$|^0x/i, '');
+    if (t && !/^[0-9a-f]{1,4}$/i.test(t)) { toast('Start address: up to 4 hex digits, or blank for automatic', true); i.value = app.settings.ui.startAddr; return; }
+    app.settings.ui.startAddr = t.toUpperCase(); i.value = app.settings.ui.startAddr; app.persist();
+  });
+  return i;
+}
+
 function checkbox(value: boolean, label: string, onChange: (v: boolean) => void): HTMLElement {
   const i = h('input', { type: 'checkbox', checked: value, onChange: () => onChange(i.checked) }) as HTMLInputElement;
   return h('label', { class: 'chk' }, i, label);
@@ -109,6 +120,9 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
         'True drive emulation runs the real 1541 DOS and supports fast loaders. The fast virtual drive traps KERNAL LOAD/SAVE and loads instantly but only works with standard loaders.'),
       field('Auto warp', checkbox(m.autoWarp, 'Run at full speed during plain KERNAL disk loads (not demo/game loaders) and while the datasette motor is on', (v) => { m.autoWarp = v; app.persist(); }),
         'Loading (including in-game multi-loads) runs as fast as your PC allows; sound and normal speed return when the drive stops.'),
+      field('Debug start', checkbox(app.settings.ui.debugStart, 'Start PRGs by jumping to their code: no SYS or RUN is typed', (v) => { app.settings.ui.debugStart = v; app.persist(); }),
+        'Autostart normally types RUN or SYS at the READY prompt, which writes to the screen at $0400 and leaves the cursor blinking there. Debug start loads the PRG and jumps straight in, so code or data at the screen survives. Also from the command line: -debugstart, or -entry $1000.'),
+      field('Debug start address', startAddr(app), 'Hex address to jump to. Blank: the address in a BASIC SYS line, else the load address.'),
       field('Binary monitor', checkbox(app.settings.ui.binaryMonitor, 'Accept VICE binary monitor connections on 127.0.0.1:6502', (v) => {
         app.settings.ui.binaryMonitor = v; app.persist(); if (v) void app.startBinaryMonitor();
       }), 'Lets IDE debuggers and tools written for the VICE -binarymonitor option drive C64EMUL8R. Turning it off takes effect after a restart. The -binarymonitor command-line option starts it too.'),

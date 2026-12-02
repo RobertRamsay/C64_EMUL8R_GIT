@@ -4,7 +4,7 @@
 
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { C64 } from '../src/core/c64';
+import { C64, basicSysTarget } from '../src/core/c64';
 import { D64 } from '../src/core/d64';
 import { attachMedia, parseSid, startSid } from '../src/core/loaders';
 import { BinaryMonitor } from '../src/core/binmon';
@@ -113,6 +113,34 @@ function check(name: string, ok: boolean, detail = ''): void {
   attachMedia(c, 'hello.prg', new Uint8Array(prog), true);
   runFrames(c, 200);
   check('PRG autostart', screenText(c).includes('HELLO'), screenText(c));
+}
+
+// 4a. debug start: a PRG loaded over the screen ($0400, 1000 bytes) survives -
+// nothing is typed and the cursor stops blinking. Normal autostart (SYS1024) stomps it.
+{
+  const code = [0xa9, 0x05, 0x8d, 0x20, 0xd0, 0x4c, 0x05, 0x04]; // LDA #5 / STA $D020 / loop
+  const body = new Uint8Array(1000).map((_, i) => (i < code.length ? code[i] : (i * 7 + 3) & 0xff));
+  const prg = new Uint8Array([0x00, 0x04, ...body]);
+  const run = (direct?: 'auto' | number) => {
+    const c = machine(false);
+    attachMedia(c, 'screen.prg', prg, true, direct);
+    runFrames(c, 200);
+    return c;
+  };
+  const d = run('auto');
+  const intact = (c: C64) => body.every((b, i) => c.ram[0x400 + i] === b);
+  check('debug start keeps a PRG at $0400 intact', intact(d) && (d.vic.regs[0x20] & 15) === 5 && d.cpu.pc >= 0x405 && d.cpu.pc <= 0x407,
+    `pc=$${d.cpu.pc.toString(16)} border=${d.vic.regs[0x20] & 15}`);
+  check('normal autostart writes over the screen (why debug start exists)', !intact(run()), '');
+  // explicit entry: data first, code later in the same PRG
+  const prg2 = new Uint8Array([0x00, 0x40, ...new Uint8Array(0x100).fill(0xee), 0xa9, 0x07, 0x8d, 0x20, 0xd0, 0x4c, 0x05, 0x41]);
+  const c2 = machine(false);
+  attachMedia(c2, 'entry.prg', prg2, true, 0x4100);
+  runFrames(c2, 200);
+  check('debug start at an explicit entry address', (c2.vic.regs[0x20] & 15) === 7 && c2.cpu.pc >= 0x4105 && c2.cpu.pc <= 0x4107, `pc=$${c2.cpu.pc.toString(16)}`);
+  // BASIC upstart: the SYS target is the entry
+  const up = new Uint8Array([0x01, 0x08, 0x0c, 0x08, 0x0a, 0x00, 0x9e, 0x20, 0x28, 0x32, 0x30, 0x36, 0x32, 0x29, 0x00, 0x00, 0x00]);
+  check('BASIC SYS line target', basicSysTarget(up) === 2062 && basicSysTarget(prg) === undefined, String(basicSysTarget(up)));
 }
 
 // 4b. sprite colour written mid-line: sprite 0 (x-expanded, solid, X=100 Y=100)

@@ -161,7 +161,8 @@ export class C64 implements CpuBus, VicMemory {
 
   // ---- autostart / typing ----
   private typeQueue: number[] = [];
-  autostart: { stage: string; prg?: Uint8Array; loadName?: string; seenBusy?: boolean; frames: number } | null = null;
+  /** direct: debug start - jump to this address ('auto' = the BASIC SYS target or the load address) instead of typing RUN/SYS */
+  autostart: { stage: string; prg?: Uint8Array; loadName?: string; seenBusy?: boolean; frames: number; direct?: DirectStart } | null = null;
   /** true while autostart wants warp speed (load in progress) */
   autostartWarp = false;
   frameCount = 0;
@@ -1016,7 +1017,10 @@ export class C64 implements CpuBus, VicMemory {
     switch (as.stage) {
       case 'boot':
         if (ready && as.frames > 10) {
-          if (as.prg) {
+          if (as.prg && as.direct !== undefined) {
+            this.directStart(as.prg, as.direct);
+            this.autostart = null; this.autostartWarp = false;
+          } else if (as.prg) {
             this.injectPrg(as.prg, true);
             this.autostart = null; this.autostartWarp = false;
           } else if (this.tape.tap) {
@@ -1040,10 +1044,46 @@ export class C64 implements CpuBus, VicMemory {
   }
 
   /** Reset and automatically run a program / disk / tape. */
-  startAutostart(prg?: Uint8Array, loadName?: string): void {
+  startAutostart(prg?: Uint8Array, loadName?: string, direct?: DirectStart): void {
     this.hardReset();
-    this.autostart = { stage: 'boot', prg, loadName, frames: 0 };
+    this.autostart = { stage: 'boot', prg, loadName, frames: 0, direct };
     this.autostartWarp = true;
+  }
+
+  /**
+   * Debug start: load a PRG and jump straight to its code, typing nothing. Typing
+   * SYS/RUN echoes into screen RAM ($0400) and the blinking cursor keeps writing
+   * there, which clobbers programs or data loaded at the screen.
+   * Called at the READY prompt. Returns the address jumped to (undefined if it fell back to RUN).
+   */
+  directStart(prg: Uint8Array, entry: DirectStart): number | undefined {
+    // stop the cursor blink first, putting back the character under the cursor
+    const ram = this.ram;
+    ram[0xcc] = 1;
+    if (ram[0xcf]) {
+      const scr = ((ram[0xd1] | (ram[0xd2] << 8)) + ram[0xd3]) & 0xffff;
+      ram[scr] = ram[0xce];
+      ram[0xcf] = 0;
+    }
+    const load = this.injectPrg(prg, false);
+    let pc = entry === 'auto' ? basicSysTarget(prg) ?? (load === 0x0801 ? undefined : load) : entry;
+    if (pc === undefined) {
+      this.onLog('Debug start: BASIC program without a SYS line - started with RUN instead');
+      ram[0xcc] = 0;
+      this.typeText('RUN\n');
+      return undefined;
+    }
+    pc &= 0xffff;
+    // as if called by SYS: an RTS from the program lands on BASIC's READY
+    const cpu = this.cpu;
+    const ret = 0xa474 - 1;
+    ram[0x1ff] = ret >> 8; ram[0x1fe] = ret & 0xff;
+    cpu.s = 0xfd;
+    cpu.a = cpu.x = cpu.y = 0;
+    cpu.p = (cpu.p & ~0x0c) | 0x20; // I and D clear
+    cpu.pc = pc;
+    this.onLog(`Debug start: jumped to $${pc.toString(16).padStart(4, '0')} (nothing typed)`);
+    return pc;
   }
 
   /** Inject a PRG into memory; optionally RUN it. */
@@ -1257,3 +1297,21 @@ function decayHeat(...arrs: Uint8Array[]): void {
 }
 
 export { asciiToPetscii };
+
+/** Where a debug start jumps: an address, or 'auto' (the BASIC SYS target, else the load address). */
+export type DirectStart = number | 'auto';
+
+/** The address in a BASIC upstart's first line (10 SYS 2061, SYS(4096)), if there is one. */
+export function basicSysTarget(prg: Uint8Array): number | undefined {
+  if (prg.length < 8 || prg[0] !== 0x01 || prg[1] !== 0x08) return undefined;
+  const end = Math.min(prg.length, 6 + 80);
+  let i = 6; // skip load address, next-line link and line number
+  while (i < end && (prg[i] === 0x20 || prg[i] === 0x3a)) i++;
+  if (prg[i] !== 0x9e) return undefined; // SYS token
+  i++;
+  while (i < end && (prg[i] === 0x20 || prg[i] === 0x28)) i++;
+  let n = '';
+  while (i < end && prg[i] >= 0x30 && prg[i] <= 0x39) n += String.fromCharCode(prg[i++]);
+  const v = parseInt(n, 10);
+  return n && v <= 0xffff ? v : undefined;
+}
