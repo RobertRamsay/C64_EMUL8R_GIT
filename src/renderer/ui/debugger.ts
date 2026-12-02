@@ -21,6 +21,15 @@ import { SidRecorder, buildPsid } from '../../core/sidrecord';
 
 type Tab = { id: string; label: string; render: (el: HTMLElement) => void; update: (full: boolean) => void };
 
+type GfxDecode = 'live' | 'hires' | 'mc' | 'ecm';
+const GFX_MODES: [string, string][] = [
+  ['charset-vic', 'Charset (current)'], ['charset', 'Charset @ addr'],
+  ['screen', 'Screen (current)'], ['screen-addr', 'Screen @ addr'], ['colour', 'Colour RAM ($D800)'],
+  ['bitmap-vic', 'Bitmap (current)'], ['bitmap', 'Bitmap @ addr'], ['sprites', 'Sprites @ addr'],
+];
+/** 3x5 hex digits for the colour RAM view, one row per string, 3 bits each */
+const HEX_FONT = ['75557', '26227', '71747', '71317', '55711', '74717', '74757', '71222', '75757', '75717', '25755', '65656', '34443', '65556', '74647', '74644'];
+
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -38,6 +47,7 @@ export class DebuggerUI {
   private gfxMode = 'charset-vic';
   private gfxAddr = 0x2000;
   private gfxMc = false;
+  private gfxDecode: GfxDecode = 'live';
   /** sprite sheet preview colours; null = from the VIC registers */
   private sheetCols: Record<keyof SpriteColours, number | null> = { bg: null, mc1: null, spr: null, mc2: null };
   private sheetCount = 64;
@@ -192,11 +202,14 @@ export class DebuggerUI {
     const p = cpu.p;
     this.els.flags.innerHTML = 'NV-BDIZC'.split('').map((f, i) => `<span class="flag${p & (0x80 >> i) ? ' on' : ''}" data-bit="${7 - i}" title="toggle ${f}">${f}</span>`).join('');
     const v = c.vic;
-    this.els.cpuMeta.innerHTML = [
-      `raster <b>${hex4(v.beamLine).slice(1)}</b> (${v.beamLine})`, `cycle <b>${v.cycle}</b>`, `frame ${c.frameCount}`,
-      `clk ${c.cycles}`, `IRQ ${cpu.irqLines ? '<b style="color:var(--warn)">' + ['VIC', 'CIA1', 'REU'].filter((_, i) => cpu.irqLines & (1 << i)).join('+') + '</b>' : '-'}`,
-      `NMI ${cpu.nmiLines ? '<b style="color:var(--warn)">on</b>' : '-'}`, cpu.jammed ? '<b style="color:var(--err)">JAMMED</b>' : '',
-    ].filter(Boolean).join(' · ');
+    // fixed-width fields, so a source lighting up (IRQ VIC+CIA1) can't push the next field onto a new line
+    const f = (ch: number, html: string) => `<span style="min-width:${ch}ch">${html}</span>`;
+    // two fixed rows: timing, then interrupt lines
+    this.els.cpuMeta.innerHTML = '<div class="cm-row">' + [
+      f(16, `raster <b>${hex4(v.beamLine).slice(1)}</b> (${v.beamLine})`), f(8, `cycle <b>${v.cycle}</b>`), f(12, `frame ${c.frameCount}`),
+      f(15, `clk ${c.cycles}`)].join('') + '</div><div class="cm-row">' + [f(16, `IRQ ${cpu.irqLines ? '<b style="color:var(--warn)">' + ['VIC', 'CIA1', 'REU'].filter((_, i) => cpu.irqLines & (1 << i)).join('+') + '</b>' : '-'}`),
+      f(6, `NMI ${cpu.nmiLines ? '<b style="color:var(--warn)">on</b>' : '-'}${cpu.jammed ? ' <b style="color:var(--err)">JAMMED</b>' : ''}`),
+    ].join('') + '</div>';
     if (!this.app.running) this.prevRegs = { a: cpu.a, x: cpu.x, y: cpu.y, s: cpu.s, pc: cpu.pc, p: cpu.p };
   }
 
@@ -1533,13 +1546,23 @@ export class DebuggerUI {
   // ------------------------------------------------------------ graphics
   private renderGfx(el: HTMLElement): void {
     const mode = h('select', { class: 'inp', onChange: () => { this.gfxMode = mode.value; this.updateGfx(); } }) as HTMLSelectElement;
-    for (const [v, l] of [['charset-vic', 'Charset (current)'], ['screen', 'Screen (current)'], ['charset', 'Charset @ addr'], ['sprites', 'Sprites @ addr'], ['bitmap', 'Bitmap @ addr'], ['bitmap-vic', 'Bitmap (current)']]) {
+    for (const [v, l] of GFX_MODES) {
       const o = h('option', { value: v }, l); if (v === this.gfxMode) o.selected = true; mode.append(o);
     }
+    // how screen / bitmap views are decoded: live from $D011/$D016, or forced (for raster splits)
+    this.els.gfxDecode = h('select', { class: 'inp', title: 'How to decode the picture: Live follows $D011/$D016 as they are now; pick a mode to force it (handy when a raster split changes the mode mid-screen)', onChange: (e: Event) => { this.gfxDecode = (e.target as HTMLSelectElement).value as GfxDecode; this.updateGfx(); } },
+      ...([['live', 'Live mode'], ['hires', 'Hires'], ['mc', 'Multicolour'], ['ecm', 'ECM']] as const).map(([v, l]) => {
+        const o = h('option', { value: v }, l); if (v === this.gfxDecode) o.selected = true; return o;
+      }));
+    const save = dropdown(btn('Save', { cls: 'small', icon: 'save', title: 'Save this view to a file' }), () => this.gfxSaveItems(), true);
+    this.els.gfxSave = save;
     const addr = h('input', { class: 'inp hex', value: hex4(this.gfxAddr) }) as HTMLInputElement;
     addr.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { const a = this.parseAddr(addr.value); if (a !== undefined) { this.gfxAddr = a; this.updateGfx(); } } });
     const mc = h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: this.gfxMc, onChange: (e: Event) => { this.gfxMc = (e.target as HTMLInputElement).checked; this.updateGfx(); } }), 'multicolor');
-    const step = (d: number) => btn(d > 0 ? '+' : '−', { cls: 'small', onClick: () => { const s = this.gfxMode === 'sprites' ? 0x40 * 16 : this.gfxMode === 'bitmap' ? 0x2000 : 0x800; this.gfxAddr = (this.gfxAddr + d * s) & 0xffff; addr.value = hex4(this.gfxAddr); this.updateGfx(); } });
+    this.els.gfxMcChk = mc;
+    this.els.gfxAddrIn = addr;
+    const step = (d: number) => btn(d > 0 ? '+' : '−', { cls: 'small', onClick: () => { const m = this.gfxMode; const s = m === 'sprites' ? 0x40 * 16 : m === 'bitmap' ? 0x2000 : m === 'screen-addr' ? 0x400 : 0x800; this.gfxAddr = (this.gfxAddr + d * s) & 0xffff; addr.value = hex4(this.gfxAddr); this.updateGfx(); } });
+    this.els.gfxStep = h('span', { style: 'display:contents' }, addr, step(-1), step(1));
     this.els.gfx = h('canvas', { class: 'pix', width: 320, height: 200, style: 'width:100%;max-width:640px' });
     // sprite sheet: preview colours, export/import, click a sprite to edit it
     const vic = () => vicColours(this.app, 0);
@@ -1567,33 +1590,53 @@ export class DebuggerUI {
       if (sx < 0 || sy < 0 || sx > 7 || sy > 7) return;
       SpriteEditor.open(this.app, { addr: (this.gfxAddr + (sy * 8 + sx) * 64) & 0xffff, mc: this.gfxMc, cols: this.sheetColours() });
     });
-    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Graphics'), mode, addr, step(-1), step(1), mc), this.els.gfxSpr, h('div', { class: 'panel-body' }, this.els.gfx));
+    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Graphics'), mode, this.els.gfxStep, mc, this.els.gfxDecode, h('span', { class: 'tb-spacer' }), save), this.els.gfxSpr, h('div', { class: 'panel-body' }, this.els.gfx));
+  }
+
+  /** a byte as the VIC sees it at an absolute address (char ROM in banks 0/2) */
+  private gfxRead(a: number): number {
+    const c = this.app.c64;
+    if (((a >> 14) & 1) === 0 && (a & 0x3000) === 0x1000) return c.chargen[a & 0xfff];
+    return c.ram[a & 0xffff];
+  }
+
+  private gfxBases(): { charset: number; screen: number; bitmap: number } {
+    const c = this.app.c64, v = c.vic, m = this.gfxMode;
+    const bank = (3 - (c.cia2.portAOut() & 3)) << 14;
+    return {
+      charset: m === 'charset' ? this.gfxAddr : (bank + v.charAddr()) & 0xffff,
+      screen: m === 'screen-addr' ? this.gfxAddr : (bank + v.screenAddr()) & 0xffff,
+      bitmap: m === 'bitmap' ? this.gfxAddr : (bank + v.bitmapAddr()) & 0xffff,
+    };
   }
 
   private updateGfx(): void {
     const cv = this.els.gfx as HTMLCanvasElement;
     if (!cv?.isConnected) return;
-    const c = this.app.c64, v = c.vic, r = v.regs;
+    const c = this.app.c64, r = c.vic.regs;
     const pal = this.app.video.palette;
-    const bank = (3 - (c.cia2.portAOut() & 3)) << 14;
-    const rd = (a: number) => {
-      // absolute address as the VIC would see it (char ROM in banks 0/2)
-      if (((a >> 14) & 1) === 0 && (a & 0x3000) === 0x1000) return c.chargen[a & 0xfff];
-      return c.ram[a & 0xffff];
-    };
+    const rd = (a: number) => this.gfxRead(a);
+    const mode = this.gfxMode, sheet = mode === 'sprites';
+    const fullScreen = mode === 'screen' || mode === 'screen-addr' || mode === 'colour' || mode === 'bitmap' || mode === 'bitmap-vic';
     let w = 256, hgt = 64;
-    const mode = this.gfxMode;
-    if (mode === 'screen' || mode === 'bitmap' || mode === 'bitmap-vic') { w = 320; hgt = 200; }
-    else if (mode === 'sprites') { w = 24 * 8; hgt = 21 * 8; }
+    if (fullScreen) { w = 320; hgt = 200; }
+    else if (sheet) { w = 24 * 8; hgt = 21 * 8; }
     if (cv.width !== w || cv.height !== hgt) { cv.width = w; cv.height = hgt; }
-    this.els.gfxSpr.style.display = mode === 'sprites' ? '' : 'none';
-    cv.style.cursor = mode === 'sprites' ? 'crosshair' : '';
-    cv.title = mode === 'sprites' ? 'Click a sprite to edit it' : '';
+    this.els.gfxSpr.style.display = sheet ? '' : 'none';
+    this.els.gfxSave.style.display = sheet ? 'none' : ''; // the sprite sheet has its own Export menu
+    this.els.gfxStep.style.display = mode === 'charset' || mode === 'screen-addr' || mode === 'bitmap' || sheet ? 'contents' : 'none';
+    this.els.gfxMcChk.style.display = mode === 'charset' || mode === 'charset-vic' || sheet ? '' : 'none';
+    this.els.gfxDecode.style.display = fullScreen && mode !== 'colour' ? '' : 'none';
+    cv.style.cursor = sheet ? 'crosshair' : '';
+    cv.title = sheet ? 'Click a sprite to edit it' : '';
     const ctx = cv.getContext('2d')!;
     const img = ctx.createImageData(w, hgt);
     const d = new Uint32Array(img.data.buffer);
-    const bg = pal[r[0x21] & 15], fg = pal[1], m1 = pal[r[0x22] & 15], m2 = pal[r[0x23] & 15];
-    const mcOn = this.gfxMc || (mode !== 'charset' && mode !== 'sprites' && !!(r[0x16] & 0x10));
+    const bg = pal[r[0x21] & 15], fg = pal[1], m1 = pal[r[0x22] & 15], m2 = pal[r[0x23] & 15], black = pal[0];
+    const live = this.gfxDecode === 'live';
+    const ecm = live ? !!(r[0x11] & 0x40) : this.gfxDecode === 'ecm';
+    const mcOn = live ? !!(r[0x16] & 0x10) : this.gfxDecode === 'mc';
+    const base = this.gfxBases();
     const plot8 = (x: number, y: number, byte: number, colors: number[], multi: boolean) => {
       for (let p = 0; p < 8; p++) {
         const ci = multi ? (byte >> (6 - (p & ~1))) & 3 : (byte >> (7 - p)) & 1;
@@ -1601,37 +1644,107 @@ export class DebuggerUI {
       }
     };
     if (mode === 'charset-vic' || mode === 'charset') {
-      const base = mode === 'charset' ? this.gfxAddr : bank + v.charAddr();
       for (let ch = 0; ch < 256; ch++) {
         const cx = (ch & 31) * 8, cy = (ch >> 5) * 8;
-        for (let row = 0; row < 8; row++) plot8(cx, cy + row, rd(base + ch * 8 + row), this.gfxMc ? [bg, m1, m2, fg] : [bg, fg], this.gfxMc);
+        for (let row = 0; row < 8; row++) plot8(cx, cy + row, rd(base.charset + ch * 8 + row), this.gfxMc ? [bg, m1, m2, fg] : [bg, fg], this.gfxMc);
       }
-    } else if (mode === 'screen') {
-      const sc = bank + v.screenAddr(), cb = bank + v.charAddr();
+    } else if (mode === 'screen' || mode === 'screen-addr') {
+      const ecmBg = [r[0x21], r[0x22], r[0x23], r[0x24]].map((x) => pal[x & 15]);
       for (let i = 0; i < 1000; i++) {
-        const ch = rd(sc + i), col = c.colorRam[i] & 15;
+        const code = rd(base.screen + i), col = c.colorRam[i] & 15;
         const cx = (i % 40) * 8, cy = Math.floor(i / 40) * 8;
-        const multi = mcOn && !!(col & 8);
-        for (let row = 0; row < 8; row++) plot8(cx, cy + row, rd(cb + ch * 8 + row), multi ? [bg, m1, m2, pal[col & 7]] : [bg, pal[col]], multi);
+        for (let row = 0; row < 8; row++) {
+          if (ecm && mcOn) plot8(cx, cy + row, 0, [black], false); // invalid mode: the VIC shows black
+          else if (ecm) plot8(cx, cy + row, rd(base.charset + (code & 63) * 8 + row), [ecmBg[code >> 6], pal[col]], false);
+          else {
+            const multi = mcOn && !!(col & 8);
+            plot8(cx, cy + row, rd(base.charset + code * 8 + row), multi ? [bg, m1, m2, pal[col & 7]] : [bg, pal[col]], multi);
+          }
+        }
+      }
+    } else if (mode === 'colour') {
+      // each cell filled with its colour RAM value, the hex digit drawn on top so equal colours still read
+      for (let i = 0; i < 1000; i++) {
+        const col = c.colorRam[i] & 15, p = pal[col];
+        const lum = (p & 255) * 0.3 + ((p >> 8) & 255) * 0.59 + ((p >> 16) & 255) * 0.11;
+        const ink = lum > 120 ? black : pal[1];
+        const cx = (i % 40) * 8, cy = Math.floor(i / 40) * 8;
+        for (let y = 0; y < 8; y++) d.fill(p, (cy + y) * w + cx, (cy + y) * w + cx + 8);
+        const g = HEX_FONT[col];
+        for (let y = 0; y < 5; y++) {
+          const bits = +g[y];
+          for (let x = 0; x < 3; x++) if ((bits >> (2 - x)) & 1) d[(cy + 1 + y) * w + cx + 2 + x] = ink;
+        }
       }
     } else if (mode === 'bitmap' || mode === 'bitmap-vic') {
-      const bm = mode === 'bitmap' ? this.gfxAddr : bank + v.bitmapAddr(), sc = bank + v.screenAddr();
+      const invalid = live && ecm; // ECM + bitmap: the VIC shows black
       for (let i = 0; i < 1000; i++) {
-        const s = rd(sc + i), col = c.colorRam[i] & 15;
+        const s = rd(base.screen + i), col = c.colorRam[i] & 15;
         const cx = (i % 40) * 8, cy = Math.floor(i / 40) * 8;
-        const colors = mcOn ? [bg, pal[s >> 4], pal[s & 15], pal[col]] : [pal[s & 15], pal[s >> 4]];
-        for (let row = 0; row < 8; row++) plot8(cx, cy + row, c.ram[(bm + i * 8 + row) & 0xffff], colors, mcOn);
+        const colors = invalid ? [black] : mcOn ? [bg, pal[s >> 4], pal[s & 15], pal[col]] : [pal[s & 15], pal[s >> 4]];
+        for (let row = 0; row < 8; row++) plot8(cx, cy + row, invalid ? 0 : c.ram[(base.bitmap + i * 8 + row) & 0xffff], colors, mcOn && !invalid);
       }
-    } else if (mode === 'sprites') {
+    } else if (sheet) {
       const k = this.sheetColours();
       const colors = this.gfxMc ? [pal[k.bg], pal[k.mc1], pal[k.spr], pal[k.mc2]] : [pal[k.bg], pal[k.spr]];
       for (let s = 0; s < 64; s++) {
         const sx = (s & 7) * 24, sy = (s >> 3) * 21;
-        const base = this.gfxAddr + s * 64;
-        for (let y = 0; y < 21; y++) for (let b = 0; b < 3; b++) plot8(sx + b * 8, sy + y, rd(base + y * 3 + b), colors, this.gfxMc);
+        const b = this.gfxAddr + s * 64;
+        for (let y = 0; y < 21; y++) for (let x = 0; x < 3; x++) plot8(sx + x * 8, sy + y, rd(b + y * 3 + x), colors, this.gfxMc);
       }
     }
     ctx.putImageData(img, 0, 0);
+  }
+
+  /** Save menu for the graphics view: the picture as PNG, and the memory behind it. */
+  private gfxSaveItems(): HTMLElement[] {
+    const c = this.app.c64, mode = this.gfxMode, base = this.gfxBases();
+    const mem = (a: number, n: number) => Uint8Array.from({ length: n }, (_, i) => this.gfxRead(a + i));
+    const colourRam = () => Uint8Array.from(c.colorRam.subarray(0, 1000), (x) => x & 15);
+    const charset = mode === 'charset' || mode === 'charset-vic', bitmap = mode === 'bitmap' || mode === 'bitmap-vic';
+    const blocks: { label: string; name: string; addr: number; data: () => Uint8Array }[] = [];
+    if (charset) blocks.push({ label: 'Charset (2 KB)', name: 'charset', addr: base.charset, data: () => mem(base.charset, 0x800) });
+    if (bitmap) blocks.push({ label: 'Bitmap (8000 bytes)', name: 'bitmap', addr: base.bitmap, data: () => mem(base.bitmap, 8000) });
+    if (!charset && mode !== 'colour') blocks.push({ label: 'Screen (1000 bytes)', name: 'screen', addr: base.screen, data: () => mem(base.screen, 1000) });
+    if (!charset) blocks.push({ label: 'Colour RAM (1000 bytes)', name: 'colour', addr: 0xd800, data: colourRam });
+    const save = async (name: string, data: Uint8Array, ext: string, desc: string) => {
+      try {
+        const p = await window.host.saveFile(name, data, [{ name: desc, extensions: [ext] }]);
+        if (p) toast(`Saved ${name} (${data.length} bytes)`);
+      } catch (e: any) { toast(`Save failed: ${e?.message ?? e}`, true, 4000); }
+    };
+    const png = async (scale: number) => {
+      const src = this.els.gfx as HTMLCanvasElement;
+      const cv = h('canvas', { width: src.width * scale, height: src.height * scale });
+      const ctx = cv.getContext('2d')!;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(src, 0, 0, cv.width, cv.height);
+      const blob = await new Promise<Blob | null>((res) => cv.toBlob(res, 'image/png'));
+      if (!blob) { toast('PNG encode failed', true); return; }
+      const at = mode === 'colour' ? 'd800' : hex4(charset ? base.charset : bitmap ? base.bitmap : base.screen).toLowerCase();
+      await save(`${mode.replace(/-vic$/, '')}-${at}${scale > 1 ? `@${scale}x` : ''}.png`, new Uint8Array(await blob.arrayBuffer()), 'png', 'PNG image');
+    };
+    const items: HTMLElement[] = [menuItem('Picture as PNG (1:1)', () => void png(1)), menuItem('Picture as PNG (2x)', () => void png(2))];
+    for (const b of blocks) {
+      const file = `${b.name}-${hex4(b.addr).toLowerCase()}`;
+      items.push(h('hr'), h('div', { class: 'menu-title' }, `${b.label} @ $${hex4(b.addr)}`),
+        menuItem('Raw data (.bin)', () => void save(`${file}.bin`, b.data(), 'bin', 'Raw data')),
+        menuItem(`PRG (loads at $${hex4(b.addr)})`, () => {
+          const d = b.data(), out = new Uint8Array(d.length + 2);
+          out[0] = b.addr & 255; out[1] = b.addr >> 8; out.set(d, 2);
+          void save(`${file}.prg`, out, 'prg', 'C64 program');
+        }));
+    }
+    if (bitmap) {
+      items.push(h('hr'), menuItem('Koala Painter file (bitmap + screen + colour + background)', () => {
+        const out = new Uint8Array(10003);
+        out[1] = 0x60; // loads at $6000
+        out.set(mem(base.bitmap, 8000), 2); out.set(mem(base.screen, 1000), 8002); out.set(colourRam(), 9002);
+        out[10002] = c.vic.regs[0x21] & 15;
+        void save(`bitmap-${hex4(base.bitmap).toLowerCase()}.koa`, out, 'koa', 'Koala Painter');
+      }));
+    }
+    return items;
   }
 
   // ----------------------------------------------------------------- SID

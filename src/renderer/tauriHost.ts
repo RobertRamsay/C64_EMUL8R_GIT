@@ -50,6 +50,7 @@ if (T && !(window as unknown as { host?: HostApi }).host) {
     loadSettings: () => invoke('settings_load'),
     saveSettings: (s: unknown) => invoke('settings_save', { s }),
     toggleFullscreen: () => invoke('toggle_fullscreen'),
+    setFullscreen: (on: boolean) => invoke('set_fullscreen', { on }),
     setTitle: (t: string) => invoke('set_title', { t }),
     pathForFile: (f: File) => dropPaths.get(f) ?? '',
     onLaunchArgs: (cb) => { void T.event.listen('launch-args', (e) => cb(e.payload)); },

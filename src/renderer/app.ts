@@ -21,7 +21,7 @@ import { SPRITES_ONLY_KEY } from '../core/vic';
 import { AudioOut } from './audio';
 import { Video } from './video';
 import { InputManager, DEVICE_NAMES } from './input';
-import { Settings, loadSettings, saveSettings, TURBO_SPEEDS } from './settings';
+import { Settings, keyLabel, loadSettings, saveSettings, TURBO_SPEEDS } from './settings';
 import { btn, dropdown, h, icon, installTooltips, menuItem, toast, clear, hex4 } from './ui/dom';
 import { openSettings } from './ui/settingsDialog';
 import { DebuggerUI } from './ui/debugger';
@@ -75,6 +75,11 @@ export class App {
   private sprBtn!: HTMLButtonElement;
   private snapBtn!: HTMLButtonElement;
   private keysBtn!: HTMLButtonElement;
+  /** full screen with no UI at all (Alt+Enter) */
+  private pure = false;
+  private pureWasFull = false;
+  private pureIdle = 0;
+  private joyKeysSig = '';
   private dbgBtn!: HTMLButtonElement;
   private speedBtn!: HTMLButtonElement;
   private sidBar!: HTMLElement;
@@ -409,6 +414,11 @@ export class App {
       menuItem('Input setup…', () => openSettings(this, 'input'), '', 'joystick'),
       menuItem('Swap joystick ports', () => this.swapPorts(), 'Ctrl+J', 'swap'),
       menuItem(this.input.keysetsOff ? 'Keyboard joystick back on' : 'Keyboard joystick off (type freely)', () => this.setKeyJoystickOff(!this.input.keysetsOff), 'Ctrl+K', this.input.keysetsOff ? 'joystick' : 'joystickoff'),
+      menuItem(`${this.settings.ui.joyKeys ? '\u2611' : '\u2610'} Show joystick keys on the screen`, () => {
+        this.settings.ui.joyKeys = !this.settings.ui.joyKeys;
+        this.persist();
+        this.paintJoyKeys();
+      }),
       h('hr'),
       h('div', { class: 'menu-title' }, `Port 1: ${this.portLabel(1)}`),
       h('div', { class: 'menu-title' }, `Port 2: ${this.portLabel(2)}`),
@@ -416,8 +426,67 @@ export class App {
     this.dbgBtn = btn('Debugger', { icon: 'debug', title: 'Toggle debugger (F12)', onClick: () => this.setDebugger(!this.settings.ui.debugger) });
     right.append(this.dbgBtn);
     right.append(btn('', { icon: 'settings', title: 'Settings', onClick: () => openSettings(this) }));
-    right.append(btn('', { icon: 'full', title: 'Fullscreen (Ctrl+Enter)', onClick: () => window.host.toggleFullscreen() }));
+    right.append(btn('', { icon: 'full', title: 'Full screen, screen only (Alt+Enter). Shift+click or Ctrl+Enter: full screen keeping the toolbar and debugger', onClick: (e) => { if (e.shiftKey) window.host.toggleFullscreen(); else void this.setPure(true); } }));
   }
+
+  /** Keyboard joysticks plugged into a port, drawn on the screen as a little pad (fire in the middle); pressed keys light up. */
+  paintJoyKeys(): void {
+    const el = document.getElementById('joy-keys');
+    if (!el) return;
+    const ports = this.settings.input.ports;
+    const on = this.settings.ui.joyKeys && !this.input.keysetsOff && !this.pure;
+    const sets = on ? ([1, 2] as const).flatMap((p) => ports[p].filter((d) => d === 'keysetA' || d === 'keysetB').map((d) => ({ p, id: d.slice(6) as 'A' | 'B' }))) : [];
+    const state = sets.map((s) => this.input.devState.get('keyset' + s.id) ?? 0);
+    const keys = sets.map((s) => this.settings.input.keysets[s.id]);
+    const sig = JSON.stringify([sets, state, keys]);
+    if (sig === this.joyKeysSig) return;
+    this.joyKeysSig = sig;
+    el.hidden = !sets.length;
+    clear(el);
+    sets.forEach((s, i) => {
+      const ks = keys[i], st = state[i];
+      const k = (dir: 'up' | 'down' | 'left' | 'right' | 'fire', bit: number) =>
+        h('span', { class: `jk jk-${dir}${st & bit ? ' on' : ''}` }, keyLabel(ks[dir]));
+      el.append(h('div', { class: 'joy-pad', title: `Keyset ${s.id} steers joystick port ${s.p} (Ctrl+K turns keyboard joysticks off; hide this pad from the Input menu)` },
+        h('div', { class: 'jp-title' }, `JOY ${s.p}`),
+        h('div', { class: 'jp-grid' }, k('up', 1), k('left', 4), k('fire', 16), k('right', 8), k('down', 2))));
+    });
+  }
+
+  /** Full screen showing only the C64 screen: no toolbar, status bar or debugger. Alt+Enter / Ctrl+Enter leave. */
+  async setPure(on: boolean): Promise<void> {
+    if (on === this.pure) return;
+    this.pure = on;
+    const hint = document.getElementById('pure-hint')!;
+    document.getElementById('app')!.classList.toggle('pure', on);
+    document.body.classList.toggle('pure', on);
+    this.video.fill = on;
+    clearTimeout(this.pureIdle);
+    if (on) {
+      hint.textContent = 'Full screen — press Alt+Enter or Ctrl+Enter to leave';
+      this.pureNudge();
+      window.addEventListener('mousemove', this.pureNudge);
+      this.pureWasFull = await window.host.setFullscreen(true);
+    } else {
+      window.removeEventListener('mousemove', this.pureNudge);
+      hint.hidden = true;
+      document.body.classList.remove('idle');
+      if (!this.pureWasFull) await window.host.setFullscreen(false);
+    }
+    this.paintJoyKeys();
+    this.video.layout();
+    document.getElementById('screen-wrap')!.focus();
+  }
+  /** in screen-only full screen: show the way out (and the pointer) for a moment, then hide both */
+  private pureNudge = (): void => {
+    if (!this.pure) return;
+    const hint = document.getElementById('pure-hint')!;
+    hint.hidden = false;
+    hint.classList.remove('fade');
+    document.body.classList.remove('idle');
+    clearTimeout(this.pureIdle);
+    this.pureIdle = window.setTimeout(() => { hint.classList.add('fade'); document.body.classList.add('idle'); }, 3000);
+  };
 
   portLabel(p: 1 | 2): string {
     const d = this.settings.input.ports[p];
@@ -506,7 +575,8 @@ export class App {
       else if (ctrl && e.code === 'KeyP') this.togglePause();
       else if (ctrl && e.code === 'KeyZ') { if (!e.repeat || ++this.rewindHeld % 3 === 0) this.doRewind(); }
       else if (ctrl && e.shiftKey && e.code === 'KeyV') this.pasteText();
-      else if (ctrl && e.code === 'Enter') window.host.toggleFullscreen();
+      else if (e.altKey && !e.ctrlKey && e.code === 'Enter') void this.setPure(!this.pure);
+      else if (ctrl && e.code === 'Enter') { if (this.pure) void this.setPure(false); else window.host.toggleFullscreen(); }
       else if (ctrl && this.sidInfo && e.code === 'ArrowLeft') this.sidNext(-1);
       else if (ctrl && this.sidInfo && e.code === 'ArrowRight') this.sidNext(1);
       else handled = false;
@@ -1428,6 +1498,7 @@ export class App {
   // ------------------------------------------------------------ frame loop
   private runOneFrame(withAudio: boolean): boolean {
     this.input.poll();
+    this.paintJoyKeys();
     if (this.settings.ui.debugger) this.recordBeamState();
     const r = this.c64.runFrame();
     if (this.frameCap) this.captureFrame();
@@ -1558,6 +1629,7 @@ export class App {
     const t = this.c64.tape;
     document.getElementById('st-tape')!.textContent = t.tap ? `▣ ${t.playing ? '▶' : '■'} ${String(t.counter).padStart(3, '0')}` : '';
     document.getElementById('st-joy')!.textContent = `J1: ${this.portLabel(1)} | J2: ${this.portLabel(2)}`;
+    this.paintJoyKeys();
     const sp = document.getElementById('st-speed')!, slow = this.running && this.slowSecs >= 3;
     sp.textContent = this.running ? `${this.speedPct}%${slow ? ' \u26a0' : ''}` : '';
     sp.classList.toggle('slow', slow);

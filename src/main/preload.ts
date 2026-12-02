@@ -24,6 +24,8 @@ const api = {
   loadSettings: () => ipcRenderer.invoke('settings:load'),
   saveSettings: (s: unknown) => ipcRenderer.invoke('settings:save', s),
   toggleFullscreen: () => ipcRenderer.invoke('win:fullscreen'),
+  /** fullscreen on/off; resolves to whether it was fullscreen before */
+  setFullscreen: (on: boolean): Promise<boolean> => ipcRenderer.invoke('win:set-fullscreen', on),
   setTitle: (t: string) => ipcRenderer.invoke('win:title', t),
   pathForFile: (f: File) => webUtils.getPathForFile(f),
   /** VICE binary monitor: listen on "ip4://host:port"; resolves to an error message or null */

@@ -186,7 +186,8 @@ label.chk input { accent-color: var(--accent); }
 .flags { display: flex; gap: 2px; font-family: var(--mono); }
 .flag { width: 18px; text-align: center; border-radius: 3px; background: var(--bg0); color: var(--dim); cursor: pointer; font-size: 12px; }
 .flag.on { background: #3d3290; color: #fff; }
-.cpu-meta { font-family: var(--mono); color: var(--muted); font-size: 12px; margin-top: 4px; display: flex; gap: 12px; flex-wrap: wrap; }
+.cpu-meta { font-family: var(--mono); color: var(--muted); font-size: 12px; margin-top: 4px; }
+.cpu-meta .cm-row { display: flex; gap: 0 12px; white-space: nowrap; overflow: hidden; }
 .dbg-buttons { display: flex; gap: 4px; flex-wrap: wrap; }
 
 /* disassembly */
@@ -424,3 +425,29 @@ input[type=range] { accent-color: var(--accent); }
 .watch-table .inp.cond.bad { border-color: #e66; }
 .watch-table .watch-value { cursor: text; }
 .watch-table .watch-value:hover { text-decoration: underline dotted; }
+
+/* keyboard joystick keys on the screen: a little pad, fire in the middle, pressed keys light up */
+#joy-keys { position: absolute; top: 10px; right: 10px; display: flex; gap: 8px; line-height: 1.2; opacity: .6; transition: opacity .15s; user-select: none; }
+#joy-keys:hover { opacity: .95; }
+#pause-badge:not([hidden]) ~ #joy-keys { top: 40px; }
+.joy-pad { padding: 3px 4px 4px; background: rgba(12, 14, 22, .78); border: 1px solid rgba(201, 206, 218, .25); border-radius: 6px; font: 10px var(--mono, monospace); color: var(--silver-hi, #eee); }
+.jp-title { text-align: center; font-size: 9px; letter-spacing: .08em; color: var(--muted, #999); margin-bottom: 2px; }
+.jp-grid { display: grid; grid-template-columns: repeat(3, minmax(20px, auto)); grid-template-areas: ". up ." "left fire right" ". down ."; gap: 2px; }
+.jk { display: flex; align-items: center; justify-content: center; min-height: 16px; padding: 0 3px; border-radius: 3px; background: rgba(255, 255, 255, .08); border: 1px solid rgba(255, 255, 255, .14); white-space: nowrap; }
+.jk-up { grid-area: up; }
+.jk-down { grid-area: down; }
+.jk-left { grid-area: left; }
+.jk-right { grid-area: right; }
+.jk-fire { grid-area: fire; border-radius: 9px; background: rgba(200, 60, 60, .35); border-color: rgba(255, 110, 110, .45); }
+.jk.on { background: var(--accent, #6c5eb5); border-color: #fff; color: #fff; }
+
+/* full screen, screen only (Alt+Enter) */
+body.pure { background: #000; }
+#app.pure { grid-template-rows: 1fr; }
+#app.pure #toolbar, #app.pure #statusbar, #app.pure .dbg, #app.pure .hsplit { display: none !important; }
+#app.pure #workspace { grid-template-columns: 1fr !important; grid-template-rows: 1fr !important; }
+#app.pure #screen-pane { padding: 0 !important; background: #000; grid-column: 1; grid-row: 1; }
+#app.pure #screen-wrap { box-shadow: none !important; border-radius: 0; }
+body.pure.idle, body.pure.idle * { cursor: none !important; }
+#pure-hint { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); z-index: 20; padding: 8px 16px; border-radius: 6px; background: rgba(12, 14, 22, .85); border: 1px solid rgba(201, 206, 218, .3); color: var(--silver-hi, #eee); font-size: 13px; line-height: 1.4; pointer-events: none; transition: opacity .6s; white-space: nowrap; }
+#pure-hint.fade { opacity: 0; }

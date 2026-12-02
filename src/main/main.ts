@@ -260,6 +260,7 @@ ipcMain.handle('settings:save', async (_e, s: unknown) => {
 });
 
 ipcMain.handle('win:fullscreen', () => { if (win) win.setFullScreen(!win.isFullScreen()); });
+ipcMain.handle('win:set-fullscreen', (_e, on: boolean) => { const was = !!win?.isFullScreen(); if (win && was !== !!on) win.setFullScreen(!!on); return was; });
 ipcMain.handle('win:title', (_e, t: string) => { win?.setTitle(t); });
 
 // ---------------------------------------------------------------- binary monitor

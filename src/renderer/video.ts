@@ -109,13 +109,18 @@ export class Video {
   }
 
   /** size the canvas element inside its container and pick the blend factor for that size */
+  /** full screen with no UI: fill the whole pane, ignoring the fixed scale setting */
+  fill = false;
+
   layout(): void {
     const pane = this.wrap.parentElement!;
-    const availW = pane.clientWidth - 24, availH = pane.clientHeight - 24;
+    const pad = this.fill ? 0 : 24;
+    const availW = pane.clientWidth - pad, availH = pane.clientHeight - pad;
     const aspect = 0.936; // PAL pixel aspect ratio (pixels are slightly narrower than tall)
     const w = this.crop.w * aspect, h = this.crop.h;
-    let s = this.scale > 0 ? this.scale : Math.min(availW / w, availH / h);
-    if (this.scale === 0 && s >= 1) s = Math.max(1, s);
+    const fit = this.scale === 0 || this.fill;
+    let s = fit ? Math.min(availW / w, availH / h) : this.scale;
+    if (fit && s >= 1) s = Math.max(1, s);
     const cw = Math.max(1, Math.floor(w * s)), ch = Math.max(1, Math.floor(h * s));
     this.canvas.style.width = cw + 'px';
     this.canvas.style.height = ch + 'px';

@@ -402,6 +402,14 @@ fn toggle_fullscreen(window: WebviewWindow) {
     let _ = window.set_fullscreen(!on);
 }
 
+/// fullscreen on/off; returns whether it was fullscreen before
+#[tauri::command]
+fn set_fullscreen(window: WebviewWindow, on: bool) -> bool {
+    let was = window.is_fullscreen().unwrap_or(false);
+    if was != on { let _ = window.set_fullscreen(on); }
+    was
+}
+
 #[tauri::command]
 fn set_title(window: WebviewWindow, t: String) { let _ = window.set_title(&t); }
 
@@ -769,7 +777,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             roms_find, roms_palettes, open_file, save_file, choose_dir, read_file, read_text, write_file,
             list_dir, join_path, dirname, home_dir, user_data_dir, app_args, settings_load, settings_save,
-            toggle_fullscreen, set_title, toggle_devtools, capture_config, capture_log, capture_eval, capture_quit,
+            toggle_fullscreen, set_fullscreen, set_title, toggle_devtools, capture_config, capture_log, capture_eval, capture_quit,
             binmon_listen, binmon_send, c64u_request, c64u_ftp_put, c64u_ftp_clean
         ])
         .build(tauri::generate_context!())
