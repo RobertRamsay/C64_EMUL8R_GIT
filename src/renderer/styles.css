@@ -1,6 +1,8 @@
 /* C64EMUL8R theme: dark greys fading into Commodore blue, with brushed-silver
    chrome taken from the logo */
 :root {
+  /* dark native controls, scrollbars and popups (Linux WebKitGTK otherwise draws light GTK ones) */
+  color-scheme: dark;
   --silver-hi: #f4f6fa;
   --silver: #c9ceda;
   --silver-lo: #8a92a3;
@@ -43,6 +45,16 @@ body {
   user-select: none;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
+/* Every text field, dropdown and option list dark, whatever the engine: WebKitGTK draws a
+   native <select> in the light system theme, which left light text on a white box.
+   :where() keeps these at zero specificity, so class rules still win. */
+:where(input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file]), select, textarea) { background-color: var(--bg0); color: var(--text); }
+:where(select) {
+  -webkit-appearance: none; appearance: none; padding-right: 20px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23c9ceda' stroke-width='1.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 6px center; background-size: 10px 6px;
+}
+:where(option, optgroup) { background-color: #1b1d26; color: var(--text); }
 .mono { font-family: var(--mono); }
 [hidden] { display: none !important; }
 
@@ -101,7 +113,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 .menu .bgcap { padding: 4px 10px 6px; }
 .menu .isorow { display: flex; align-items: center; gap: 6px; padding: 4px 10px 6px 34px; color: var(--muted); font-size: 12px; white-space: nowrap; }
-.menu .isorow select { flex: none; width: auto; background: var(--bg0); color: var(--silver-hi); border: 1px solid var(--line2); border-radius: 4px; font-size: 12px; padding: 1px 4px; }
+.menu .isorow select { flex: none; width: auto; background-color: var(--bg0); color: var(--silver-hi); border: 1px solid var(--line2); border-radius: 4px; font-size: 12px; padding: 1px 18px 1px 4px; }
 .menu .bgcap-lab { color: var(--muted); font-size: 11px; margin-bottom: 4px; }
 .menu .bgcap-row { display: grid; grid-template-columns: repeat(8, 18px) auto; grid-template-rows: 18px 18px; gap: 3px; align-items: center; }
 .menu .bgcap-sw { width: 18px; height: 18px; border-radius: 3px; border: 1px solid rgba(255, 255, 255, .25); cursor: pointer; box-sizing: border-box; }
@@ -170,10 +182,10 @@ body.row-resizing, body.row-resizing * { cursor: row-resize !important; user-sel
 .tab-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 /* inputs */
-.inp { height: 24px; padding: 0 6px; background: var(--bg0); border: 1px solid var(--line2); border-radius: 5px; outline: none; }
+.inp { height: 24px; padding: 0 6px; background-color: var(--bg0); border: 1px solid var(--line2); border-radius: 5px; outline: none; }
 .inp:focus { border-color: var(--accent); }
 .inp.hex { width: 64px; font-family: var(--mono); text-transform: uppercase; }
-select.inp { padding: 0 4px; }
+select.inp { padding: 0 20px 0 6px; }
 label.chk { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--muted); }
 label.chk input { accent-color: var(--accent); }
 
