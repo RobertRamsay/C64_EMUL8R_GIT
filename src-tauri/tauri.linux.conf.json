@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["appimage", "deb"],
+    "category": "Game",
+    "shortDescription": "Commodore 64 emulator with a built-in debugger"
+  }
+}
