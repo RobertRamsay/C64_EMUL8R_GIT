@@ -20,6 +20,8 @@ xcrun notarytool store-credentials c64emul8r-notary --apple-id <apple-id> --team
 
 `C64EMUL8R_ARCH` picks `universal` (default), `arm64` or `x64`. `C64EMUL8R_SIGN=0` makes an unsigned build for local testing, and `C64EMUL8R_NOTARIZE=0` signs without notarizing. A `build/icon.icns` is used when present. The app records its location in `~/Library/Application Support/c64emul8r/install-path.txt`.
 
+From Windows, `npm run package:mac:remote` (or `package:mac-tauri:remote`) does the same on the Mac over SSH: `tools/mac/package_mac_remote.sh` unpacks `git archive HEAD` into `~/C64EMUL8R-mac`, runs `npm install` there only when the lockfile changed, runs the build in a Terminal window of the logged-in Mac session through `tools/mac/mac_terminal_run.sh` (signing needs the unlocked login keychain, which plain SSH lacks) and copies the `.dmg` and `.zip` back into `release/`. `C64EMUL8R_*` settings pass through, e.g. `C64EMUL8R_NOTARY_PROFILE=polytricity-notary`.
+
 ### Tauri build (in progress)
 `npm run tauri:build` builds the same app on Tauri instead of Electron: one `src-tauri/target/release/C64EMUL8R.exe` of about 5 MB that uses the system's WebView2. The emulator and UI are shared; `src-tauri/src/main.rs` ports the Electron main process, and `src/renderer/tauriHost.ts` provides the same `window.host` API on top of it. It keeps the command line, the single window, the ROM search, `settings.json`, `install-path.txt` and the `C64EMUL8R_CAPTURE` hook (which saves the C64 screen canvas in this build).
 

@@ -16,7 +16,7 @@ Cycle-accurate **Commodore 64 / C64 Ultimate** emulator with built-in debugger (
 - Typecheck: `npm run typecheck` (`tsc --noEmit -p .`)
 - Headless tests: `npm test` (boot, BASIC, PRG autostart, mid-line sprite regs, binary monitor, fast & true 1541)
 - Binary monitor e2e (against running instance): `python tools/binmon_client.py`
-- Package Electron: `npm run package` (Windows → `release/`) | `npm run package:mac` (signed/notarized universal DMG on Mac)
+- Package Electron: `npm run package` (Windows → `release/`) | `npm run package:mac` (signed/notarized universal DMG on Mac) or `npm run package:mac:remote` / `package:mac-tauri:remote` (from Windows: builds HEAD on the Mac via `tools/mac/`, copies the .dmg/.zip back)
 - Package Tauri: `npm run tauri:build` (Windows, uses `tools/tauri.mjs` + `rust-lld`) | `npm run package:mac-tauri`
 - Bundle into C64 Dev Machine: `npm run bundle:devmachine` / `bundle:devmachine-tauri` (Win) or `bundle:devmachine-mac` / `-mac-tauri` (Mac).
 

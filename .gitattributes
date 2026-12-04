@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# shell scripts run on the Mac or in Git Bash: always LF
+*.sh text eol=lf
