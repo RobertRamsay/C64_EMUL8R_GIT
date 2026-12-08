@@ -88,6 +88,7 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 - Ultimate turbo registers (*Settings → Ultimate → Turbo control*): `$D031` bits 0–3 select the speed (the Ultimate 64 Elite-II table, index 15 = 64 MHz) and bit 7 turns badline timing off; with *Turbo Enable Bit*, the machine comes out of reset at 1 MHz, as the Ultimate does, and `$D030` bit 0 switches the turbo on (1) and off (0, 1 MHz with badlines). *Badline timing* halts the CPU for badlines and sprite DMA in turbo too. A reset returns to the settings.
 - Dual SID at configurable addresses
 - Ultimate Command Interface ID at `$DF1C`
+- Ultimate Audio (*Settings → Ultimate*, or `-ultimateaudio` on the command line; off by default, as in the Ultimate's *C64 and Cartridge Settings*): the 7-channel sample player at `$DF20–$DFFF`. Each channel plays 8 or 16-bit samples from REU memory (start address `$01000000` + REU offset) at 6.25 MHz / (divider + 1), with volume, pan, a–b looping and an end-of-sample IRQ, mixed in stereo with the SID(s). The REU keeps `$DF00–$DF1F`.
 - SID player
 - Ultimate-style menu/file browser (Ctrl+U): drawn with the C64 character ROM, it lets you look inside D64s and run or mount files.
 
@@ -113,7 +114,8 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 - SID voice scopes with mute, CIA timers and ports, and 1541 CPU/VIA/head state with drive breakpoints
 
 **Input**
-- Joystick ports, each fed by one or more sources (two keysets, up to four gamepads), with autofire
+- Joystick ports, each fed by one or more sources (two keysets, up to four gamepads, a 1351 mouse), with autofire
+- 1351 mouse in proportional mode: plug *1351 mouse* into port 1 or 2 (*Settings → Input*), then click the C64 screen (or press Ctrl+M) to capture the PC mouse; Esc or Ctrl+M lets it go. Movement goes to POTX/POTY (`$D419/$D41A`) while CIA1 port A bits 6/7 select that port; the left button is fire, the right button is up. While the debugger's beam scrub is on, clicks go to the scrub instead.
 - Key and pad button redefinition by press-to-bind, and pad buttons mapped to C64 keys
 - Symbolic or positional keyboard mapping
 
@@ -125,4 +127,4 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 
 ## Known limitations / next steps
 - The SID filter is our own cycle-clocked model rather than a reSID-accurate one.
-- Not implemented yet: 1541 shift register, VIA2 pulse counting, a non-1541 drive (1571/1581), paddles and mouse.
+- Not implemented yet: 1541 shift register, VIA2 pulse counting, a non-1541 drive (1571/1581), paddles.

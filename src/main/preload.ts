@@ -42,7 +42,7 @@ const api = {
   c64uFtpClean: (r: { ip: string; password?: string; dir: string; match: string; keep?: string[]; timeoutMs?: number }): Promise<number> =>
     ipcRenderer.invoke('c64u:ftpClean', r),
   /** command line of a second launch (single instance) */
-  onLaunchArgs: (cb: (a: { file?: string; reu?: number; reuImage?: string; sid2?: number; warp?: boolean; attachOnly?: boolean; binmon?: boolean; binmonAddress?: string; debugStart?: boolean; entry?: number }) => void) =>
+  onLaunchArgs: (cb: (a: { file?: string; reu?: number; reuImage?: string; sid2?: number; ultimateAudio?: boolean; warp?: boolean; attachOnly?: boolean; binmon?: boolean; binmonAddress?: string; debugStart?: boolean; entry?: number }) => void) =>
     ipcRenderer.on('launch-args', (_e, a) => cb(a)),
 };
 

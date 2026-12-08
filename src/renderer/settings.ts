@@ -41,6 +41,8 @@ export interface Settings {
     /** warp automatically while the 1541 or datasette motor runs */
     autoWarp: boolean;
     uci: boolean;
+    /** Ultimate Audio sample player at $DF20-$DFFF */
+    ultimateAudio: boolean;
   };
   romDir: string;
   video: { palette: string; scale: number; scanlines: number; border: 'full' | 'normal' | 'none'; smoothing: boolean; blend: BlendMode };
@@ -59,7 +61,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  machine: { video: 'PAL', sidModel: '6581', sid2Address: 0, sid2Model: '8580', reuSize: 0, turbo: 1, badlines: false, turboControl: 'manual', trueDrive: true, autoWarp: true, uci: true },
+  machine: { video: 'PAL', sidModel: '6581', sid2Address: 0, sid2Model: '8580', reuSize: 0, turbo: 1, badlines: false, turboControl: 'manual', trueDrive: true, autoWarp: true, uci: true, ultimateAudio: false },
   romDir: '',
   video: { palette: 'Colodore', scale: 0, scanlines: 25, border: 'normal', smoothing: false, blend: 'none' },
   audio: { volume: 70, enabled: true, latencyMs: 60, sidQuality: 'resample' },

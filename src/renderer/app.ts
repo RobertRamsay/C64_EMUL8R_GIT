@@ -120,6 +120,7 @@ export class App {
     this.applySettings();
     this.bindEvents();
     this.bindBeamScrub();
+    this.bindMouseCapture();
     installScreenPick(this);
     await this.loadRoms();
     requestAnimationFrame(this.tick);
@@ -589,6 +590,8 @@ export class App {
       else if (ctrl && e.code === 'KeyW') this.setWarp(!this.warp);
       else if (ctrl && e.code === 'KeyJ') this.swapPorts();
       else if (ctrl && e.code === 'KeyK') this.setKeyJoystickOff(!this.input.keysetsOff);
+      else if (ctrl && e.code === 'KeyM') this.grabMouse(!this.mouseGrabbed);
+      else if (this.mouseGrabbed && e.code === 'Escape') this.grabMouse(false);
       else if (ctrl && e.shiftKey && e.code === 'KeyU') void this.sendToUltimate();
       else if (ctrl && e.code === 'KeyU') this.ultimate.toggle();
       else if (ctrl && e.code === 'KeyS') this.quickSave();
@@ -620,7 +623,7 @@ export class App {
   }
 
   /** Options from the command line or a second launch (VICE-style or our own). */
-  async handleLaunch(a: { file?: string; reu?: number; reuImage?: string; sid2?: number; warp?: boolean; attachOnly?: boolean; binmon?: boolean; binmonAddress?: string; debugStart?: boolean; entry?: number }): Promise<void> {
+  async handleLaunch(a: { file?: string; reu?: number; reuImage?: string; sid2?: number; ultimateAudio?: boolean; warp?: boolean; attachOnly?: boolean; binmon?: boolean; binmonAddress?: string; debugStart?: boolean; entry?: number }): Promise<void> {
     if (!a) return;
     // -debugstart / -entry apply to this file (and rebooting it), not to files opened later
     if (a.file) this.launchDirect = a.debugStart ? { path: a.file, direct: a.entry ?? 'auto' } : null;
@@ -628,6 +631,7 @@ export class App {
     // session overrides: they apply until settings are changed, and are not saved
     if (a.reu !== undefined) this.c64.applyConfig({ reuSize: a.reu });
     if (a.sid2 !== undefined) this.c64.applyConfig({ sid2Address: a.sid2 });
+    if (a.ultimateAudio) this.c64.applyConfig({ ultimateAudio: true });
     if (a.reuImage && this.c64.reu) {
       try {
         const img: Uint8Array = await window.host.readFile(a.reuImage);
@@ -1061,12 +1065,56 @@ export class App {
   }
 
   setBeamScrub(on: boolean): void {
+    if (on) this.grabMouse(false);
     this.beamScrub = on;
     if (on && this.running) this.pause();
     this.debugger.scrubBtn?.classList.toggle('on', on);
     document.getElementById('screen-wrap')!.classList.toggle('scrub', on);
     if (!on) { this.beamMouse = null; this.updateBeamCursor(); }
     else toast('Beam scrub: left click runs to the crosshair, right click goes back a frame', false, 2500);
+  }
+
+  // -------------------------------------------------------- 1351 mouse capture
+  /** the PC mouse drives the C64's 1351 mouse (pointer lock on the screen) */
+  private mouseGrabbed = false;
+
+  /** Grab the PC mouse for the 1351 (click on the screen or Ctrl+M), or let it go (Esc, Ctrl+M). */
+  grabMouse(on: boolean): void {
+    const canvas = this.video.canvas;
+    if (!on) { if (document.pointerLockElement === canvas) document.exitPointerLock(); return; }
+    if (!this.input.mousePort) { toast('Plug the 1351 mouse into control port 1 or 2 first (Settings > Input)', true, 4000); return; }
+    if (this.beamScrub) this.setBeamScrub(false);
+    try {
+      const r = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      r?.catch?.(() => toast('Could not capture the mouse', true));
+    } catch { toast('Could not capture the mouse', true); }
+  }
+
+  private bindMouseCapture(): void {
+    const wrap = document.getElementById('screen-wrap')!;
+    const canvas = this.video.canvas;
+    wrap.addEventListener('mousedown', (e) => {
+      if (this.mouseGrabbed) { e.preventDefault(); this.input.mouseButtons(e.buttons); return; }
+      // a left click on the picture grabs the mouse when one is plugged in (the beam scrub has its own clicks)
+      if (e.button !== 0 || this.beamScrub || !this.input.mousePort || !this.video.fbPos(e.clientX, e.clientY)) return;
+      e.preventDefault();
+      this.grabMouse(true);
+    });
+    document.addEventListener('mouseup', (e) => { if (this.mouseGrabbed) this.input.mouseButtons(e.buttons); });
+    document.addEventListener('mousemove', (e) => {
+      if (!this.mouseGrabbed) return;
+      // in C64 pixels, so the C64 pointer keeps pace with the PC one at any window size
+      const r = canvas.getBoundingClientRect();
+      this.input.mouseMove(e.movementX * this.video.crop.w / r.width, e.movementY * this.video.crop.h / r.height);
+    });
+    wrap.addEventListener('contextmenu', (e) => { if (this.mouseGrabbed) e.preventDefault(); });
+    document.addEventListener('pointerlockchange', () => {
+      const was = this.mouseGrabbed;
+      this.mouseGrabbed = document.pointerLockElement === canvas;
+      if (this.mouseGrabbed === was) return;
+      this.input.mouseButtons(0);
+      if (this.mouseGrabbed) toast(`Mouse captured for the 1351 in port ${this.input.mousePort}: Esc or Ctrl+M lets go`, false, 3000);
+    });
   }
 
   /** Beam line and cycle at a framebuffer position (the inverse of showBeam's marker). */

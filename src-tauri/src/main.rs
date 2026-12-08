@@ -32,6 +32,8 @@ struct LaunchArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     sid2: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    ultimate_audio: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     warp: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     attach_only: Option<bool>,
@@ -85,6 +87,8 @@ fn parse_args(argv: &[String]) -> LaunchArgs {
             "reusize" => { a.reu = num(next); i += 1; }
             "reuimage" | "reu-image" => { a.reu_image = next.cloned(); i += 1; if a.reu.is_none() { a.reu = Some(16384); } }
             "sid2" | "sid2address" => { a.sid2 = num(next); i += 1; }
+            // the Ultimate's sample player at $DF20-$DFFF (C64 and Cartridge Settings > Map Ultimate Audio)
+            "ultimateaudio" | "uaudio" => a.ultimate_audio = Some(true),
             "warp" => a.warp = Some(true),
             // debug start: load the PRG and jump to its code without typing SYS/RUN (which writes to the screen at $0400)
             "debugstart" => a.debug_start = Some(true),

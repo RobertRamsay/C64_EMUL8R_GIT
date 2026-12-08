@@ -13,6 +13,7 @@ import { REU } from './reu';
 import { KeyboardMatrix } from './keyboard';
 import { D64, asciiToPetscii } from './d64';
 import { UltimateCommandInterface } from './uci';
+import { UltimateAudio, SAMPLER_REU_BASE } from './sampler';
 
 export interface RomSet { basic: Uint8Array; kernal: Uint8Array; chargen: Uint8Array; dos1541?: Uint8Array }
 
@@ -38,6 +39,8 @@ export interface MachineConfig {
   driveEnabled: boolean;
   /** Ultimate command interface at $DF1C */
   uci: boolean;
+  /** Ultimate Audio sample player at $DF20-$DFFF (the Ultimate's "Map Ultimate Audio $DF20-DFFF") */
+  ultimateAudio: boolean;
   sampleRate: number;
 }
 
@@ -48,7 +51,7 @@ export const TURBO_INDEX_MHZ = [1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40
 
 export const DEFAULT_CONFIG: MachineConfig = {
   video: 'PAL', sidModel: '6581', sid2Address: 0, sid2Model: '8580', reuSize: 0, turbo: 1, badlines: false, turboControl: 'manual',
-  trueDrive: true, driveEnabled: true, uci: false, sampleRate: 44100,
+  trueDrive: true, driveEnabled: true, uci: false, ultimateAudio: false, sampleRate: 44100,
 };
 
 // memory map segment types
@@ -99,9 +102,17 @@ export class C64 implements CpuBus, VicMemory {
   cart: Cartridge | null = null;
   reu: REU | null = null;
   uci = new UltimateCommandInterface();
+  sampler = new UltimateAudio();
   keyboard = new KeyboardMatrix();
   /** joystick bits: 1 up, 2 down, 4 left, 8 right, 16 fire */
   joy1 = 0; joy2 = 0;
+  /**
+   * 1351 mouse (proportional mode): the control port it is plugged into (0 = none)
+   * and its position counters. The SID's POTX/POTY read bits 1-6 of them while
+   * CIA1 port A bits 6/7 select that port; its buttons arrive as joy bits.
+   */
+  mousePort = 0;
+  mouseX = 0; mouseY = 0;
 
   cycles = 0;
   /** debugger: sees every SID register write (chip 0 = $D400, 1 = second SID) */
@@ -207,6 +218,11 @@ export class C64 implements CpuBus, VicMemory {
     this.drive = new Drive1541(this.iec);
     this.tape.onPulse = () => this.cia1.flag();
     this.uci.machine = this;
+    this.sampler.onIrq = (a) => this.setIrq(8, a);
+    this.sampler.mem = (a) => {
+      const reu = this.reu;
+      return reu && a >= SAMPLER_REU_BASE ? reu.ram[(a - SAMPLER_REU_BASE) & reu.mask] : 0;
+    };
     this.updateMap();
   }
 
@@ -246,6 +262,8 @@ export class C64 implements CpuBus, VicMemory {
       this.sid2.model = cfg.sid2Model;
       this.sid2.configure(clock, cfg.sampleRate);
     } else this.sid2 = null;
+    this.sampler.configure(clock, cfg.sampleRate);
+    if (prev.ultimateAudio && !cfg.ultimateAudio) this.sampler.reset();
     if (cfg.reuSize) {
       if (!this.reu || this.reu.sizeKB !== cfg.reuSize) {
         this.reu = new REU(cfg.reuSize);
@@ -328,6 +346,7 @@ export class C64 implements CpuBus, VicMemory {
     this.reu?.reset();
     this.cart?.reset();
     this.uci.reset();
+    this.sampler.reset();
     this.clearTurboRegs();
     this.cpu.irqLines = 0; this.cpu.nmiLines = 0; this.linesChanged = true;
     this.keyboard.clear();
@@ -497,6 +516,13 @@ export class C64 implements CpuBus, VicMemory {
       const d2 = this.cycles - this.sid2.lastClock;
       if (d2 > 0) { this.sid2.clock(d2); this.sid2.lastClock = this.cycles; }
     }
+    const d3 = this.cycles - this.sampler.lastClock;
+    if (d3 > 0) { if (this.config.ultimateAudio) this.sampler.clock(d3); this.sampler.lastClock = this.cycles; }
+  }
+
+  /** Ultimate Audio registers at this address? (only without a cartridge, like the UCI) */
+  private isSampler(addr: number): boolean {
+    return this.config.ultimateAudio && !this.cart && addr >= 0xdf20;
   }
 
   private isSid2(addr: number): boolean {
@@ -512,6 +538,7 @@ export class C64 implements CpuBus, VicMemory {
     if (page <= 0xd7) {
       this.syncSid();
       if (this.isSid2(addr)) return this.sid2!.read(addr);
+      if ((addr & 0x1f) === 0x19 || (addr & 0x1f) === 0x1a) this.updatePots();
       return this.sid.read(addr);
     }
     if (page <= 0xdb) return (this.colorRam[addr & 0x3ff] & 0x0f) | (this.vic.lastBus & 0xf0);
@@ -528,9 +555,19 @@ export class C64 implements CpuBus, VicMemory {
       return this.uci.read(addr);
     }
     if (this.isSid2(addr)) { this.syncSid(); return this.sid2!.read(addr); }
+    if (this.isSampler(addr)) { this.syncSid(); return this.sampler.read(addr); }
     if (this.reu) return this.reu.read(addr);
     const v = this.cart?.readIO2(addr);
     return v ?? this.vic.lastBus;
+  }
+
+  /** POTX/POTY of the first SID: the mouse on the port CIA1 port A bits 6/7 select, else nothing ($FF). */
+  private updatePots(): void {
+    const sel = this.cia1.portAOut() >> 6 & 3; // bit 6 = port 1, bit 7 = port 2
+    if (this.mousePort && sel & this.mousePort) {
+      this.sid.potX = (this.mouseX & 0x3f) << 1;
+      this.sid.potY = (this.mouseY & 0x3f) << 1;
+    } else { this.sid.potX = 0xff; this.sid.potY = 0xff; }
   }
 
   private writeIO(addr: number, v: number): void {
@@ -559,6 +596,7 @@ export class C64 implements CpuBus, VicMemory {
     }
     if (this.config.uci && !this.cart && addr >= 0xdf1c && addr <= 0xdf1f) { this.uci.write(addr, v); return; }
     if (this.isSid2(addr)) { this.syncSid(); this.sid2!.write(addr, v); return; }
+    if (this.isSampler(addr)) { this.syncSid(); this.sampler.write(addr, v); return; }
     if (this.reu) {
       if (this.reu.write(addr, v)) this.reuTransfer();
       return;
@@ -591,6 +629,7 @@ export class C64 implements CpuBus, VicMemory {
       if (page <= 0xdb) return this.colorRam[addr & 0x3ff] & 0x0f;
       if (page === 0xdc) return this.cia1.peek(addr);
       if (page === 0xdd) return this.cia2.peek(addr);
+      if (page === 0xdf && this.isSampler(addr)) return this.sampler.read(addr);
       if (page === 0xdf && this.reu) return this.reu.peek(addr);
       return 0xff;
     }
@@ -1230,17 +1269,25 @@ export class C64 implements CpuBus, VicMemory {
   setFastForward(on: boolean, render = true): void {
     this.sid.fastForward = on;
     if (this.sid2) this.sid2.fastForward = on;
+    this.sampler.fastForward = on;
     this.vic.skipRender = on && !render;
   }
 
-  /** Pull samples from the SID(s), mixing stereo when a second SID is present. */
+  /** Pull samples from the SID(s), mixing stereo when a second SID is present, and the Ultimate Audio channels. */
   takeAudio(): { left: Float32Array; right: Float32Array } {
     this.syncSid();
     const a = this.sid.takeSamples();
-    if (!this.sid2) return { left: a, right: a };
-    const b = this.sid2.takeSamples();
-    const n = Math.min(a.length, b.length);
-    return { left: a.subarray(0, n), right: b.subarray(0, n) };
+    let left = a, right = a;
+    if (this.sid2) {
+      const b = this.sid2.takeSamples();
+      const n = Math.min(a.length, b.length);
+      left = a.subarray(0, n); right = b.subarray(0, n);
+    }
+    if (this.config.ultimateAudio) {
+      if (left === right) right = left.slice();
+      this.sampler.mixInto(left, right, left.length);
+    }
+    return { left, right };
   }
 
   // ---------------------------------------------------------------- state
@@ -1260,6 +1307,7 @@ export class C64 implements CpuBus, VicMemory {
       iec: { ...this.iec },
       turboRegs: { mhz: this.regMhz, badlines: this.regBadlines, on: this.regTurboOn },
       palette: this.uci.palette ? this.uci.palette.slice() : null,
+      sampler: this.config.ultimateAudio ? this.sampler.saveState() : null,
     };
   }
 
@@ -1276,6 +1324,8 @@ export class C64 implements CpuBus, VicMemory {
     this.cia2.ports.writeA!(this.cia2.portAOut());
     if (s.drive) { this.drive.loadState(s.drive); this.driveTarget = this.drive.clock; }
     if (s.reu && this.reu) this.reu.loadPages(s.reu.pages ?? s.reu.ram);
+    if (s.sampler) this.sampler.loadState(s.sampler); else this.sampler.reset();
+    this.sampler.lastClock = this.cycles;
     if (s.cart && this.cart) { this.cart.bank = s.cart.bank; this.cart.exrom = s.cart.exrom; this.cart.game = s.cart.game; this.cart.ram.set(s.cart.ram); }
     this.tape.loadState(s.tape);
     Object.assign(this.iec, s.iec);

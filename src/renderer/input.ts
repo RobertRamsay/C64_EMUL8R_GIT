@@ -25,6 +25,29 @@ export class InputManager {
 
   constructor(private c64: C64, public settings: Settings) {}
 
+  // ---- 1351 mouse: host mouse motion (while captured) moves its counters, left = fire, right = up
+  private mouseFx = 0; private mouseFy = 0;
+
+  /** The control port the mouse is plugged into (0 = none). */
+  get mousePort(): 0 | 1 | 2 {
+    const p = this.settings.input.ports;
+    return p[1].includes('mouse') ? 1 : p[2].includes('mouse') ? 2 : 0;
+  }
+
+  /** Host mouse motion in C64 pixels (already divided by the screen scale). */
+  mouseMove(dx: number, dy: number): void {
+    // one count per C64 pixel: the usual driver turns a count into a pixel. Y counts up as the mouse moves away.
+    this.mouseFx += dx; this.mouseFy -= dy;
+    const ix = Math.trunc(this.mouseFx), iy = Math.trunc(this.mouseFy);
+    this.mouseFx -= ix; this.mouseFy -= iy;
+    this.c64.mouseX = (this.c64.mouseX + ix) & 0xffff;
+    this.c64.mouseY = (this.c64.mouseY + iy) & 0xffff;
+  }
+
+  mouseButtons(buttons: number): void {
+    this.devState.set('mouse', (buttons & 1 ? 16 : 0) | (buttons & 2 ? 1 : 0));
+  }
+
   /** C64 key from a host gamepad button press (extra bindings). */
   private gpKeysDown = new Set<string>();
 
@@ -190,6 +213,7 @@ export class InputManager {
     };
     this.c64.joy1 = portVal(1);
     this.c64.joy2 = portVal(2);
+    this.c64.mousePort = this.mousePort;
   }
 
   private autofirePhase(): boolean {
@@ -206,5 +230,5 @@ export class InputManager {
 }
 
 export const DEVICE_NAMES: Record<string, string> = {
-  keysetA: 'Keyset A', keysetB: 'Keyset B', gamepad0: 'Gamepad 1', gamepad1: 'Gamepad 2', gamepad2: 'Gamepad 3', gamepad3: 'Gamepad 4',
+  keysetA: 'Keyset A', keysetB: 'Keyset B', mouse: '1351 mouse', gamepad0: 'Gamepad 1', gamepad1: 'Gamepad 2', gamepad2: 'Gamepad 3', gamepad3: 'Gamepad 4',
 };

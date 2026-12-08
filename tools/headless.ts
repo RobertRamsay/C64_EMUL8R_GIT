@@ -588,6 +588,58 @@ if (roms.dos1541) {
   check('palette editor: .vpl save/load round trip', !!back && back.join() === PALETTES.Pepto.join(), String(back));
 }
 
+// ---- Ultimate Audio sampler at $DF20 (REU memory, pan, end IRQ, snapshots) and the 1351 mouse on the SID POTs
+{
+  const c = machine(false);
+  c.applyConfig({ reuSize: 512, ultimateAudio: true });
+  runFrames(c, 5);
+  const reu = c.reu!;
+  for (let i = 0; i < 4096; i++) reu.ram[0x10000 + i] = (i >> 3) & 1 ? 100 : 0x9c; // +100 / -100 square
+  const regs = (ch: number, vals: [number, number][]) => { for (const [o, v] of vals) c.poke(0xdf20 + ch * 0x20 + o, v); };
+  // channel 0: REU $010000, 4096 bytes, 8 kHz ($030D), full volume, hard left, IRQ at the end
+  regs(0, [[0, 0], [4, 0x01], [5, 0x01], [6, 0x00], [7, 0x00], [9, 0], [10, 0x10], [11, 0], [14, 0x03], [15, 0x0d], [1, 63], [2, 0], [0, 0x05]]);
+  c.takeAudio();
+  const peakOf = (a: Float32Array) => a.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  let l = 0, r = 0;
+  for (let i = 0; i < 10; i++) { runFrames(c, 1); const a = c.takeAudio(); l = Math.max(l, peakOf(a.left)); r = Math.max(r, peakOf(a.right)); }
+  const sid = machine(false); sid.applyConfig({ reuSize: 512 }); runFrames(sid, 15); sid.takeAudio(); runFrames(sid, 1);
+  const quiet = peakOf(sid.takeAudio().left);
+  check('Ultimate Audio: a channel plays REU samples, panned hard left', l > quiet + 0.2 && r < quiet + 0.05 && c.sampler.playing, `left ${l.toFixed(3)} right ${r.toFixed(3)} sid ${quiet.toFixed(3)}`);
+  const snap = deserializeState(serializeState(c.saveState()));
+  const pos = c.sampler.ch[0].pos;
+  runFrames(c, 30); // 4096 samples at 8 kHz = 0.51 s
+  check('Ultimate Audio: end of sample stops the channel and raises its IRQ', !c.sampler.playing && c.peek(0xdf20) === 1 && (c.cpu.irqLines & 8) !== 0 && c.peek(0xdf21) === 0x10,
+    `playing ${c.sampler.playing} status ${c.peek(0xdf20)}`);
+  c.poke(0xdf3f, 1);
+  check('Ultimate Audio: IRQ clear register', c.peek(0xdf20) === 0 && (c.cpu.irqLines & 8) === 0);
+  c.loadState(snap);
+  check('Ultimate Audio: snapshot keeps a playing channel', c.sampler.playing && c.sampler.ch[0].pos === pos);
+  // repeat: with gate and repeat set the channel loops between A and B and never ends
+  regs(1, [[0, 0], [4, 1], [5, 1], [6, 0], [7, 0], [9, 0], [10, 0x10], [11, 0], [17, 0], [18, 0], [19, 0x10], [21, 0], [22, 0x02], [23, 0], [14, 0], [15, 130], [0, 0x03]]);
+  runFrames(c, 30);
+  const loop = c.sampler.ch[1];
+  check('Ultimate Audio: a-b repeat loops while gated', loop.active && loop.pos >= 0x10 && loop.pos < 0x200, `pos ${loop.pos.toString(16)}`);
+  c.poke(0xdf40, 0x02); // gate off with repeat: plays on to the end
+  runFrames(c, 10);
+  check('Ultimate Audio: releasing the gate in repeat mode plays to the end', !loop.active);
+  c.poke(0xdf00 + 2, 0x34);
+  check('Ultimate Audio: REU registers at $DF00-$DF1F still work', c.reu!.c64Addr === 0x34 && c.peek(0xdf02) === 0x34);
+  c.applyConfig({ ultimateAudio: false });
+  c.poke(0xdf20, 1);
+  check('Ultimate Audio off: $DF20 is the REU mirror again', !c.sampler.playing && c.peek(0xdf22) === c.peek(0xdf02));
+
+  // 1351 mouse: POTX/POTY carry the counters (bits 1-6) on the port CIA1 port A bits 6/7 select
+  const pot = () => [c.read(0xd419), c.read(0xd41a)];
+  c.mousePort = 2; c.mouseX = 5; c.mouseY = 70;
+  c.poke(0xdc02, 0xff); c.poke(0xdc00, 0x80); // port 2 selected
+  const [x2, y2] = pot();
+  c.poke(0xdc00, 0x40); // port 1
+  const [x1, y1] = pot();
+  c.mousePort = 0; c.poke(0xdc00, 0x80);
+  const [x0] = pot();
+  check('1351 mouse: POTX/POTY on the selected port', x2 === 10 && y2 === 12 && x1 === 0xff && y1 === 0xff && x0 === 0xff, [x2, y2, x1, y1, x0].join(' '));
+}
+
 // ---- web engine check (pure)
 {
   const modern = { structuredClone: () => 0, OffscreenCanvas: function () {} };
