@@ -890,9 +890,17 @@ export class C64 implements CpuBus, VicMemory {
     const vic = this.vic;
     vic.frameReady = false;
     if (this.historyEnabled || this.heatEnabled || this.breakOnIrq || this.execBpActive || this.stepOutSp >= 0 || this.stepCount > 0) {
+      // the debugger is open: the same idle loop skipping as below, or a turbo
+      // program waiting for its next frame runs every pass of its wait loop
+      // (64 MHz: ~6x slower than real time). Passes skipped are identical, so
+      // the history keeps one of each; stepping still sees every instruction.
+      const cpu = this.cpu;
       while (!vic.frameReady) {
+        const pc = cpu.pc;
         this.execOne();
         if (this.stop) return this.stop;
+        if (this.turbo > 1 && cpu.pc <= pc && !cpu.lastWasInterrupt && this.idleLoopSkip
+            && this.stepCount === 0 && this.stepOutSp < 0) this.skipIdleLoop();
       }
     } else {
       // execOne without the debugger features that are switched off; at high
