@@ -436,7 +436,9 @@ export class C64 implements CpuBus, VicMemory {
     this.cycles++;
     if (this.drive.enabled) {
       this.driveTarget += this.driveRatio;
-      if (this.drive.clock < this.driveTarget) this.drive.runTo(this.driveTarget);
+      // the CPU samples port inputs mid-cycle: drive writes from the second half of
+      // this cycle are seen next cycle (fast 2-bit loaders rely on that half cycle)
+      if (this.drive.clock < this.driveTarget - 0.5) this.drive.runTo(this.driveTarget - 0.5);
       if ((this.cycles & 63) === 0 && this.drive.motor) {
         this.loadSamples++;
         if (this.cpu.pc >= 0xe000 && this.kernalMapped) this.kernalLoadSamples++;
@@ -588,7 +590,13 @@ export class C64 implements CpuBus, VicMemory {
     }
     if (page <= 0xdb) { this.colorRam[addr & 0x3ff] = v & 0x0f; return; }
     if (page === 0xdc) { this.cia1.write(addr, v); return; }
-    if (page === 0xdd) { this.cia2.write(addr, v); return; }
+    if (page === 0xdd) {
+      // an IEC line change takes effect at the end of this cycle: drive accesses
+      // sampling before then (up to half a cycle on) must not see it yet
+      if ((addr & 0x0d) === 0 && this.drive.enabled && this.drive.clock < this.driveTarget + 0.5) this.drive.runTo(this.driveTarget + 0.5);
+      this.cia2.write(addr, v);
+      return;
+    }
     if (page === 0xde) {
       if (this.isSid2(addr)) { this.syncSid(); this.sid2!.write(addr, v); return; }
       this.cart?.writeIO1(addr, v);

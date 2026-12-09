@@ -4,6 +4,20 @@
 import { CPU6510, CpuBus } from './cpu';
 import { VIA6522 } from './via';
 import { GcrDisk, d64ToGcr, g64ToGcr, gcrToD64 } from './gcr';
+import { OPS } from './disasm';
+
+// Per opcode: how its operand address is formed (0: no data access that can reach
+// VIA1, 1 abs, 2 abs,X, 3 abs,Y, 4 (zp),Y, 5 (zp,X)), its cycle count, and whether a
+// page crossing adds a cycle (reads only; stores and RMW always take the extra one).
+const OP_AMODE = new Uint8Array(256);
+const OP_CYC = new Uint8Array(256);
+const OP_CROSS = new Uint8Array(256);
+OPS.forEach((o, op) => {
+  const m = { abs: 1, abx: 2, aby: 3, izy: 4, izx: 5 }[o.mode as string] ?? 0;
+  OP_AMODE[op] = op === 0x20 || op === 0x4c ? 0 : m; // JSR / JMP don't touch their operand
+  OP_CYC[op] = o.cycles;
+  OP_CROSS[op] = ((m === 2 || m === 3) && o.cycles === 4) || (m === 4 && o.cycles === 5) ? 1 : 0;
+});
 
 export class IecBus {
   // asserted (pulled low) states
@@ -239,11 +253,44 @@ export class Drive1541 implements CpuBus {
     this.via2.setCA1(true);
   }
 
-  /** Run the drive until its clock reaches `target` drive cycles. */
+  /** Drive cycles from the start of the next instruction to its last VIA1 (IEC port)
+   *  access, or 0 if it doesn't touch VIA1. */
+  private iecAccessCycles(): number {
+    const cpu = this.cpu, pc = cpu.pc;
+    const op = this.codeByte(pc);
+    const m = OP_AMODE[op];
+    if (m === 0) return 0;
+    let base: number, ea: number;
+    if (m <= 3) {
+      base = this.codeByte(pc + 1) | (this.codeByte(pc + 2) << 8);
+      ea = base + (m === 2 ? cpu.x : m === 3 ? cpu.y : 0);
+    } else {
+      const zp = this.codeByte(pc + 1);
+      const p = m === 4 ? zp : (zp + cpu.x) & 0xff;
+      base = this.ram[p] | (this.ram[(p + 1) & 0xff] << 8);
+      ea = base + (m === 4 ? cpu.y : 0);
+    }
+    if ((ea & 0xfc00) !== 0x1800) return 0;
+    return OP_CYC[op] + (OP_CROSS[op] && (ea ^ base) & 0xff00 ? 1 : 0);
+  }
+
+  private codeByte(a: number): number {
+    a &= 0xffff;
+    return a < 0x1800 ? this.ram[a & 0x7ff] : a >= 0x8000 ? this.rom[a & 0x3fff] : 0;
+  }
+
+  /** Run the drive until its clock reaches `target` drive cycles. The drive runs
+   *  whole instructions, so one that reads or writes the IEC port (VIA1) waits until
+   *  the C64 has caught up with the cycle of that access: otherwise its write would
+   *  reach the C64 a few cycles early, and its read would miss C64 writes made in
+   *  between. Fast 2-bit loaders with a 1-cycle margin (Covert Bitops style, where
+   *  the drive answers the C64's CLK strobe) get bytes wrong without this. */
   runTo(target: number): void {
     const cpu = this.cpu;
     const bp = this.bpFlags;
     while (this.clock < target) {
+      const io = this.iecAccessCycles();
+      if (io && this.clock + io > target) return;
       cpu.step();
       if (bp[cpu.pc]) { this.breakHit = true; return; }
     }
