@@ -386,6 +386,28 @@ function check(name: string, ok: boolean, detail = ''): void {
     JSON.stringify({ manual, fast, slow, off, on, reset, resetOn, resetRegs }));
 }
 
+// 4g2. Ultimate "64 MHz" as measured: 63 CPU cycles per phi2, and CIA accesses
+// wait for the 1 MHz bus. A CIA timer around a ~6300 cycle delay loop (the speed
+// check of racing-the-beam demos for the C64 Ultimate) counts 99-101 ticks there.
+{
+  const ticks = (turbo: number) => {
+    const c = machine(false);
+    c.applyConfig({ turbo });
+    runFrames(c, 10);
+    // SEI / LDA #$FF / STA $DD04 / STA $DD05 / LDA #$11 / STA $DD0E / LDA $DD04 / STA $05
+    // LDY #6 / LDX #$C8 / DEX / BNE / DEY / BNE / LDX #$33 / DEX / BNE / CLC / BCC / NOP
+    // LDA $05 / SEC / SBC $DD04 / STA $C000 / JMP *
+    c.ram.set([0x78, 0xa9, 0xff, 0x8d, 0x04, 0xdd, 0x8d, 0x05, 0xdd, 0xa9, 0x11, 0x8d, 0x0e, 0xdd, 0xad, 0x04, 0xdd, 0x85, 0x05,
+      0xa0, 0x06, 0xa2, 0xc8, 0xca, 0xd0, 0xfd, 0x88, 0xd0, 0xf8, 0xa2, 0x33, 0xca, 0xd0, 0xfd, 0x18, 0x90, 0x00, 0xea,
+      0xa5, 0x05, 0x38, 0xed, 0x04, 0xdd, 0x8d, 0x00, 0xc0, 0x4c, 0x2f, 0xc1], 0xc100);
+    c.cpu.pc = 0xc100;
+    runFrames(c, 2);
+    return c.ram[0xc000];
+  };
+  const t64 = ticks(64), t32 = ticks(32);
+  check('turbo 64 MHz runs 63x with CIA bus waits', t64 >= 99 && t64 <= 101 && t32 > 190 && t32 < 200, `64 MHz ${t64} ticks, 32 MHz ${t32}`);
+}
+
 // 4h. badline timing costs the CPU cycles in turbo: count INC passes in a frame
 {
   const passes = (badlines: boolean) => {

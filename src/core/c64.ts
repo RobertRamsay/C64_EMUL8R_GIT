@@ -49,6 +49,12 @@ export type TurboControl = 'manual' | 'registers' | 'enableBit';
 /** MHz for each $D031 speed index (the Ultimate 64 Elite-II and C64 Ultimate table) */
 export const TURBO_INDEX_MHZ = [1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48, 64];
 
+/**
+ * CPU cycles per phi2 cycle for a turbo speed. The Ultimate's "64 MHz" measures
+ * 63 CPU cycles per phi2 on a C64 Ultimate / U64 Elite-II; the other speeds run as labelled.
+ */
+export function turboCyclesPerPhi2(mhz: number): number { return mhz === 64 ? 63 : mhz; }
+
 export const DEFAULT_CONFIG: MachineConfig = {
   video: 'PAL', sidModel: '6581', sid2Address: 0, sid2Model: '8580', reuSize: 0, turbo: 1, badlines: false, turboControl: 'manual',
   trueDrive: true, driveEnabled: true, uci: false, ultimateAudio: false, sampleRate: 44100,
@@ -117,7 +123,10 @@ export class C64 implements CpuBus, VicMemory {
   cycles = 0;
   /** debugger: sees every SID register write (chip 0 = $D400, 1 = second SID) */
   sidTap?: (chip: number, reg: number, v: number) => void;
+  /** CPU cycles per phi2 cycle */
   private turbo = 1;
+  /** the speed as labelled (MHz) */
+  private turboMhz = 1;
   /** the CPU halts while BA is low */
   private baStall = true;
   // turbo registers: $D031 speed (MHz, -1 = settings) and badline timing
@@ -279,8 +288,9 @@ export class C64 implements CpuBus, VicMemory {
   /** CPU speed and badline timing from the settings, as changed by the turbo registers */
   private applySpeed(): void {
     const cfg = this.config;
-    if (!this.regTurboOn) { this.turbo = 1; this.baStall = true; return; }
-    this.turbo = Math.max(1, this.regMhz > 0 ? this.regMhz : cfg.turbo);
+    if (!this.regTurboOn) { this.turbo = this.turboMhz = 1; this.baStall = true; return; }
+    this.turboMhz = Math.max(1, this.regMhz > 0 ? this.regMhz : cfg.turbo);
+    this.turbo = turboCyclesPerPhi2(this.turboMhz);
     const badlines = this.regBadlines ?? cfg.badlines;
     this.baStall = this.turbo === 1 && this.regBadlines === null ? true : badlines;
     if (this.turboSub >= this.turbo) this.turboSub = 0;
@@ -295,7 +305,7 @@ export class C64 implements CpuBus, VicMemory {
   }
 
   /** Current CPU speed in MHz (the setting, or what a program set through $D030/$D031). */
-  get cpuMhz(): number { return this.turbo; }
+  get cpuMhz(): number { return this.turboMhz; }
   /** Whether the CPU currently halts for badlines and sprite DMA. */
   get badlineStalls(): boolean { return this.baStall; }
 
@@ -305,7 +315,7 @@ export class C64 implements CpuBus, VicMemory {
     if (addr === 0xd031) {
       if (mode === 'manual') return -1;
       let idx = 0;
-      while (idx < 15 && TURBO_INDEX_MHZ[idx + 1] <= this.turbo) idx++;
+      while (idx < 15 && TURBO_INDEX_MHZ[idx + 1] <= this.turboMhz) idx++;
       return idx | (this.baStall ? 0 : 0x80);
     }
     if (mode !== 'enableBit') return -1;
@@ -450,6 +460,12 @@ export class C64 implements CpuBus, VicMemory {
     }
   }
 
+  /**
+   * Turbo: the CIAs and IO1/IO2 sit on the 1 MHz bus, so an access to them waits
+   * for the next phi2 cycle (VIC, SID and colour RAM answer at the turbo clock).
+   */
+  private busWait(): void { this.turboSub = this.turbo - 1; }
+
   read(addr: number): number {
     // a read waits while BA is low; in turbo the rest of the phi2 cycle is lost too
     if (this.baStall && this.vic.ba) {
@@ -458,6 +474,7 @@ export class C64 implements CpuBus, VicMemory {
       this.cpu.stalled = true; this.cpu.stallIrq = this.cpu.irqSampled;
       while (this.vic.ba) { this.turboSub = this.turbo - 1; this.cycle(); }
     }
+    if (this.turbo > 1 && addr >= 0xdc00 && addr < 0xe000 && this.readMap[0xd] === M_IO) this.busWait();
     this.cycle();
     if (this.memHooks) {
       if (this.watchActive) this.checkWatch(addr, false, 0);
@@ -468,6 +485,7 @@ export class C64 implements CpuBus, VicMemory {
 
   write(addr: number, v: number): void {
     this.writes++;
+    if (this.turbo > 1 && addr >= 0xdc00 && addr < 0xe000 && this.readMap[0xd] === M_IO) this.busWait();
     this.cycle();
     if (this.memHooks) {
       if (this.watchActive) this.checkWatch(addr, true, v);
