@@ -369,6 +369,12 @@ export class VICII {
   }
 
   /**
+   * First pixel of this cycle's 8 a colour write recolours: 1 at 1 MHz; in turbo
+   * the machine sets it to where in the phi2 cycle the CPU made the write.
+   */
+  patchFrom = 1;
+
+  /**
    * A colour register written in a cycle already shows in that cycle's 8 pixels
    * from the second one on (6569/6567: one pixel of colour latency), but this
    * cycle was drawn before the CPU's write: recolour pixels 1..7 that came from
@@ -377,7 +383,7 @@ export class VICII {
   private patchSpan(mask: number, col: number): void {
     if (this.spanBase < 0) return;
     const lc = this.lineColor, lb = this.lineBorder, fb = this.framebuffer, row = this.spanRow;
-    for (let p = 1; p < 8; p++) {
+    for (let p = this.patchFrom; p < 8; p++) {
       const idx = this.spanBase + p;
       if (mask < 0) {
         if (lb[idx] === 0xff) continue;

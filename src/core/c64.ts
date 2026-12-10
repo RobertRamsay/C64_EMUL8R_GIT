@@ -595,6 +595,8 @@ export class C64 implements CpuBus, VicMemory {
     const page = addr >> 8;
     if (page <= 0xd3) {
       if ((addr === 0xd030 || addr === 0xd031) && this.writeTurboReg(addr, v)) return;
+      // turbo: the write lands at the pixel of this phi2 cycle it was made in
+      this.vic.patchFrom = this.turboSub ? 1 + ((this.turboSub * 8 / this.turbo) | 0) : 1;
       this.vic.write(addr, v);
       return;
     }

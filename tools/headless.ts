@@ -16,7 +16,7 @@ import { allAddresses, filterCandidates, readValue } from '../src/core/ramsearch
 import { SidRecorder, buildPsid, toTicks } from '../src/core/sidrecord';
 import { WavRecorder } from '../src/core/wav';
 import { decodeSprite, encodeSprite, getPixel, readSpd, readSpriteFile, setPixel, spritesToAsm, transformSprite, writeSpd } from '../src/core/sprites';
-import { SPRITES_ONLY_KEY } from '../src/core/vic';
+import { SPRITES_ONLY_KEY, SCREEN_W } from '../src/core/vic';
 import { VIA6522 } from '../src/core/via';
 import { serializeState, deserializeState } from '../src/core/snapshot';
 import { PALETTES, parseVpl } from '../src/core/palettes';
@@ -406,6 +406,26 @@ function check(name: string, ok: boolean, detail = ''): void {
   };
   const t64 = ticks(64), t32 = ticks(32);
   check('turbo 64 MHz runs 63x with CIA bus waits', t64 >= 99 && t64 <= 101 && t32 > 190 && t32 < 200, `64 MHz ${t64} ticks, 32 MHz ${t32}`);
+}
+
+// 4g3. turbo colour stores land at the pixel they were made in: alternating
+// $D020 writes every 4 CPU cycles at 64 MHz give several colours per 8 pixels
+{
+  const c = machine(false);
+  c.applyConfig({ turbo: 64 });
+  runFrames(c, 10);
+  // SEI / LDA #$0B / STA $D011 / LDA #1 / LDX #2 / loop: STA $D020 / STX $D020 / JMP loop
+  c.ram.set([0x78, 0xa9, 0x0b, 0x8d, 0x11, 0xd0, 0xa9, 0x01, 0xa2, 0x02, 0x8d, 0x20, 0xd0, 0x8e, 0x20, 0xd0, 0x4c, 0x0a, 0xc1], 0xc100);
+  c.cpu.pc = 0xc100;
+  runFrames(c, 3);
+  const fb = c.vic.framebuffer, row = 150 * SCREEN_W;
+  let mixed = 0;
+  for (let x = 0; x + 8 <= SCREEN_W; x += 8) {
+    const cols = new Set<number>();
+    for (let p = 1; p < 8; p++) cols.add(fb[row + x + p] & 15);
+    if (cols.has(1) && cols.has(2)) mixed++;
+  }
+  check('turbo colour stores land mid-cycle', mixed > SCREEN_W / 8 / 2, `${mixed} of ${SCREEN_W / 8} spans show both colours`);
 }
 
 // 4h. badline timing costs the CPU cycles in turbo: count INC passes in a frame
