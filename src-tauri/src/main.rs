@@ -275,7 +275,7 @@ struct Filter { name: String, extensions: Vec<String> }
 
 fn media_filters() -> Vec<Filter> {
     vec![
-        Filter { name: "C64 media".into(), extensions: ["prg", "p00", "d64", "g64", "tap", "t64", "crt", "sid", "bin", "c64s"].iter().map(|s| s.to_string()).collect() },
+        Filter { name: "C64 media".into(), extensions: ["prg", "p00", "d64", "g64", "tap", "t64", "crt", "sid", "bin", "c64s", "reu"].iter().map(|s| s.to_string()).collect() },
         Filter { name: "All files".into(), extensions: vec!["*".into()] },
     ]
 }

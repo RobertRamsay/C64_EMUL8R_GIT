@@ -206,7 +206,7 @@ ipcMain.handle('roms:palettes', async (_e, romPath?: string) => {
 
 // ---------------------------------------------------------------- files
 const MEDIA_FILTERS = [
-  { name: 'C64 media', extensions: ['prg', 'p00', 'd64', 'g64', 'tap', 't64', 'crt', 'sid', 'bin', 'c64s'] },
+  { name: 'C64 media', extensions: ['prg', 'p00', 'd64', 'g64', 'tap', 't64', 'crt', 'sid', 'bin', 'c64s', 'reu'] },
   { name: 'All files', extensions: ['*'] },
 ];
 

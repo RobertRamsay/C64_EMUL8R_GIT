@@ -6,7 +6,7 @@ import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { C64, basicSysTarget } from '../src/core/c64';
 import { D64 } from '../src/core/d64';
-import { attachMedia, parseSid, startSid } from '../src/core/loaders';
+import { attachMedia, detectMedia, parseSid, startSid } from '../src/core/loaders';
 import { BinaryMonitor } from '../src/core/binmon';
 import { Monitor, disassemblyRange, resolvePath } from '../src/core/monitor';
 import { lineNote, notesFileName, parseNotes, regionAt } from '../src/core/notes';
@@ -350,6 +350,19 @@ function check(name: string, ok: boolean, detail = ''): void {
   c.loadState(s1);
   const rewound = c.reu!.ram[0x10000] !== 0x40;
   check('REU save states share unwritten pages and restore', shared && restored && rewound, `shared ${shared}, restored ${restored}, rewound ${rewound}`);
+}
+
+// 4f2. .reu memory images: the REU switches on at the smallest size the file fits
+// in (a bigger one already on is kept), filled from the file, the rest cleared
+{
+  const c = machine(false);
+  const img = new Uint8Array(300 * 1024).map((_, i) => (i * 7 + 3) & 0xff);
+  const desc = attachMedia(c, 'data.reu', img, true);
+  const fits = c.reu?.sizeKB === 512 && c.reu.ram[0] === 3 && c.reu.ram[img.length - 1] === img[img.length - 1] && c.reu.ram[img.length] === 0;
+  c.applyConfig({ reuSize: 16384 });
+  attachMedia(c, 'small.REU', new Uint8Array(1000).fill(0x55), false);
+  const kept = c.reu?.sizeKB === 16384 && c.reu.ram[999] === 0x55 && c.reu.ram[1000] === 0;
+  check('REU image loads into an REU that fits', detectMedia('x.reu', img) === 'reu' && fits && kept && desc.includes('512 KB'), JSON.stringify({ desc, fits, kept }));
 }
 
 // 4g. Ultimate turbo registers: $D031 speed index + badline bit, $D030 turbo enable

@@ -5,7 +5,7 @@ import { Cartridge } from './cartridge';
 import { assemble } from './disasm';
 import { D64 } from './d64';
 
-export type MediaKind = 'prg' | 'd64' | 'g64' | 'tap' | 't64' | 'crt' | 'sid' | 'bin' | 'snapshot' | 'unknown';
+export type MediaKind = 'prg' | 'd64' | 'g64' | 'tap' | 't64' | 'crt' | 'sid' | 'bin' | 'snapshot' | 'reu' | 'unknown';
 
 export function detectMedia(name: string, data: Uint8Array): MediaKind {
   const ext = name.toLowerCase().split('.').pop() ?? '';
@@ -22,10 +22,29 @@ export function detectMedia(name: string, data: Uint8Array): MediaKind {
   if (ext === 't64') return 't64';
   if (ext === 'bin' && (data.length === 8192 || data.length === 16384)) return 'bin';
   if (ext === 'c64s') return 'snapshot';
+  if (ext === 'reu') return 'reu';
   return 'unknown';
 }
 
-export const MEDIA_EXTENSIONS = ['prg', 'p00', 'd64', 'g64', 'tap', 't64', 'crt', 'sid', 'bin', 'c64s'];
+export const MEDIA_EXTENSIONS = ['prg', 'p00', 'd64', 'g64', 'tap', 't64', 'crt', 'sid', 'bin', 'c64s', 'reu'];
+
+/** REU sizes in KB, as on the 1700/1764/1750 and the Ultimate */
+export const REU_SIZES_KB = [128, 256, 512, 1024, 2048, 4096, 8192, 16384];
+
+/**
+ * Load an REU memory image (.reu, as VICE saves them): switch the REU on, at the
+ * smallest size the file fits in (or keep a bigger one that is already on), fill it
+ * from the file (the rest is cleared) and start nothing. Returns the REU size in KB.
+ */
+export function loadReuImage(c64: C64, data: Uint8Array): number {
+  const need = REU_SIZES_KB.find((kb) => kb * 1024 >= data.length) ?? 16384;
+  if (!c64.reu || c64.reu.sizeKB < need) c64.applyConfig({ reuSize: need });
+  const reu = c64.reu!;
+  reu.ram.fill(0);
+  reu.ram.set(data.subarray(0, reu.ram.length));
+  reu.markAllDirty();
+  return reu.sizeKB;
+}
 
 /** Extract the program from a P00 or plain PRG. */
 export function prgData(data: Uint8Array): Uint8Array {
@@ -185,6 +204,10 @@ export function attachMedia(c64: C64, name: string, data: Uint8Array, autostart:
       c64.attachCartridge(cart);
       c64.hardReset();
       return `Cartridge ${cart.name || name} (${cart.typeName})`;
+    }
+    case 'reu': {
+      const kb = loadReuImage(c64, data);
+      return `REU image ${name} (${kb >= 1024 ? kb / 1024 + ' MB' : kb + ' KB'} REU)`;
     }
     default:
       throw new Error(`Unsupported file: ${name}`);

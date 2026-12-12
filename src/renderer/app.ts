@@ -10,7 +10,7 @@ import { installScreenPick, picking } from './ui/screenPick';
 import { McpLink } from './mcp';
 import { engineInfo, slowExplanation, type EngineInfo } from './perf';
 import { c64uSend, C64uError } from './c64u';
-import { attachMedia, detectMedia, parseSid, startSid, SidInfo, MEDIA_EXTENSIONS } from '../core/loaders';
+import { attachMedia, detectMedia, loadReuImage, parseSid, startSid, SidInfo, MEDIA_EXTENSIONS } from '../core/loaders';
 import { D64 } from '../core/d64';
 import { parseLabels } from '../core/monitor';
 import { BinaryMonitor } from '../core/binmon';
@@ -632,11 +632,9 @@ export class App {
     if (a.reu !== undefined) this.c64.applyConfig({ reuSize: a.reu });
     if (a.sid2 !== undefined) this.c64.applyConfig({ sid2Address: a.sid2 });
     if (a.ultimateAudio) this.c64.applyConfig({ ultimateAudio: true });
-    if (a.reuImage && this.c64.reu) {
+    if (a.reuImage) {
       try {
-        const img: Uint8Array = await window.host.readFile(a.reuImage);
-        this.c64.reu.ram.set(img.subarray(0, this.c64.reu.ram.length));
-        this.c64.reu.markAllDirty();
+        loadReuImage(this.c64, await window.host.readFile(a.reuImage));
       } catch (e) { toast('Cannot read REU image: ' + (e as Error).message, true); }
     }
     if (a.warp) this.setWarp(true);
@@ -676,6 +674,8 @@ export class App {
       const kind = detectMedia(name, data);
       if (kind === 'snapshot') { this.loadStateObj(deserializeState(data)); void this.loadMediaSymbols(path); toast('Snapshot loaded'); return; }
       if (kind === 'sid') { this.playSid(data, name); void this.loadMediaSymbols(path); if (autostart) this.sendable = { name, data, path }; return; }
+      // an REU image only fills the REU (a session override, like -reuimage): the program that uses it is started separately
+      if (kind === 'reu') { const desc = attachMedia(this.c64, name, data, false); this.updateStatus(); toast(`${desc} loaded. Now start the program that uses it.`, false, 4000); return; }
       // autostarting other media removes a cartridge that would take over on reset
       if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) this.c64.attachCartridge(null);
       this.sidInfo = null;
