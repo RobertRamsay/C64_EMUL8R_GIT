@@ -28,6 +28,30 @@ export function detectMedia(name: string, data: Uint8Array): MediaKind {
 
 export const MEDIA_EXTENSIONS = ['prg', 'p00', 'd64', 'g64', 'tap', 't64', 'crt', 'sid', 'bin', 'c64s', 'reu'];
 
+/** Media a program comes on (what an REU image is used by), in the order to prefer */
+const PROGRAM_EXTENSIONS = ['prg', 'p00', 'd64', 'g64', 't64', 'tap', 'crt'];
+const extOf = (n: string) => (n.toLowerCase().match(/\.([^.]+)$/) ?? ['', ''])[1];
+const baseOf = (n: string) => n.replace(/\.[^.]+$/, '').toLowerCase();
+
+/**
+ * The program that goes with an REU image, from the names in its folder: one with
+ * the same name (game.reu -> game.prg / game.d64 ...), else the only program there.
+ * null when there is none, or several and none has the image's name.
+ */
+export function reuCompanion(reuName: string, names: string[]): string | null {
+  const progs = names.filter((n) => PROGRAM_EXTENSIONS.includes(extOf(n)));
+  for (const ext of PROGRAM_EXTENSIONS) {
+    const same = progs.find((n) => baseOf(n) === baseOf(reuName) && extOf(n) === ext);
+    if (same) return same;
+  }
+  return progs.length === 1 ? progs[0] : null;
+}
+
+/** The REU image with a program's name in its folder (game.prg -> game.reu), or null. */
+export function siblingReu(progName: string, names: string[]): string | null {
+  return names.find((n) => extOf(n) === 'reu' && baseOf(n) === baseOf(progName)) ?? null;
+}
+
 /** REU sizes in KB, as on the 1700/1764/1750 and the Ultimate */
 export const REU_SIZES_KB = [128, 256, 512, 1024, 2048, 4096, 8192, 16384];
 

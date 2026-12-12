@@ -10,7 +10,7 @@ import { installScreenPick, picking } from './ui/screenPick';
 import { McpLink } from './mcp';
 import { engineInfo, slowExplanation, type EngineInfo } from './perf';
 import { c64uSend, C64uError } from './c64u';
-import { attachMedia, detectMedia, loadReuImage, parseSid, startSid, SidInfo, MEDIA_EXTENSIONS } from '../core/loaders';
+import { attachMedia, detectMedia, loadReuImage, parseSid, reuCompanion, siblingReu, startSid, SidInfo, MEDIA_EXTENSIONS } from '../core/loaders';
 import { D64 } from '../core/d64';
 import { parseLabels } from '../core/monitor';
 import { BinaryMonitor } from '../core/binmon';
@@ -307,6 +307,7 @@ export class App {
       h('div', { class: 'menu-title' }, 'Media'),
       menuItem('Autostart file…', () => this.openDialog(true), 'Ctrl+O', 'play'),
       menuItem('Attach without starting…', () => this.openDialog(false), '', 'open'),
+      menuItem('Load REU image (.reu)…', () => this.openDialog(true, [{ name: 'REU image', extensions: ['reu'] }, { name: 'All files', extensions: ['*'] }]), '', 'open'),
       menuItem(`${this.settings.ui.debugStart ? '\u2611' : '\u2610'} Debug start PRGs (jump in, type no SYS/RUN)`, () => this.setDebugStart(!this.settings.ui.debugStart)),
       menuItem('Ultimate file browser', () => this.ultimate.open(), 'Ctrl+U', 'ultimate'),
       menuItem(this.sendable ? `Send ${this.sendable.name} to C64 Ultimate` : 'Send to C64 Ultimate', () => void this.sendToUltimate(), 'Ctrl+Shift+U', 'ultimate'),
@@ -661,6 +662,43 @@ export class App {
     return t && /^[0-9a-f]{1,4}$/i.test(t) ? v : 'auto';
   }
 
+  /** set while an REU image starts its program, so that program doesn't look for the image again */
+  private skipSiblingReu = false;
+
+  private async folderNames(path: string): Promise<{ dir: string; sep: string; names: string[] } | null> {
+    try {
+      const dir: string = await window.host.dirname(path);
+      const list: { name: string; isDir: boolean }[] = await window.host.listDir(dir);
+      return { dir, sep: path.includes('\\') ? '\\' : '/', names: list.filter((f) => !f.isDir).map((f) => f.name) };
+    } catch { return null; }
+  }
+
+  /** After an REU image: start the program that goes with it, if the folder says which. */
+  private async startReuCompanion(reuName: string, reuPath: string, desc: string): Promise<void> {
+    const f = await this.folderNames(reuPath);
+    const prog = f && reuCompanion(reuName, f.names);
+    if (!f || !prog) {
+      toast(`${desc} loaded. Now start the program that uses it (no single program found next to it).`, false, 5000);
+      return;
+    }
+    this.skipSiblingReu = true;
+    await this.openPath(f.dir + f.sep + prog, true);
+    this.skipSiblingReu = false;
+    toast(`${desc} loaded, starting ${prog}`, false, 4000);
+  }
+
+  /** Before a program runs: load the REU image with its name from the same folder. */
+  private async loadSiblingReu(progName: string, progPath: string): Promise<void> {
+    const f = await this.folderNames(progPath);
+    const reu = f && siblingReu(progName, f.names);
+    if (!f || !reu) return;
+    try {
+      const kb = loadReuImage(this.c64, await window.host.readFile(f.dir + f.sep + reu));
+      this.updateStatus();
+      toast(`Starting ${progName} with REU image ${reu} (${kb >= 1024 ? kb / 1024 + ' MB' : kb + ' KB'} REU)`, false, 4000);
+    } catch (e) { toast('Cannot read REU image: ' + (e as Error).message, true); }
+  }
+
   attach(name: string, data: Uint8Array, autostart: boolean, path?: string): void {
     if (!this.c64.hasRoms) { toast('Load ROMs first', true); return; }
     try {
@@ -674,8 +712,15 @@ export class App {
       const kind = detectMedia(name, data);
       if (kind === 'snapshot') { this.loadStateObj(deserializeState(data)); void this.loadMediaSymbols(path); toast('Snapshot loaded'); return; }
       if (kind === 'sid') { this.playSid(data, name); void this.loadMediaSymbols(path); if (autostart) this.sendable = { name, data, path }; return; }
-      // an REU image only fills the REU (a session override, like -reuimage): the program that uses it is started separately
-      if (kind === 'reu') { const desc = attachMedia(this.c64, name, data, false); this.updateStatus(); toast(`${desc} loaded. Now start the program that uses it.`, false, 4000); return; }
+      // an REU image fills the REU (a session override, like -reuimage); opened to start,
+      // it also starts the program next to it (same name, or the only one in the folder)
+      if (kind === 'reu') {
+        const desc = attachMedia(this.c64, name, data, false);
+        this.updateStatus();
+        if (autostart && path) void this.startReuCompanion(name, path, desc);
+        else toast(`${desc} loaded. Now start the program that uses it.`, false, 4000);
+        return;
+      }
       // autostarting other media removes a cartridge that would take over on reset
       if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) this.c64.attachCartridge(null);
       this.sidInfo = null;
@@ -684,6 +729,9 @@ export class App {
       if (isDisk) void this.flushDisk();
       const direct = autostart ? this.directStartFor(path) : undefined;
       const desc = attachMedia(this.c64, name, data, autostart, direct);
+      // a program started with an REU image of the same name next to it gets that image loaded
+      if (autostart && path && kind !== 'bin' && !this.skipSiblingReu) void this.loadSiblingReu(name, path);
+      this.skipSiblingReu = false;
       void this.loadMediaSymbols(path);
       if (autostart) this.lastStart = this.sendable = { name, data, path };
       if (isDisk) this.setDiskSource(name, path);

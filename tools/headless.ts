@@ -6,7 +6,7 @@ import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { C64, basicSysTarget } from '../src/core/c64';
 import { D64 } from '../src/core/d64';
-import { attachMedia, detectMedia, parseSid, startSid } from '../src/core/loaders';
+import { attachMedia, detectMedia, parseSid, reuCompanion, siblingReu, startSid } from '../src/core/loaders';
 import { BinaryMonitor } from '../src/core/binmon';
 import { Monitor, disassemblyRange, resolvePath } from '../src/core/monitor';
 import { lineNote, notesFileName, parseNotes, regionAt } from '../src/core/notes';
@@ -362,6 +362,16 @@ function check(name: string, ok: boolean, detail = ''): void {
   c.applyConfig({ reuSize: 16384 });
   attachMedia(c, 'small.REU', new Uint8Array(1000).fill(0x55), false);
   const kept = c.reu?.sizeKB === 16384 && c.reu.ram[999] === 0x55 && c.reu.ram[1000] === 0;
+  // which program goes with an image, and which image goes with a program
+  const pairs = {
+    same: reuCompanion('Game.reu', ['readme.txt', 'other.prg', 'game.d64', 'GAME.PRG', 'game.reu']) === 'GAME.PRG',
+    sameDisk: reuCompanion('demo.reu', ['demo.d64', 'intro.prg', 'demo.reu']) === 'demo.d64',
+    only: reuCompanion('data.reu', ['data.reu', 'start.prg', 'notes.txt']) === 'start.prg',
+    several: reuCompanion('data.reu', ['a.prg', 'b.prg', 'data.reu']) === null,
+    none: reuCompanion('data.reu', ['data.reu']) === null,
+    sibling: siblingReu('Game.PRG', ['game.reu', 'other.reu']) === 'game.reu' && siblingReu('x.prg', ['game.reu']) === null,
+  };
+  check('REU image and program found next to each other', Object.values(pairs).every(Boolean), JSON.stringify(pairs));
   check('REU image loads into an REU that fits', detectMedia('x.reu', img) === 'reu' && fits && kept && desc.includes('512 KB'), JSON.stringify({ desc, fits, kept }));
 }
 
