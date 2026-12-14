@@ -112,6 +112,7 @@ export class App {
     // only the colours change: no re-layout, so dragging a colour picker stays smooth
     this.c64.uci.onPalette = () => { this.video.setPalette(this.screenPaletteHex()); this.video.redraw(); };
     this.buildToolbar();
+    this.buildReuStatus();
     document.getElementById('brand-ver')!.textContent = 'v' + __APP_VERSION__;
     document.getElementById('st-version')!.textContent = 'v' + __APP_VERSION__;
     window.host.setTitle(`C64EMUL8R ${__APP_VERSION__}`);
@@ -307,7 +308,8 @@ export class App {
       h('div', { class: 'menu-title' }, 'Media'),
       menuItem('Autostart file…', () => this.openDialog(true), 'Ctrl+O', 'play'),
       menuItem('Attach without starting…', () => this.openDialog(false), '', 'open'),
-      menuItem('Load REU image (.reu)…', () => this.openDialog(true, [{ name: 'REU image', extensions: ['reu'] }, { name: 'All files', extensions: ['*'] }]), '', 'open'),
+      menuItem('Load REU image (.reu)…', () => this.openDialog(true, REU_FILTERS), '', 'open'),
+      menuItem('Change REU image (keep running)…', () => void this.changeReuDialog(), '', 'reu'),
       menuItem(`${this.settings.ui.debugStart ? '\u2611' : '\u2610'} Debug start PRGs (jump in, type no SYS/RUN)`, () => this.setDebugStart(!this.settings.ui.debugStart)),
       menuItem('Ultimate file browser', () => this.ultimate.open(), 'Ctrl+U', 'ultimate'),
       menuItem(this.sendable ? `Send ${this.sendable.name} to C64 Ultimate` : 'Send to C64 Ultimate', () => void this.sendToUltimate(), 'Ctrl+Shift+U', 'ultimate'),
@@ -636,6 +638,7 @@ export class App {
     if (a.reuImage) {
       try {
         loadReuImage(this.c64, await window.host.readFile(a.reuImage));
+        this.setReuImage(a.reuImage.split(/[\\/]/).pop() ?? a.reuImage, a.reuImage);
       } catch (e) { toast('Cannot read REU image: ' + (e as Error).message, true); }
     }
     if (a.warp) this.setWarp(true);
@@ -681,10 +684,84 @@ export class App {
       toast(`${desc} loaded. Now start the program that uses it (no single program found next to it).`, false, 5000);
       return;
     }
+    // the program that goes with it is the one running (REU 1 -> REU 2 of a game): keep it running
+    if (this.running && this.lastStart?.path === f.dir + f.sep + prog) {
+      toast(`${desc} swapped in, ${prog} keeps running`, false, 4000);
+      return;
+    }
     this.skipSiblingReu = true;
     await this.openPath(f.dir + f.sep + prog, true);
     this.skipSiblingReu = false;
     toast(`${desc} loaded, starting ${prog}`, false, 4000);
+  }
+
+  // ------------------------------------------------------------- REU image swapping (like VICE's REU image file)
+  /** the .reu image last loaded into the REU, and the other .reu files next to it */
+  private reuImage: { name: string; path?: string } | null = null;
+  private reuSiblings: string[] = [];
+  private reuDir: { dir: string; sep: string } | null = null;
+
+  private setReuImage(name: string | null, path?: string): void {
+    this.reuImage = name ? { name, path } : null;
+    this.updateStatus();
+    void this.refreshReuSiblings();
+  }
+
+  private async refreshReuSiblings(): Promise<void> {
+    const p = this.reuImage?.path;
+    const f = p ? await this.folderNames(p) : null;
+    this.reuDir = f && { dir: f.dir, sep: f.sep };
+    this.reuSiblings = f ? f.names.filter((n) => /\.reu$/i.test(n)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) : [];
+  }
+
+  /** Put another .reu image into the REU without resetting or restarting anything. */
+  async swapReuImage(path: string): Promise<void> {
+    try {
+      const name = path.split(/[\\/]/).pop() ?? path;
+      const kb = loadReuImage(this.c64, await window.host.readFile(path));
+      this.setReuImage(name, path);
+      toast(`REU image ${name} loaded (${kb >= 1024 ? kb / 1024 + ' MB' : kb + ' KB'} REU), program keeps running`, false, 4000);
+    } catch (e) { toast('Cannot read REU image: ' + (e as Error).message, true); }
+  }
+
+  async changeReuDialog(): Promise<void> {
+    const f = await window.host.openFile({ filters: REU_FILTERS, defaultPath: this.reuDir?.dir || this.settings.ui.lastDir || undefined });
+    if (!f) return;
+    try {
+      const kb = loadReuImage(this.c64, f.data);
+      this.setReuImage(f.name, f.path);
+      toast(`REU image ${f.name} loaded (${kb >= 1024 ? kb / 1024 + ' MB' : kb + ' KB'} REU), program keeps running`, false, 4000);
+    } catch (e) { toast('Cannot load REU image: ' + (e as Error).message, true); }
+  }
+
+  async saveReuImage(): Promise<void> {
+    const reu = this.c64.reu;
+    if (!reu) return;
+    const p = await window.host.saveFile(this.reuImage?.name ?? 'reu.reu', reu.ram.slice(), REU_FILTERS);
+    if (p) toast('REU contents saved to ' + p);
+  }
+
+  /** Status bar REU icon: shows the image in the REU, click to change it. */
+  private buildReuStatus(): void {
+    const b = h('button', { class: 'st-reu-btn', title: 'REU — click to change the REU image (the program keeps running)' }, icon('reu'), h('span', {}, 'REU'));
+    b.addEventListener('mouseenter', () => void this.refreshReuSiblings());
+    document.getElementById('st-reu')!.append(b);
+    dropdown(b, () => {
+      const cur = this.reuImage?.name;
+      const sizeKB = this.c64.reu?.sizeKB ?? 0;
+      return [
+        h('div', { class: 'menu-title' }, `REU ${sizeKB >= 1024 ? sizeKB / 1024 + ' MB' : sizeKB + ' KB'}${cur ? ' — ' + cur : ''}`),
+        ...(this.reuSiblings.length > 1 && this.reuDir ? [
+          h('div', { class: 'menu-title' }, 'Switch to (keeps running)'),
+          ...this.reuSiblings.map((n) => menuItem(`${n === cur ? '\u25cf' : '\u25cb'} ${n}`, () => void this.swapReuImage(this.reuDir!.dir + this.reuDir!.sep + n))),
+          h('hr'),
+        ] : []),
+        menuItem('Change REU image…', () => void this.changeReuDialog(), '', 'open'),
+        this.reuImage?.path ? menuItem(`Reload ${cur}`, () => void this.swapReuImage(this.reuImage!.path!), '', 'reset') : null,
+        menuItem('Save REU contents as…', () => void this.saveReuImage(), '', 'save'),
+        menuItem('Clear REU', () => { const r = this.c64.reu; if (r) { r.ram.fill(0); r.markAllDirty(); } this.setReuImage(null); toast('REU cleared'); }, '', 'eject'),
+      ];
+    }, false, 'up');
   }
 
   /** Before a program runs: load the REU image with its name from the same folder. */
@@ -694,7 +771,7 @@ export class App {
     if (!f || !reu) return;
     try {
       const kb = loadReuImage(this.c64, await window.host.readFile(f.dir + f.sep + reu));
-      this.updateStatus();
+      this.setReuImage(reu, f.dir + f.sep + reu);
       toast(`Starting ${progName} with REU image ${reu} (${kb >= 1024 ? kb / 1024 + ' MB' : kb + ' KB'} REU)`, false, 4000);
     } catch (e) { toast('Cannot read REU image: ' + (e as Error).message, true); }
   }
@@ -716,7 +793,7 @@ export class App {
       // it also starts the program next to it (same name, or the only one in the folder)
       if (kind === 'reu') {
         const desc = attachMedia(this.c64, name, data, false);
-        this.updateStatus();
+        this.setReuImage(name, path);
         if (autostart && path) void this.startReuCompanion(name, path, desc);
         else toast(`${desc} loaded. Now start the program that uses it.`, false, 4000);
         return;
@@ -1761,6 +1838,11 @@ export class App {
       ? `8: ${d.disk ? 'T' + String(Math.floor(d.track)).padStart(2, '0') + (d.halfTrack & 1 ? '.5' : '') : 'empty'}`
       : `8: ${this.c64.vdisk ? 'fast' : 'empty'}`;
     drv.title = d.enabled ? `1541 true drive${d.diskName ? ' — ' + d.diskName : ''}` : 'Fast virtual drive (KERNAL traps)';
+    const reuEl = document.getElementById('st-reu')!;
+    if (!this.c64.reu) this.reuImage = null;
+    reuEl.hidden = !this.c64.reu;
+    const reuLab = reuEl.querySelector('.st-reu-btn span');
+    if (reuLab) reuLab.textContent = this.reuImage ? 'REU: ' + this.reuImage.name : 'REU';
     const t = this.c64.tape;
     document.getElementById('st-tape')!.textContent = t.tap ? `▣ ${t.playing ? '▶' : '■'} ${String(t.counter).padStart(3, '0')}` : '';
     document.getElementById('st-joy')!.textContent = `J1: ${this.portLabel(1)} | J2: ${this.portLabel(2)}`;
@@ -1788,6 +1870,8 @@ function btnIcon(name: string): SVGSVGElement {
 }
 
 export { MEDIA_EXTENSIONS };
+
+const REU_FILTERS = [{ name: 'REU image', extensions: ['reu'] }, { name: 'All files', extensions: ['*'] }];
 
 installTooltips();
 const app = new App();

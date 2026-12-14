@@ -48,6 +48,7 @@ const ICONS: Record<string, string> = {
   target: '<circle cx="12" cy="12" r="6"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/>',
   full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   tape: '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/>',
+  reu: '<rect x="5" y="6" width="14" height="12" rx="1"/><path d="M8 3v3M12 3v3M16 3v3M8 18v3M12 18v3M16 18v3M2 10h3M2 14h3M19 10h3M19 14h3"/>',
   cart: '<path d="M5 4h14v12H5z"/><path d="M7 16v4M10 16v4M14 16v4M17 16v4"/>',
   prevtrack: '<path d="M6 5v14"/><path d="M18 5l-9 7 9 7z"/>',
   nexttrack: '<path d="M18 5v14"/><path d="M6 5l9 7-9 7z"/>',
