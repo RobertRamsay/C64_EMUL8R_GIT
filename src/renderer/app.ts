@@ -597,6 +597,8 @@ export class App {
   private rewindHeld = 0;
   private onKey(e: KeyboardEvent, down: boolean): void {
     this.audio.resume();
+    // Esc (tapped or held) always lets a captured mouse go, before anything else can eat the key
+    if (this.mouseGrabbed && e.code === 'Escape') { if (down) this.grabMouse(false); e.preventDefault(); return; }
     if (this.input.capture) { if (down) this.input.keyDown(e); return; }
     if (document.querySelector('.modal-back')) { if (down && e.key === 'Escape') document.querySelector<HTMLElement>('.modal-back')?.dispatchEvent(new Event('close')); return; }
     // global hotkeys
@@ -618,7 +620,6 @@ export class App {
       else if (ctrl && e.code === 'KeyJ') this.swapPorts();
       else if (ctrl && e.code === 'KeyK') this.setKeyJoystickOff(!this.input.keysetsOff);
       else if (ctrl && e.code === 'KeyM') this.grabMouse(!this.mouseGrabbed);
-      else if (this.mouseGrabbed && e.code === 'Escape') this.grabMouse(false);
       else if (ctrl && e.shiftKey && e.code === 'KeyU') void this.sendToUltimate();
       else if (ctrl && e.code === 'KeyU') this.ultimate.toggle();
       else if (ctrl && e.code === 'KeyS') this.quickSave();
@@ -1295,7 +1296,7 @@ export class App {
   /** the PC mouse drives the C64's 1351 mouse (pointer lock on the screen) */
   private mouseGrabbed = false;
 
-  /** Grab the PC mouse for the 1351 (click on the screen or Ctrl+M), or let it go (Esc, Ctrl+M). */
+  /** Grab the PC mouse for the 1351 (click on the screen or Ctrl+M), or let it go (Esc, Ctrl+M, middle click). */
   grabMouse(on: boolean): void {
     const canvas = this.video.canvas;
     if (!on) { if (document.pointerLockElement === canvas) document.exitPointerLock(); return; }
@@ -1311,13 +1312,21 @@ export class App {
     const wrap = document.getElementById('screen-wrap')!;
     const canvas = this.video.canvas;
     wrap.addEventListener('mousedown', (e) => {
-      if (this.mouseGrabbed) { e.preventDefault(); this.input.mouseButtons(e.buttons); return; }
+      if (this.mouseGrabbed) {
+        e.preventDefault();
+        // the middle button lets go (the 1351 only has left and right)
+        if (e.button === 1) { this.grabMouse(false); return; }
+        this.input.mouseButtons(e.buttons & 3);
+        return;
+      }
       // a left click on the picture grabs the mouse when one is plugged in (the beam scrub has its own clicks)
       if (e.button !== 0 || this.beamScrub || !this.input.mousePort || !this.video.fbPos(e.clientX, e.clientY)) return;
       e.preventDefault();
       this.grabMouse(true);
     });
-    document.addEventListener('mouseup', (e) => { if (this.mouseGrabbed) this.input.mouseButtons(e.buttons); });
+    document.addEventListener('mouseup', (e) => { if (this.mouseGrabbed) this.input.mouseButtons(e.buttons & 3); });
+    // no middle-click autoscroll / paste while captured
+    wrap.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
     document.addEventListener('mousemove', (e) => {
       if (!this.mouseGrabbed) return;
       // in C64 pixels, so the C64 pointer keeps pace with the PC one at any window size
@@ -1330,7 +1339,7 @@ export class App {
       this.mouseGrabbed = document.pointerLockElement === canvas;
       if (this.mouseGrabbed === was) return;
       this.input.mouseButtons(0);
-      if (this.mouseGrabbed) toast(`Mouse captured for the 1351 in port ${this.input.mousePort}: Esc or Ctrl+M lets go`, false, 3000);
+      if (this.mouseGrabbed) toast(`Mouse captured for the 1351 in port ${this.input.mousePort}: middle click, Esc or Ctrl+M lets go`, false, 3500);
     });
   }
 
