@@ -107,6 +107,13 @@ export class C64 implements CpuBus, VicMemory {
   tape = new Datasette();
   cart: Cartridge | null = null;
   reu: REU | null = null;
+  /**
+   * Ultimate hardware the running program has used since the last reset: set
+   * up an REU transfer ($DF02-$DF0A), written the U64 turbo register ($D031),
+   * or sent the command interface something ($DF1C/$DF1D). Set whether or not
+   * that hardware is switched on, so the UI can say a program wants it.
+   */
+  ultimateUse = { reu: false, turbo: false, uci: false };
   uci = new UltimateCommandInterface();
   sampler = new UltimateAudio();
   keyboard = new KeyboardMatrix();
@@ -348,6 +355,7 @@ export class C64 implements CpuBus, VicMemory {
 
   reset(): void {
     this.codeMap?.fill(0);
+    this.ultimateUse = { reu: false, turbo: false, uci: false };
     this.cpuPortDir = 0x2f; this.cpuPortData = 0x37;
     this.cia1.reset(); this.cia2.reset();
     this.cia2.ports.writeA!(this.cia2.portAOut());
@@ -597,7 +605,10 @@ export class C64 implements CpuBus, VicMemory {
     if (this.ovActive) v = this.applyOverride(addr, v);
     const page = addr >> 8;
     if (page <= 0xd3) {
-      if ((addr === 0xd030 || addr === 0xd031) && this.writeTurboReg(addr, v)) return;
+      if (addr === 0xd030 || addr === 0xd031) {
+        if (addr === 0xd031) this.ultimateUse.turbo = true;
+        if (this.writeTurboReg(addr, v)) return;
+      }
       // turbo: the write lands at the pixel of this phi2 cycle it was made in
       this.vic.patchFrom = this.turboSub ? 1 + ((this.turboSub * 8 / this.turbo) | 0) : 1;
       this.vic.write(addr, v);
@@ -624,6 +635,10 @@ export class C64 implements CpuBus, VicMemory {
       if (this.isSid2(addr)) { this.syncSid(); this.sid2!.write(addr, v); return; }
       this.cart?.writeIO1(addr, v);
       return;
+    }
+    if (addr <= 0xdf1d && !this.cart?.usesIO2) {
+      if (addr >= 0xdf02 && addr <= 0xdf0a) this.ultimateUse.reu = true;
+      else if (addr >= 0xdf1c) this.ultimateUse.uci = true;
     }
     if (this.config.uci && !this.cart && addr >= 0xdf1c && addr <= 0xdf1f) { this.uci.write(addr, v); return; }
     if (this.isSid2(addr)) { this.syncSid(); this.sid2!.write(addr, v); return; }

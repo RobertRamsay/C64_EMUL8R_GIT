@@ -353,6 +353,23 @@ function check(name: string, ok: boolean, detail = ''): void {
   check('REU save states share unwritten pages and restore', shared && restored && rewound, `shared ${shared}, restored ${restored}, rewound ${rewound}`);
 }
 
+// 4f0. Ultimate hardware use is noticed (for the status bar), whether or not it
+// is switched on; booting BASIC touches none of it; a reset clears it
+{
+  const c = machine(false);
+  c.applyConfig({ reuSize: 0, turboControl: 'manual', uci: false });
+  runFrames(c, 150);
+  const quiet = !c.ultimateUse.reu && !c.ultimateUse.turbo && !c.ultimateUse.uci;
+  // SEI / LDA #$00 / STA $DF04 (REU address) / STA $D031 (turbo) / STA $DF1D (UCI command) / JMP *
+  c.ram.set([0x78, 0xa9, 0x00, 0x8d, 0x04, 0xdf, 0x8d, 0x31, 0xd0, 0x8d, 0x1d, 0xdf, 0x4c, 0x0c, 0xc1], 0xc100);
+  c.cpu.pc = 0xc100;
+  runFrames(c, 1);
+  const seen = c.ultimateUse.reu && c.ultimateUse.turbo && c.ultimateUse.uci;
+  c.reset();
+  const cleared = !c.ultimateUse.reu && !c.ultimateUse.turbo && !c.ultimateUse.uci;
+  check('Ultimate hardware use noticed (REU, $D031 turbo, command interface)', quiet && seen && cleared, `quiet ${quiet}, seen ${seen}, cleared ${cleared}`);
+}
+
 // 4f1. REU $FF00 trigger: a command without bit 4 waits for the CPU's next write
 // to $FF00 (Mappy's REU check stashes its data this way), then runs
 {

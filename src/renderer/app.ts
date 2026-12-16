@@ -1030,6 +1030,40 @@ export class App {
     }
   }
 
+  private ultimateNeedShown = false;
+
+  /**
+   * Status bar badge and screen frame glow, so it's plain whether the machine
+   * is an Ultimate 64 and whether the program uses (or wants) its hardware:
+   * "ULTIMATE 64" while the mode is on, with what the program uses; "NEEDS
+   * ULTIMATE" (click to switch, a toast the first time) when the program
+   * touches Ultimate hardware that is switched off.
+   */
+  private paintUltimateBadge(): void {
+    const b = document.getElementById('st-ultimate') as HTMLButtonElement | null;
+    if (!b) return;
+    if (!b.onclick) b.onclick = () => { if (!this.ultimateMode) this.setUltimateMode(true); else openSettings(this, 'ultimate'); };
+    const cfg = this.c64.config, use = this.c64.ultimateUse, on = this.ultimateMode;
+    const used = [use.reu && 'REU', use.turbo && 'turbo', use.uci && 'command interface'].filter(Boolean) as string[];
+    const missing = [use.reu && !cfg.reuSize && 'an REU', use.turbo && cfg.turboControl === 'manual' && 'the turbo registers', use.uci && !cfg.uci && 'the command interface'].filter(Boolean) as string[];
+    const mhz = this.c64.cpuMhz;
+    let text = '', tip = '', cls = '';
+    if (missing.length) {
+      text = 'NEEDS ULTIMATE'; cls = 'warn';
+      tip = `This program uses ${missing.join(' and ')}, which ${missing.length > 1 ? 'are' : 'is'} off. Click to switch on Ultimate 64 mode (restarts the program).`;
+      if (!this.ultimateNeedShown) { this.ultimateNeedShown = true; toast(`This program wants Ultimate hardware (${missing.join(', ')}): click NEEDS ULTIMATE in the status bar to switch it on`, false, 6000); }
+    } else if (on) {
+      text = 'ULTIMATE 64' + (mhz > 1 ? ` ${mhz} MHz` : '') + (used.length ? ' ✓' : ''); cls = 'on';
+      tip = `Ultimate 64 mode is on: 16 MB REU, turbo registers, command interface.${used.length ? ` This program uses: ${used.join(', ')}.` : ' This program hasn’t used Ultimate hardware so far.'} Click for Ultimate settings.`;
+    }
+    if (!missing.length) this.ultimateNeedShown = false;
+    b.hidden = !text;
+    if (b.textContent !== text) b.textContent = text;
+    if (b.dataset.tip !== tip) { b.dataset.tip = tip; b.setAttribute('aria-label', tip); }
+    b.className = 'st-ultimate ' + cls;
+    document.getElementById('screen-wrap')?.classList.toggle('ultimate', on);
+  }
+
   /** Ultimate 64 mode: the hardware Ultimate programs expect is all on. */
   get ultimateMode(): boolean {
     const m = this.settings.machine;
@@ -1914,6 +1948,7 @@ export class App {
     if (lab && lab.textContent !== `${mhz} MHz`) lab.textContent = `${mhz} MHz`;
     this.speedBtn?.classList.toggle('on', mhz > 1);
     this.ultimateBtn?.classList.toggle('on', this.ultimateMode);
+    this.paintUltimateBadge();
     this.paintSidBar();
     const cfg = this.c64.config;
     document.getElementById('st-model')!.textContent =

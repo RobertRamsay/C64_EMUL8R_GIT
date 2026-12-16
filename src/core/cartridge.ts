@@ -99,6 +99,9 @@ export class Cartridge {
     if (this.hwType === 17) { this.bank = addr & 0x0f; return undefined; }
     return undefined;
   }
+  /** Does this cartridge answer at $DFxx (IO2)? Then writes there are the cartridge's, not an REU's. */
+  get usesIO2(): boolean { return this.hwType === 8 || this.hwType === 10 || this.hwType === 32; }
+
   readIO2(addr: number): number | undefined {
     if (this.hwType === 10) { const b = this.romlBanks[0]; return b ? b[0x1f00 | (addr & 0xff)] : undefined; }
     if (this.hwType === 32) return this.ram[addr & 0xff];
