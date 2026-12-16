@@ -752,6 +752,71 @@ async fn c64u_ftp_clean(ip: String, password: Option<String>, dir: String, r#mat
     }).await.map_err(|e| e.to_string())?
 }
 
+// ------------------------------------------------------------ native joysticks
+// WebKit (the macOS web view) only hands gamepads it recognises to the page's
+// Gamepad API, and generic USB joysticks such as DB9-to-USB adapters for C64
+// joysticks are not among them. On macOS the host reads every joystick and
+// gamepad itself (gilrs, IOKit HID) and sends snapshots to the page, which
+// adds them to navigator.getGamepads() (src/renderer/tauriHost.ts).
+
+/** One joystick, laid out like the web's standard gamepad: buttons 0-16 (12-15 = d-pad), then any others; axes 0/1 = stick, up/left negative. */
+#[derive(Serialize, Clone, PartialEq, Default)]
+struct NativePad { id: usize, name: String, vendor: Option<u16>, product: Option<u16>, axes: Vec<f32>, buttons: Vec<bool> }
+
+#[derive(Default)]
+struct NativePads(Mutex<Option<Vec<NativePad>>>);
+
+/** The joysticks the host reads, or null where it doesn't (the web view's Gamepad API covers them there). */
+#[tauri::command]
+fn native_pads(state: tauri::State<NativePads>) -> Option<Vec<NativePad>> { state.0.lock().unwrap().clone() }
+
+#[cfg(target_os = "macos")]
+fn start_native_pads(app: AppHandle) {
+    use gilrs::{Axis, Button, Gilrs};
+    use std::time::Duration;
+    const BUTTONS: [Button; 17] = [
+        Button::South, Button::East, Button::West, Button::North, Button::LeftTrigger, Button::RightTrigger,
+        Button::LeftTrigger2, Button::RightTrigger2, Button::Select, Button::Start, Button::LeftThumb, Button::RightThumb,
+        Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight, Button::Mode,
+    ];
+    *app.state::<NativePads>().0.lock().unwrap() = Some(Vec::new());
+    std::thread::spawn(move || {
+        let mut g = match Gilrs::new() { Ok(g) => g, Err(gilrs::Error::NotImplemented(g)) => g, Err(_) => return };
+        // buttons with no standard name, per pad, in the order they were first seen (indices 17+)
+        let mut extra: HashMap<usize, Vec<u32>> = HashMap::new();
+        let mut last: Vec<NativePad> = Vec::new();
+        loop {
+            if g.next_event_blocking(Some(Duration::from_millis(500))).is_some() { while g.next_event().is_some() {} }
+            let mut snap = Vec::new();
+            for (gid, p) in g.gamepads() {
+                if !p.is_connected() { continue; }
+                let id = usize::from(gid);
+                let mut buttons: Vec<bool> = BUTTONS.iter().map(|b| p.is_pressed(*b)).collect();
+                let known: Vec<u32> = BUTTONS.iter().filter_map(|b| p.button_code(*b)).map(|c| c.into_u32()).collect();
+                let order = extra.entry(id).or_default();
+                let mut state: Vec<(u32, bool)> = p.state().buttons().map(|(c, d)| (c.into_u32(), d.is_pressed())).filter(|(c, _)| !known.contains(c)).collect();
+                state.sort_by_key(|e| e.0);
+                for (c, _) in &state { if !order.contains(c) { order.push(*c); } }
+                buttons.extend(order.iter().map(|c| state.iter().any(|(k, down)| k == c && *down)));
+                // a hat switch can arrive as d-pad axes instead of buttons
+                let (dx, dy) = (p.value(Axis::DPadX), p.value(Axis::DPadY));
+                if dy > 0.5 { buttons[12] = true; }
+                if dy < -0.5 { buttons[13] = true; }
+                if dx < -0.5 { buttons[14] = true; }
+                if dx > 0.5 { buttons[15] = true; }
+                // gilrs: stick up is positive; the web: up is negative
+                let axes = vec![p.value(Axis::LeftStickX), -p.value(Axis::LeftStickY), p.value(Axis::RightStickX), -p.value(Axis::RightStickY)];
+                snap.push(NativePad { id, name: p.name().to_string(), vendor: p.vendor_id(), product: p.product_id(), axes, buttons });
+            }
+            if snap != last {
+                *app.state::<NativePads>().0.lock().unwrap() = Some(snap.clone());
+                let _ = app.emit("native-pads", &snap);
+                last = snap;
+            }
+        }
+    });
+}
+
 fn send_launch(app: &AppHandle, a: LaunchArgs) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -775,9 +840,12 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Shell::default())
         .manage(Binmon::default())
+        .manage(NativePads::default())
         .setup(|app| {
             #[cfg(windows)]
             if let Some(w) = app.get_webview_window("main") { set_taskbar_icon(&w); disable_browser_keys(&w); }
+            #[cfg(target_os = "macos")]
+            if std::env::var_os("C64EMUL8R_NO_NATIVE_PADS").is_none() { start_native_pads(app.handle().clone()); }
             // Let other tools (C64 Dev Machine) find the installed executable.
             if is_packaged() {
                 if let Ok(exe) = std::env::current_exe() {
@@ -792,7 +860,7 @@ fn main() {
             roms_find, roms_palettes, open_file, save_file, choose_dir, read_file, read_text, write_file,
             list_dir, join_path, dirname, home_dir, user_data_dir, app_args, settings_load, settings_save,
             toggle_fullscreen, set_fullscreen, set_title, toggle_devtools, capture_config, capture_log, capture_eval, capture_quit,
-            binmon_listen, binmon_send, c64u_request, c64u_ftp_put, c64u_ftp_clean
+            binmon_listen, binmon_send, c64u_request, c64u_ftp_put, c64u_ftp_clean, native_pads
         ])
         .build(tauri::generate_context!())
         .expect("error while building C64EMUL8R")

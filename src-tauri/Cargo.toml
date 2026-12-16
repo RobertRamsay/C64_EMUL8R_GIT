@@ -23,6 +23,11 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 webview2-com = "0.39"
 windows-core = "0.62"
 
+# Native joysticks on macOS: WebKit's Gamepad API skips generic USB joystick
+# adapters (DB9 to USB), so the host reads them itself (src/main.rs native_pads)
+[target.'cfg(target_os = "macos")'.dependencies]
+gilrs = "0.11"
+
 # No C++ compiler needed: see patches/vswhom/src/lib.rs
 [patch.crates-io]
 vswhom = { path = "patches/vswhom" }

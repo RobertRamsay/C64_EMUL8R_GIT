@@ -22,6 +22,7 @@ import { serializeState, deserializeState } from '../src/core/snapshot';
 import { PALETTES, parseVpl } from '../src/core/palettes';
 import { toVpl } from '../src/renderer/ui/paletteEditor';
 import { engineInfo, chromiumYear } from '../src/renderer/perf';
+import { mergePads } from '../src/renderer/nativePads';
 import { isMovedOnly, findActors } from '../src/core/framediff';
 import { codeOverlap, immediateSource, parseColour, resolveField, rowsToSprite, spriteRows } from '../src/core/inspect';
 
@@ -1004,6 +1005,20 @@ async function testTextMonitor(): Promise<void> {
   const listing = disassemblyRange((a) => c.ram[a], c.labels, 0xffff, 0);
   check('expanded disassembly crosses the address boundary with labels', listing.next === 1 &&
     listing.lines[0] === 'test_label:' && listing.lines[2].startsWith('.C:0000'));
+}
+
+// Native joysticks (macOS host) join the web view's gamepads in the first free
+// slot; one the web view already offers is not added twice
+{
+  const xbox = { id: 'Xbox Wireless Controller', index: 0, connected: true, axes: [0, 0], buttons: [] } as unknown as Gamepad;
+  const adapter = { id: 7, name: 'Retro Joystick Adapter', vendor: 0x16c0, product: 0x05e1, axes: [0, -1, 0, 0], buttons: [true] };
+  const twin = { id: 8, name: 'Xbox Wireless Controller', vendor: 0x045e, product: 0x0b13, axes: [0, 0, 0, 0], buttons: [false] };
+  const byIds = { id: 9, name: 'Pad', vendor: 0x054c, product: 0x09cc, axes: [0, 0, 0, 0], buttons: [false] };
+  const merged = mergePads([xbox, null], [adapter, twin, byIds], 0);
+  const m1 = merged[1] as Gamepad;
+  const ok = merged.length === 3 && (merged[2] as Gamepad).id === 'Pad' && merged[0] === xbox && m1.id === 'Retro Joystick Adapter' && m1.index === 1 && m1.axes[1] === -1 && m1.buttons[0].pressed;
+  const ids = mergePads([{ id: '54c-9cc-Wireless Controller', index: 0, connected: true, axes: [], buttons: [] } as unknown as Gamepad], [byIds], 0).length === 1;
+  check('native joysticks merge into the gamepad list without duplicates', ok && ids, JSON.stringify(merged.map((p) => p?.id)));
 }
 
 testTextMonitor().then(() => {

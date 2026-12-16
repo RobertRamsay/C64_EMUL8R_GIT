@@ -2,6 +2,7 @@
 // commands in src-tauri/src/main.rs. Does nothing under Electron.
 
 import type { HostApi } from '../main/preload';
+import { mergePads, NativePad } from './nativePads';
 
 type Filters = { name: string; extensions: string[] }[];
 type DropEvent = { payload: { type: 'enter' | 'over' | 'drop' | 'leave'; paths?: string[] } };
@@ -102,6 +103,19 @@ if (T && !(window as unknown as { host?: HostApi }).host) {
       window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, shiftKey: shift, cancelable: true }));
     }
   });
+
+  // Native joysticks (macOS): the host reads USB joysticks the web view's
+  // Gamepad API doesn't offer (DB9-to-USB adapters) and they join
+  // navigator.getGamepads(), so the input code sees them like any gamepad.
+  void (async () => {
+    let native: NativePad[] = [];
+    const unlisten = await T.event.listen('native-pads', (e) => { native = e.payload; });
+    const first: NativePad[] | null = await invoke('native_pads');
+    if (!first) { unlisten(); return; }
+    native = first;
+    const web = navigator.getGamepads ? navigator.getGamepads.bind(navigator) : () => [];
+    Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => mergePads(Array.from(web()), native) });
+  })();
 
   // Developer aid, as C64EMUL8R_CAPTURE in the Electron build: run the JS steps,
   // then save the C64 screen canvas as a PNG and quit.
