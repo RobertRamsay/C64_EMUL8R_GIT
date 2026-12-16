@@ -1115,7 +1115,9 @@ export class C64 implements CpuBus, VicMemory {
         if (ready && as.seenBusy) {
           this.typeText('RUN\n');
           this.autostart = null; this.autostartWarp = false;
-          this.tape.stop();
+          // PLAY stays down, as on a real datasette: multi-part tapes (Mappy)
+          // load the rest with their own turbo loader after RUN. The motor
+          // ($01 bit 5) decides whether the tape moves.
         }
         break;
     }
