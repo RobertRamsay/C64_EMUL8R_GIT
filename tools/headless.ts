@@ -352,6 +352,24 @@ function check(name: string, ok: boolean, detail = ''): void {
   check('REU save states share unwritten pages and restore', shared && restored && rewound, `shared ${shared}, restored ${restored}, rewound ${rewound}`);
 }
 
+// 4f1. REU $FF00 trigger: a command without bit 4 waits for the CPU's next write
+// to $FF00 (Mappy's REU check stashes its data this way), then runs
+{
+  const c = machine(false);
+  c.applyConfig({ reuSize: 512 });
+  runFrames(c, 150);
+  for (let i = 0; i < 16; i++) c.ram[0xc000 + i] = 0x60 + i;
+  // stash $C000 -> REU $020000, 16 bytes, command $80 (execute, $FF00 trigger)
+  [[0xdf02, 0x00], [0xdf03, 0xc0], [0xdf04, 0x00], [0xdf05, 0x00], [0xdf06, 0x02], [0xdf07, 16], [0xdf08, 0], [0xdf01, 0x80]].forEach(([a, v]) => c.poke(a, v));
+  const waited = c.reu!.ram[0x20000] === 0 && c.reu!.armed;
+  // SEI / LDA $FF00 / STA $FF00 / JMP *
+  c.ram.set([0x78, 0xad, 0x00, 0xff, 0x8d, 0x00, 0xff, 0x4c, 0x07, 0xc1], 0xc100);
+  c.cpu.pc = 0xc100;
+  runFrames(c, 1);
+  const ran = c.reu!.ram[0x20000] === 0x60 && c.reu!.ram[0x2000f] === 0x6f && !c.reu!.armed;
+  check('REU $FF00 trigger runs the waiting transfer', waited && ran, `waited ${waited}, ran ${ran}`);
+}
+
 // 4f2. .reu memory images: the REU switches on at the smallest size the file fits
 // in (a bigger one already on is kept), filled from the file, the rest cleared
 {

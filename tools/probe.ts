@@ -15,7 +15,7 @@ c.loadRoms({
   basic: readFileSync(join(VICE, 'C64', 'basic')), kernal: readFileSync(join(VICE, 'C64', 'kernal')),
   chargen: readFileSync(join(VICE, 'C64', 'chargen')), dos1541: readFileSync(join(VICE, 'DRIVES', 'dos1541')),
 });
-c.applyConfig({ trueDrive: !process.env.FAST, uci: !!process.env.UCI });
+c.applyConfig({ trueDrive: !process.env.FAST, uci: !!process.env.UCI, reuSize: Number(process.env.REU ?? 0) });
 c.hardReset();
 c.updateTraps();
 c.historyEnabled = true;

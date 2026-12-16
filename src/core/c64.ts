@@ -493,6 +493,9 @@ export class C64 implements CpuBus, VicMemory {
       if (this.writeTrace && this.writeTrace.addrs[addr]) this.writeTrace.hit(addr, v, this.cpu.lastPc);
     }
     this.writeMem(addr, v);
+    // REU $FF00 trigger: a command armed without bit 4 runs after the CPU's next
+    // write to $FF00 (the write itself still lands), as on the 1700/1764/1750
+    if (addr === 0xff00 && this.reu?.armed) this.reuTransfer();
   }
 
   private readMem(addr: number): number {

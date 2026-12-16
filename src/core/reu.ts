@@ -95,8 +95,8 @@ export class REU {
     return false;
   }
 
-  /** $FF00 trigger mode: the command waits for a write to $FF00. */
-  get waitsForFF00(): boolean { return !(this.command & 0x10); }
+  /** A command armed in $FF00 trigger mode (execute set, bit 4 clear): the CPU's next write to $FF00 starts it. */
+  get armed(): boolean { return (this.command & 0x90) === 0x80; }
 
   private checkIrq(): void {
     if (this.irqMask & 0x80 && this.status & this.irqMask & 0x60) { this.status |= 0x80; this.setIrq(true); }

@@ -321,7 +321,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
       field('File browser root', h('div', { class: 'row' },
         h('span', { class: 'mono' }, app.settings.ultimate.browseDir || '(home folder)'),
         btn('Choose…', { cls: 'small', onClick: async () => { const d = await window.host.chooseDir(app.settings.ultimate.browseDir || undefined); if (d) { app.settings.ultimate.browseDir = d; app.persist(); clear(el); renderers.ultimate(app, el); } } })),
-        'The Ultimate menu (Ctrl+U) browses this folder: Enter runs a file, Space mounts it without running, F-keys switch views.'),
+        'The Ultimate-style file browser (Ctrl+U) opens this folder: Enter runs a file or looks inside a disk, Space mounts it without running, Backspace goes up a folder.'),
       h('div', { class: 'hint', style: 'margin-top:10px' }, 'Dual SID, SID player and the menu work like on the Ultimate. Stereo SID is set on the Machine page.'),
       h('div', { class: 'page-title', style: 'margin-top:18px' }, 'Real C64 Ultimate on the network'),
       field('IP address', h('div', { class: 'row' },
@@ -339,7 +339,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
 
   keys(_app, el) {
     const rows: [string, string][] = [
-      ['Ctrl+O', 'Open & autostart'], ['Drag & drop', 'Autostart (hold Shift to only attach)'], ['Ctrl+U', 'Ultimate menu / file browser'], ['Ctrl+Shift+U', 'Send the program to a real C64 Ultimate'],
+      ['Ctrl+O', 'Open & autostart'], ['Drag & drop', 'Autostart (hold Shift to only attach)'], ['Ctrl+U', 'Ultimate-style file browser'], ['Ctrl+Shift+U', 'Send the program to a real C64 Ultimate'],
       ['F9 / Ctrl+P', 'Pause / resume'], ['Ctrl+R / Ctrl+Shift+R', 'Soft / hard reset'], ['Ctrl+W', 'Warp mode'],
       ['Ctrl+S / Ctrl+L', 'Quick save / load state'], ['Ctrl+Z (hold)', 'Rewind'], ['Ctrl+J', 'Swap joystick ports'],
       ['Ctrl+Shift+V', 'Type clipboard text'], ['Ctrl+Enter', 'Fullscreen'], ['F12 / Ctrl+D', 'Toggle debugger'],

@@ -21,7 +21,7 @@ import { SPRITES_ONLY_KEY } from '../core/vic';
 import { AudioOut } from './audio';
 import { Video } from './video';
 import { InputManager, DEVICE_NAMES } from './input';
-import { Settings, keyLabel, loadSettings, saveSettings, TURBO_SPEEDS } from './settings';
+import { Settings, keyLabel, loadSettings, saveSettings, REU_SIZES, TURBO_SPEEDS } from './settings';
 import { btn, dropdown, h, icon, installTooltips, menuItem, toast, clear, hex4 } from './ui/dom';
 import { openSettings } from './ui/settingsDialog';
 import { DebuggerUI } from './ui/debugger';
@@ -82,6 +82,7 @@ export class App {
   private joyKeysSig = '';
   private dbgBtn!: HTMLButtonElement;
   private speedBtn!: HTMLButtonElement;
+  private ultimateBtn!: HTMLButtonElement;
   private sidBar!: HTMLElement;
   private sidPrevBtn!: HTMLButtonElement;
   private sidNextBtn!: HTMLButtonElement;
@@ -389,7 +390,30 @@ export class App {
     ]);
     main.append(btn('', { icon: 'paste', title: 'Type text from clipboard (Ctrl+Shift+V)', onClick: () => this.pasteText() }));
     main.append(h('span', { class: 'tb-sep' }));
-    main.append(btn('Ultimate', { icon: 'ultimate', title: 'Ultimate menu / file browser (Ctrl+U)', onClick: () => this.ultimate.toggle() }));
+    // Ultimate menu: Ultimate 64 hardware (one-click mode, REU, audio, turbo
+    // registers), the file browser, and sending to a real Ultimate
+    this.ultimateBtn = btn('Ultimate', { icon: 'ultimate', title: 'C64 Ultimate: Ultimate 64 mode, REU, file browser (Ctrl+U), send to a real Ultimate' });
+    main.append(this.ultimateBtn);
+    dropdown(this.ultimateBtn, () => {
+      const m = this.settings.machine;
+      const tick = (on: boolean) => (on ? '☑ ' : '☐ ');
+      const dot = (on: boolean) => (on ? '● ' : '  ');
+      return [
+        h('div', { class: 'menu-title' }, 'C64 Ultimate'),
+        menuItem(`${tick(this.ultimateMode)}Ultimate 64 mode (16 MB REU, turbo registers, command interface)`, () => this.setUltimateMode(!this.ultimateMode)),
+        h('hr'),
+        h('div', { class: 'menu-title' }, 'RAM Expansion Unit (restarts the program)'),
+        ...REU_SIZES.map((s) => menuItem(`${dot(s === m.reuSize)}${s === 0 ? 'Off' : s >= 1024 ? `${s / 1024} MB` : `${s} KB`}`, () => this.setReuSize(s))),
+        menuItem('Load REU image (.reu)…', () => this.openDialog(true, REU_FILTERS), '', 'reu'),
+        h('hr'),
+        menuItem(`${tick(m.ultimateAudio)}Ultimate Audio sample player ($DF20–$DFFF)`, () => this.setMachine({ ultimateAudio: !m.ultimateAudio }, false, m.ultimateAudio ? 'Ultimate Audio off' : 'Ultimate Audio on')),
+        menuItem(`${tick(m.turboControl !== 'manual')}Programs may set the CPU speed ($D030/$D031)`, () => this.setMachine({ turboControl: m.turboControl === 'manual' ? 'registers' : 'manual' }, false, m.turboControl === 'manual' ? 'Programs can now set the CPU speed with $D031' : 'CPU speed set from the toolbar only')),
+        h('hr'),
+        menuItem('Ultimate file browser', () => void this.ultimate.open(), 'Ctrl+U', 'open'),
+        menuItem(this.sendable ? `Send ${this.sendable.name} to a real C64 Ultimate` : 'Send to a real C64 Ultimate', () => void this.sendToUltimate(), 'Ctrl+Shift+U', 'ultimate'),
+        menuItem('Ultimate settings…', () => openSettings(this, 'ultimate'), '', 'settings'),
+      ];
+    });
     // SID player: only shown while a .sid tune is playing
     this.sidBar = h('span', { class: 'tb-group tb-sid' });
     this.sidBar.hidden = true;
@@ -1004,6 +1028,40 @@ export class App {
     } finally {
       this.c64uBusy = false;
     }
+  }
+
+  /** Ultimate 64 mode: the hardware Ultimate programs expect is all on. */
+  get ultimateMode(): boolean {
+    const m = this.settings.machine;
+    return m.reuSize === 16384 && m.uci && m.turboControl !== 'manual';
+  }
+
+  /** One click to an Ultimate 64 (16 MB REU, turbo registers, command interface) or back to a stock C64. */
+  setUltimateMode(on: boolean): void {
+    this.setMachine(on ? { reuSize: 16384, uci: true, turboControl: 'registers' } : { reuSize: 0, turboControl: 'manual', turbo: 1 }, true,
+      on ? 'Ultimate 64 mode on: 16 MB REU, turbo registers, command interface' : 'Ultimate 64 mode off: stock C64');
+  }
+
+  setReuSize(kb: number): void {
+    this.setMachine({ reuSize: kb }, true, kb ? `REU ${kb >= 1024 ? kb / 1024 + ' MB' : kb + ' KB'}` : 'REU off');
+  }
+
+  /**
+   * Change machine settings, apply them and keep them. With `restart`, the
+   * program last started runs again (or the machine resets): programs look
+   * for an REU only when they start.
+   */
+  setMachine(change: Partial<Settings['machine']>, restart: boolean, msg: string): void {
+    Object.assign(this.settings.machine, change);
+    this.persist();
+    this.c64.applyConfig({ ...this.settings.machine });
+    this.c64.updateTraps();
+    if (restart) {
+      if (this.lastStart) { msg += ` — restarting ${this.lastStart.name}`; void this.reboot(); }
+      else { this.sidInfo = null; this.c64.hardReset(); msg += ' — machine reset'; }
+    }
+    this.updateStatus();
+    toast(msg, false, 3500);
   }
 
   /** CPU speed in MHz (the Ultimate turbo setting): applied now and kept. */
@@ -1855,6 +1913,7 @@ export class App {
     const mhz = this.c64.cpuMhz, lab = this.speedBtn?.querySelector('span');
     if (lab && lab.textContent !== `${mhz} MHz`) lab.textContent = `${mhz} MHz`;
     this.speedBtn?.classList.toggle('on', mhz > 1);
+    this.ultimateBtn?.classList.toggle('on', this.ultimateMode);
     this.paintSidBar();
     const cfg = this.c64.config;
     document.getElementById('st-model')!.textContent =
