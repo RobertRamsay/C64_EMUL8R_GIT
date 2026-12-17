@@ -26,6 +26,7 @@ import { btn, dropdown, h, icon, installTooltips, menuItem, toast, clear, hex4 }
 import { openSettings } from './ui/settingsDialog';
 import { DebuggerUI } from './ui/debugger';
 import { UltimateMenu } from './ui/ultimate';
+import { UBEditor } from './ui/ubEditor';
 import { DEMOS } from './demos';
 
 type SpriteView = 'all' | 'background' | 'sprites';
@@ -83,6 +84,8 @@ export class App {
   private dbgBtn!: HTMLButtonElement;
   private speedBtn!: HTMLButtonElement;
   private ultimateBtn!: HTMLButtonElement;
+  /** the Ultimate BASIC editor pane */
+  ubEditor!: UBEditor;
   private sidBar!: HTMLElement;
   private sidPrevBtn!: HTMLButtonElement;
   private sidNextBtn!: HTMLButtonElement;
@@ -112,6 +115,7 @@ export class App {
     });
     // only the colours change: no re-layout, so dragging a colour picker stays smooth
     this.c64.uci.onPalette = () => { this.video.setPalette(this.screenPaletteHex()); this.video.redraw(); };
+    this.ubEditor = new UBEditor(this);
     this.buildToolbar();
     this.buildReuStatus();
     document.getElementById('brand-ver')!.textContent = 'v' + __APP_VERSION__;
@@ -394,6 +398,8 @@ export class App {
     // registers), the file browser, and sending to a real Ultimate
     this.ultimateBtn = btn('Ultimate', { icon: 'ultimate', title: 'C64 Ultimate: Ultimate 64 mode, REU, file browser (Ctrl+U), send to a real Ultimate' });
     main.append(this.ultimateBtn);
+    // Ultimate BASIC: the editor pane beside the screen
+    main.append(this.ubEditor.button);
     dropdown(this.ultimateBtn, () => {
       const m = this.settings.machine;
       const tick = (on: boolean) => (on ? '☑ ' : '☐ ');
@@ -620,6 +626,7 @@ export class App {
       else if (ctrl && e.code === 'KeyJ') this.swapPorts();
       else if (ctrl && e.code === 'KeyK') this.setKeyJoystickOff(!this.input.keysetsOff);
       else if (ctrl && e.code === 'KeyM') this.grabMouse(!this.mouseGrabbed);
+      else if (ctrl && e.code === 'KeyE') this.ubEditor.toggle();
       else if (ctrl && e.shiftKey && e.code === 'KeyU') void this.sendToUltimate();
       else if (ctrl && e.code === 'KeyU') this.ultimate.toggle();
       else if (ctrl && e.code === 'KeyS') this.quickSave();

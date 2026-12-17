@@ -340,7 +340,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
 
   keys(_app, el) {
     const rows: [string, string][] = [
-      ['Ctrl+O', 'Open & autostart'], ['Drag & drop', 'Autostart (hold Shift to only attach)'], ['Ctrl+U', 'Ultimate-style file browser'], ['Ctrl+Shift+U', 'Send the program to a real C64 Ultimate'],
+      ['Ctrl+O', 'Open & autostart'], ['Drag & drop', 'Autostart (hold Shift to only attach)'], ['Ctrl+U', 'Ultimate-style file browser'], ['Ctrl+E', 'Ultimate BASIC editor (Ctrl+Enter or F5 runs the program)'], ['Ctrl+Shift+U', 'Send the program to a real C64 Ultimate'],
       ['F9 / Ctrl+P', 'Pause / resume'], ['Ctrl+R / Ctrl+Shift+R', 'Soft / hard reset'], ['Ctrl+W', 'Warp mode'],
       ['Ctrl+S / Ctrl+L', 'Quick save / load state'], ['Ctrl+Z (hold)', 'Rewind'], ['Ctrl+J', 'Swap joystick ports'],
       ['Ctrl+Shift+V', 'Type clipboard text'], ['Ctrl+Enter', 'Fullscreen'], ['F12 / Ctrl+D', 'Toggle debugger'],

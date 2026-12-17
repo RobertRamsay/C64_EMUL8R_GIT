@@ -5,3 +5,8 @@ declare module '*.prg' {
   const data: Uint8Array;
   export default data;
 }
+
+declare module '*.ub' {
+  const text: string;
+  export default text;
+}
