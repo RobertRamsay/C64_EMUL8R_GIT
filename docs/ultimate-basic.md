@@ -1,0 +1,322 @@
+# Ultimate BASIC — design proposal
+
+Working name. Status: planning, nothing built yet (2026-12-17).
+
+A BASIC for the C64 that reads as close to plain English as possible and
+turns the hardware registers into simple words: `border C_WHITE`,
+`sprite x(0) = 100`, `joy fire(2)`. Part of C64EMUL8R, **free**, with no
+features held back. Programs made with it belong to their authors: share or
+sell them, no credit needed (welcome, though).
+
+## 1. How it works
+
+- A **Ultimate BASIC** button to the right of the Ultimate button opens the
+  editor beside the C64 screen.
+- **Run** (Ctrl+Enter) compiles the program to 6510 machine code and starts it.
+  With the program already running, Ctrl+Enter recompiles and restarts it.
+- The result is an ordinary `.prg`: it runs on a real C64, goes over with
+  Send to C64 Ultimate, and the debugger steps through it.
+- Compiling (not interpreting) keeps it fast enough for games.
+
+## 2. Ground rules of the language
+
+1. **English first.** The full word is the main form (`background`, `colour`,
+   `multicolour`). A few short forms are accepted (`back`, `bkg`, `color`);
+   help and examples always show the full word.
+2. **Numbered things use brackets:** `sprite x(0)`, `background(1)`,
+   `voice wave(1)`, `joy fire(2)`.
+3. **Named values have a prefix**, so they never clash with variables, and
+   typing the prefix lists the whole family in autocomplete:
+
+   | Prefix | Family | Examples |
+   |---|---|---|
+   | `C_` | colours | `C_WHITE`, `C_LIGHT_BLUE` |
+   | `W_` | SID waveforms | `W_TRIANGLE`, `W_SAW`, `W_PULSE`, `W_NOISE` |
+   | `F_` | filter types | `F_LOWPASS`, `F_BANDPASS`, `F_HIGHPASS` |
+   | `K_` | keys | `K_SPACE`, `K_RETURN`, `K_F1`, `K_A` |
+   | `E_` | sprite edge rules | `E_STOP`, `E_WRAP`, `E_BOUNCE`, `E_HIDE` |
+   | `M_` | screen modes | `M_TEXT`, `M_BITMAP`, `M_MULTICOLOUR_BITMAP` |
+
+4. **Numbers always work** wherever a named value does.
+5. **`=` is optional** for simple settings: `border C_WHITE` = `border = C_WHITE`.
+6. No line numbers; capitals don't matter; comments start with `'` or `rem`.
+
+## 3. Colours
+
+| No. | Name | No. | Name |
+|---|---|---|---|
+| 0 | `C_BLACK` | 8 | `C_ORANGE` |
+| 1 | `C_WHITE` | 9 | `C_BROWN` |
+| 2 | `C_RED` | 10 | `C_LIGHT_RED` |
+| 3 | `C_CYAN` | 11 | `C_DARK_GREY` |
+| 4 | `C_PURPLE` | 12 | `C_GREY` |
+| 5 | `C_GREEN` | 13 | `C_LIGHT_GREEN` |
+| 6 | `C_BLUE` | 14 | `C_LIGHT_BLUE` |
+| 7 | `C_YELLOW` | 15 | `C_LIGHT_GREY` |
+
+`GRAY` spellings are accepted. Open: whether bare names (`white`) and the
+short form `ground` are kept as extras.
+
+## 4. Command list
+
+### Program structure
+| Command | Meaning |
+|---|---|
+| `label name:` / `goto name` | jump to a named label |
+| `gosub name` … `return` | subroutine |
+| `procedure name(a, b)` … `end procedure` | named routine, no result; call as `name 1, 2` or `call name(1, 2)` |
+| `function name(a, b)` … `return value` … `end function` | named routine that gives a result: `d = distance(x1, y1, x2, y2)` (see section 5) |
+| `end` / `stop` | end the program / pause into the debugger |
+| `include "file.ub"` | pull in a file from outside the project |
+| `asm` … `end asm` | inline 6502 assembly |
+
+### Variables, data and maths
+| Command | Meaning |
+|---|---|
+| `x = 5` | no declaring needed; whole numbers −32768…32767 by default |
+| `byte b`, `word w`, `number n`, `text t$` | optional types |
+| `const speed = 3` | fixed value |
+| `dim map(40, 25)` | arrays |
+| `data`, `read`, `restore` | value lists |
+| `+ - * / mod`, `and or xor not`, `<< >>` | operators |
+| `abs sgn min max hi lo sqr sin cos` | maths functions |
+| `len left$ right$ mid$ str$ val chr$ asc` | text functions |
+
+### Random numbers
+| Command | Meaning |
+|---|---|
+| `rnd(n)` | 0 to n−1 |
+| `random(a, b)` | a to b, both included: `random(1, 6)` |
+| `choose(a, b, c, …)` | one of the values at random; numbers, colours, text, variables |
+| `chance(25)` | true 25 % of the time |
+| `shuffle list` | mix up an array |
+| `random seed 1234` | same sequence every run (levels, testing) |
+| `s = random seed` | read the current seed (level codes) |
+| `randomize` | unpredictable seed; mixes in the moment of the player's first key/fire press, because an emulator starts on the same cycle every run |
+
+A small 16-bit generator, a few cycles per number.
+
+### Decisions and loops
+| Command | Meaning |
+|---|---|
+| `if … then …` / `if` … `else if` … `else` … `end if` | one-line or block |
+| `for i = 1 to 10 step 2` … `next` | counted loop with a counter |
+| `repeat 5` … `end repeat` | run 5 times (count may be a variable; `times` optional; one-line `repeat 3: sound beep`) |
+| `repeat` … `until cond` | loop until true (bare `repeat` = this form) |
+| `while cond` … `end while` | loop while true |
+| `forever` … `end forever` | endless (game loops) |
+| `exit` / `continue` | leave the loop / next round |
+| `select x` … `case 1, 2` … `case else` … `end select` | pick a case |
+
+### Screen and text
+| Command | Meaning |
+|---|---|
+| `border n` | border colour ($D020) |
+| `background n` (= `background(0)`) | background colour ($D021); short forms `back`, `bkg` |
+| `background(1..3) = n` | extra background colours ($D022–$D024) |
+| `cls` | clear screen |
+| `print …` / `print at x, y, …` | text |
+| `ink n` | text colour |
+| `reverse on/off` | reversed text |
+| `char(x, y)` / `charcolour(x, y)` | read/write a screen cell / its colour |
+| `fill x, y, w, h, char, colour` | fill an area |
+| `charset upper/lower/at addr` | character set |
+| `screen at addr`, `screen on/off` | screen memory, blanking |
+
+### Graphics
+| Command | Meaning |
+|---|---|
+| `mode M_TEXT / M_MULTICOLOUR_TEXT / M_EXTENDED / M_BITMAP / M_MULTICOLOUR_BITMAP` | screen mode |
+| `plot`, `unplot`, `line x1, y1 to x2, y2` | pixels, lines |
+| `box`, `filled box`, `circle x, y, r`, `pen n` | shapes, drawing colour |
+| `bitmap clear`, `load picture "x.koa"` | bitmap helpers |
+
+### Scrolling and raster
+| Command | Meaning |
+|---|---|
+| `scroll x(0..7)` / `scroll y(0..7)` | fine scroll |
+| `columns 38/40`, `rows 24/25` | narrow screen for scrolling |
+| `shift screen left/right/up/down` | move the screen one cell |
+| `wait frame` / `wait frames n` | sync to the refresh (50/s PAL, 60/s NTSC) |
+| `wait raster n`, `raster` | wait for / read the beam line |
+| `on raster n call proc` | raster interrupt (splits, more than 8 sprites) |
+
+### Sprites (0–7)
+| Command | Meaning |
+|---|---|
+| `sprite on(n)` / `sprite off(n)` | show / hide |
+| `sprite x(n)`, `sprite y(n)` | position (X over 255 handled) |
+| `sprite colour(n)`, `sprite shape(n)` | colour, frame |
+| `sprite multicolour(n)`, `sprite colour1`/`colour2` | multicolour |
+| `sprite wide(n)`, `sprite tall(n)`, `sprite behind(n)` | expand, priority |
+| `sprite define 13` … `end define` | frame drawn in `.`/`#` rows (opens in the sprite editor) |
+| `animate sprite n frames a to b speed s` | runs by itself |
+| `move sprite n to x, y` | jump there now |
+| `move sprite n to x, y speed s` | glide at s pixels per frame in a straight line, by itself; s may be a variable or a fraction (`0.5`) |
+| `sprite moving(n)`, `wait sprite n`, `stop sprite n` | glide state |
+| `sprite speed x(n) = s`, `sprite speed y(n) = s` | steady drift per frame |
+| `sprite edge(n) = E_STOP/E_WRAP/E_BOUNCE/E_HIDE`, `sprite at edge(n)` | screen edge rule and test |
+| `sprite hit(n)`, `sprite hits(a, b)`, `background hit(n)` | collisions |
+
+Fractions use a whole part plus a hidden 1/256 part per sprite. At 50 frames/s,
+`speed 2` crosses 320 pixels in 3.2 s (NTSC is 20 % faster).
+
+### Input
+| Command | Meaning |
+|---|---|
+| `joy up/down/left/right/fire(p)` | joystick port 1 or 2 |
+| `wait fire(p)` | wait for fire (also stirs the random seed) |
+| `key`, `wait key`, `keydown(K_SPACE)` | keyboard |
+| `input "prompt"; v` | type a value |
+| `mouse x`, `mouse y`, `mouse left`, `mouse right` | 1351 mouse |
+| `paddle(n)` | paddles |
+
+### Sound
+| Command | Meaning |
+|---|---|
+| `volume n` | master volume |
+| `voice wave(v) = W_PULSE` | waveform |
+| `voice envelope(v) = a, d, s, r` | ADSR |
+| `voice pulse(v) = n`, `voice note(v) = "C4"`, `voice frequency(v) = n` | pulse width, pitch |
+| `voice on(v)` / `voice off(v)` | gate |
+| `play "C4 E4 G4"` | music string in the background |
+| `filter cutoff n`, `filter resonance n`, `filter type F_LOWPASS`, `filter voice(v) on` | filter |
+| `sound beep / zap / explosion / pickup` | ready-made effects |
+| `play sid "x.sid"`, `stop sid`, `sid2 at $D420` | SID tunes, second SID |
+
+### Time and memory
+| Command | Meaning |
+|---|---|
+| `wait 0.5 seconds`, `timer`, `reset timer` | timing |
+| `peek`, `poke`, `peekw`, `pokew` | raw memory |
+| `copy a to b length n`, `fill memory` | block moves |
+| `vic bank n`, `sys addr`, `memory free` | misc |
+
+### Disk
+`load "x" to addr`, `save "x" from addr length n`, `directory`, `file exists("x")`.
+
+### Ultimate features
+`speed 48`, `badlines off`, `reu store / fetch / swap`, `reu size`,
+`is ultimate`, `sample play "x.raw" voice n`, `uci command …` (later).
+Using these marks the program as needing an Ultimate 64 (the existing
+"needs an Ultimate 64" pop-up).
+
+### Debugging
+`debug print x` (to the emulator log), `breakpoint`, `watch x` (Watch tab).
+
+## 5. Functions and procedures
+
+```
+function distance(x1, y1, x2, y2)
+  dx = abs(x2 - x1)
+  dy = abs(y2 - y1)
+  return max(dx, dy)
+end function
+
+procedure explode(n)
+  sound explosion
+  animate sprite n frames 20 to 27 speed 3
+end procedure
+
+if distance(px, py, ex, ey) < 12 then explode 1
+```
+
+- **Functions** give a result and can be used inside any expression;
+  **procedures** don't. Both take parameters.
+- **Local by default.** Variables first set inside a function belong to it;
+  `shared score` uses the program-wide one.
+- **Optional parameters** with defaults: `procedure flash(n, times = 3)`.
+- **Several results** through `byref`: `procedure get_pos(n, byref x, byref y)`.
+- Functions can be passed to `on raster … call` and used from any script in
+  the project.
+- Locals live in fixed memory per function (fast on a 6510), so a function
+  can't call itself unless marked `recursive` (which uses a small software
+  stack).
+
+## 6. Projects and scripts
+
+Like Game Maker scripts: a program is a **project** made of several
+**scripts**, each holding functions, procedures or plain code.
+
+- A project is a folder: `project.ubp` (name, start script, target machine,
+  settings) plus one `.ub` text file per script.
+- **Script list** beside the editor: new, rename, duplicate, delete, drag to
+  reorder, folders for grouping (`player`, `enemies`, `sound`…).
+- **Everything in the project is compiled together**: functions in any script
+  can be called from any other, no `include` needed. `include` stays for
+  files outside the project (shared libraries).
+- **Tabs** for open scripts; **Ctrl+P** jumps to a script or function by name.
+- **Autosave** while typing, plus **undo history** per script;
+  **recent projects** on the Open menu; single `.ub` files still open on
+  their own for quick experiments.
+- **Export**: Build PRG (any C64), Send to C64 Ultimate, and **Share project
+  (.zip)** for passing programs around.
+- **Templates** for new projects: empty, text adventure, single-screen game,
+  scrolling shooter.
+- Memory report before building: code, variables, sprite data, free.
+
+## 7. Editor
+
+### Autocomplete (as in VS Code)
+- A list opens while typing: each entry shows its full form and a one-line
+  description, e.g. `sprite x(n) = value` — "Sets sprite n's X position, 0–511".
+- **Knows where you are:** after `sprite` only sprite properties; after
+  `border` the `C_` colours with swatches; after `joy fire(` 1 or 2; your own
+  variables, functions, procedures and labels from every script.
+- Ignores capitals and matches mid-word (`edg` → `sprite edge(n)`,
+  `lb` → `C_LIGHT_BLUE`).
+- **Tab / Enter** accept, **Esc** closes, **↑/↓** move, **Ctrl+Space** opens,
+  **Ctrl+Shift+Space** shows the parameter hint again.
+- **Templates**: `for`, `if`, `function`, `procedure`, `sprite define`,
+  `move sprite … speed` fill in with Tab stops.
+- **Parameter hints** while typing inside brackets.
+- **Hover** shows description, range, hardware register and a tiny example.
+
+### Also
+Syntax colouring; errors underlined as you type in plain English; outline of
+functions and labels; Ctrl+click goes to a definition; source-level stepping
+in the debugger with variables by name in the Watch tab.
+
+## 8. Built-in reference
+
+- On the Ultimate BASIC menu: **Command reference**, a searchable document of
+  every command — an expanded form of what autocomplete shows.
+- Each entry: syntax, description, parameters with ranges, the hardware
+  register it touches, an example with a **Try it** button (runs it in the
+  emulator), and related commands.
+- Search box (as you type, matches names and descriptions), category list
+  matching section 4, A–Z index.
+- **F1** in the editor opens the entry for the word under the cursor.
+- Also: a Getting started guide and the example programs (move a sprite with
+  the joystick, colour bars, bouncing balls, play a tune, a tiny game).
+- **One catalogue drives everything**: a single data file of commands
+  (syntax, description, ranges, register, example) feeds autocomplete, hover,
+  parameter hints, the reference and an exported web/PDF manual, so they never
+  disagree.
+
+## 9. Extras
+
+- Claude link: MCP tools to write, compile and run Ultimate BASIC programs.
+- Later: character set editor link, like the sprite editor link.
+
+## 10. Free
+
+Free with everything included. Support without limits: pay what you want on
+itch, a supporter link in About and the examples, optional paid extras around
+it (tutorial pack building a full game, asset packs, printed/PDF manual).
+"Open in C64 Dev Machine" export later as the step up.
+
+## 11. Open questions
+
+1. Compile (recommended) or interpret.
+2. Final name (the itch page says the emulator isn't affiliated with the C64
+   Ultimate makers).
+3. Bare colour names and `ground` as extras or not.
+
+## 12. First version
+
+Language: structure, functions/procedures, variables, loops (incl.
+`repeat n`), random helpers, screen and text, sprites with movement,
+joystick and keys, simple sound. Editor: projects and scripts, autocomplete,
+hover, errors, command reference with search. Then graphics modes, raster
+interrupts, disk, Ultimate commands, source-level debugging.
