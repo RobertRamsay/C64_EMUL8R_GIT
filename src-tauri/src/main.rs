@@ -64,7 +64,7 @@ fn num(s: Option<&String>) -> Option<i64> {
 }
 
 fn parse_args(argv: &[String]) -> LaunchArgs {
-    let media = RegexBuilder::new(r"\.(prg|p00|d64|g64|t64|tap|crt|sid|bin|c64s)$").case_insensitive(true).build().unwrap();
+    let media = RegexBuilder::new(r"\.(prg|p00|d64|g64|t64|tap|crt|sid|bin|c64s|zip|7z)$").case_insensitive(true).build().unwrap();
     let digits = Regex::new(r"^\d+$").unwrap();
     let mut a = LaunchArgs::default();
     let mut i = 0;
@@ -275,7 +275,7 @@ struct Filter { name: String, extensions: Vec<String> }
 
 fn media_filters() -> Vec<Filter> {
     vec![
-        Filter { name: "C64 media".into(), extensions: ["prg", "p00", "d64", "g64", "tap", "t64", "crt", "sid", "bin", "c64s", "reu"].iter().map(|s| s.to_string()).collect() },
+        Filter { name: "C64 media".into(), extensions: ["prg", "p00", "d64", "g64", "tap", "t64", "crt", "sid", "bin", "c64s", "reu", "zip", "7z"].iter().map(|s| s.to_string()).collect() },
         Filter { name: "All files".into(), extensions: vec!["*".into()] },
     ]
 }

@@ -21,7 +21,7 @@ function parseArgs(argv: string[]): LaunchArgs {
     const t = argv[i];
     const k = t.replace(/^--?/, '').toLowerCase();
     if (!t.startsWith('-')) {
-      if (/\.(prg|p00|d64|g64|t64|tap|crt|sid|bin|c64s)$/i.test(t) && existsSync(t)) a.file = t;
+      if (/\.(prg|p00|d64|g64|t64|tap|crt|sid|bin|c64s|zip|7z)$/i.test(t) && existsSync(t)) a.file = t;
       continue;
     }
     switch (k) {
@@ -206,7 +206,7 @@ ipcMain.handle('roms:palettes', async (_e, romPath?: string) => {
 
 // ---------------------------------------------------------------- files
 const MEDIA_FILTERS = [
-  { name: 'C64 media', extensions: ['prg', 'p00', 'd64', 'g64', 'tap', 't64', 'crt', 'sid', 'bin', 'c64s', 'reu'] },
+  { name: 'C64 media', extensions: ['prg', 'p00', 'd64', 'g64', 'tap', 't64', 'crt', 'sid', 'bin', 'c64s', 'reu', 'zip', '7z'] },
   { name: 'All files', extensions: ['*'] },
 ];
 

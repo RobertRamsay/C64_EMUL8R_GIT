@@ -27,6 +27,7 @@ if (tests) builds.push({ ...common, entryPoints: ['tools/headless.ts'], outfile:
 if (tests) builds.push({ ...common, entryPoints: ['tools/testbench.ts'], outfile: 'dist/tests/testbench.js', platform: 'node', format: 'cjs' });
 if (tests) builds.push({ ...common, entryPoints: ['tools/ubasic-test.ts'], outfile: 'dist/tests/ubasic.js', platform: 'node', format: 'cjs' });
 if (tests) builds.push({ ...common, entryPoints: ['tools/ubc.ts'], outfile: 'dist/tests/ubc.js', platform: 'node', format: 'cjs' });
+if (tests) builds.push({ ...common, entryPoints: ['tools/archivetest.ts'], outfile: 'dist/tests/archivetest.js', platform: 'node', format: 'cjs' });
 
 copyStatic();
 if (watch) {

@@ -12,6 +12,7 @@ import { engineInfo, slowExplanation, type EngineInfo } from './perf';
 import { c64uSend, C64uError } from './c64u';
 import { attachMedia, detectMedia, loadReuImage, parseSid, reuCompanion, siblingReu, startSid, SidInfo, MEDIA_EXTENSIONS } from '../core/loaders';
 import { D64 } from '../core/d64';
+import { isArchive, planArchive, shortName, unpackArchive, type ArchiveFile } from '../core/archive';
 import { parseLabels } from '../core/monitor';
 import { BinaryMonitor } from '../core/binmon';
 import { deserializeState, serializeState } from '../core/snapshot';
@@ -321,6 +322,12 @@ export class App {
       h('hr'),
       menuItem('Eject disk', () => void this.ejectDisk(), '', 'eject'),
       menuItem('Save disk image as…', () => this.saveDisk(), '', 'save'),
+      ...(this.archive && this.archive.disks.length > 1 ? [
+        h('hr'),
+        h('div', { class: 'menu-title' }, `Disks in ${this.archive.name} (swap, keeps running)`),
+        ...this.archive.disks.map((d, i) => menuItem(`${this.c64.vdiskName === shortName(d.name) ? '●' : '○'} ${shortName(d.name)}`, () => void this.swapArchiveDisk(i), '', 'disk')),
+        h('hr'),
+      ] : []),
       menuItem('Insert new blank disk', () => { void this.flushDisk(); this.c64.insertDisk(D64.blank().data, 'blank.d64'); this.setDiskSource('blank.d64'); this.mediaLabel = 'Disk blank.d64'; this.updateStatus(); toast('Blank disk inserted'); }, '', 'disk'),
       h('hr'),
       menuItem(this.c64.tape.playing ? 'Stop tape' : 'Press PLAY on tape', () => { if (this.c64.tape.playing) this.c64.tape.stop(); else this.c64.tape.play(); this.updateStatus(); }, '', 'tape'),
@@ -808,8 +815,9 @@ export class App {
     } catch (e) { toast('Cannot read REU image: ' + (e as Error).message, true); }
   }
 
-  attach(name: string, data: Uint8Array, autostart: boolean, path?: string): void {
+  attach(name: string, data: Uint8Array, autostart: boolean, path?: string, fromArchive?: ArchiveSource): void {
     if (!this.c64.hasRoms) { toast('Load ROMs first', true); return; }
+    if (isArchive(data)) { void this.attachArchive(name, data, autostart, path); return; }
     try {
       if (path) {
         window.host.dirname(path).then((d: string) => { this.settings.ui.lastDir = d; });
@@ -834,6 +842,9 @@ export class App {
       if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) this.c64.attachCartridge(null);
       this.sidInfo = null;
       const isDisk = kind === 'd64' || kind === 'g64';
+      // a file of its own: the disks of an archive opened before are no longer offered
+      if (!fromArchive && (isDisk || autostart)) this.archive = null;
+      if (fromArchive) this.skipSiblingReu = true; // the archive's own REU image (if any) is already in
       // save the outgoing disk's changes before it is replaced
       if (isDisk) void this.flushDisk();
       const direct = autostart ? this.directStartFor(path) : undefined;
@@ -843,8 +854,8 @@ export class App {
       this.skipSiblingReu = false;
       void this.loadMediaSymbols(path);
       if (autostart) this.lastStart = this.sendable = { name, data, path };
-      if (isDisk) this.setDiskSource(name, path);
-      this.mediaLabel = desc;
+      if (isDisk) this.setDiskSource(name, fromArchive ? fromArchive.savedPath(name) : path);
+      this.mediaLabel = fromArchive ? `${desc} (from ${fromArchive.name})` : desc;
       this.running = true;
       this.updatePauseUi();
       this.updateStatus();
@@ -855,6 +866,66 @@ export class App {
     } catch (e) {
       toast((e as Error).message, true, 4000);
     }
+  }
+
+  // ------------------------------------------------------------- zip / 7z archives
+  /** the archive the media in the drive came from: its disks swap in from the Open menu */
+  private archive: ArchiveSource | null = null;
+
+  /**
+   * A .zip / .7z: unpacked in memory and started the way the download is meant to run
+   * (a cartridge, else disk 1, else a tape or program; an REU image in it is loaded first).
+   * The archive is never written: a disk the C64 saves to goes into "<archive> (saved).d64"
+   * beside it, which is used instead of the archive's copy from then on.
+   */
+  private async attachArchive(name: string, data: Uint8Array, autostart: boolean, path?: string): Promise<void> {
+    let files: ArchiveFile[];
+    try { files = unpackArchive(data); } catch (e) { toast(`Cannot unpack ${name}: ${(e as Error).message}`, true, 5000); return; }
+    const plan = planArchive(files);
+    if (!plan) { toast(`${name} holds no C64 program, disk, tape or cartridge`, true, 5000); return; }
+    const dir = path ? await window.host.dirname(path).catch(() => null) : null;
+    const sep = path?.includes('\\') ? '\\' : '/';
+    const stem = name.replace(/\.(zip|7z)$/i, '');
+    const multi = plan.disks.length > 1;
+    const src: ArchiveSource = {
+      name, disks: plan.disks,
+      savedPath: (disk) => (dir && /\.d64$/i.test(disk) ? `${dir}${sep}${stem}${multi ? ' - ' + disk.replace(/\.d64$/i, '') : ''} (saved).d64` : undefined),
+    };
+    if (plan.reu && plan.kind !== 'reu') {
+      try {
+        const kb = loadReuImage(this.c64, plan.reu.data);
+        this.setReuImage(shortName(plan.reu.name));
+        toast(`REU image ${shortName(plan.reu.name)} from ${name} loaded (${kb >= 1024 ? kb / 1024 + ' MB' : kb + ' KB'} REU)`, false, 3000);
+      } catch (e) { toast('Cannot load REU image: ' + (e as Error).message, true); }
+    }
+    this.archive = src;
+    const main = shortName(plan.main.name);
+    const isDisk = plan.kind === 'd64' || plan.kind === 'g64';
+    this.attach(main, isDisk ? await this.archiveDiskData(src, plan.main) : plan.main.data, autostart, path, src);
+    if (this.archive === src && files.length > 1) {
+      const others = plan.disks.length > 1 ? `, ${plan.disks.length} disks (swap them from the Open menu)` : '';
+      this.debugger.log(`${name}: started ${main}${others}. In it: ${files.map((f) => shortName(f.name)).join(', ')}`);
+    }
+  }
+
+  /** an archive's disk: the copy saved beside the archive when the C64 has written to it, else the archive's */
+  private async archiveDiskData(src: ArchiveSource, disk: ArchiveFile): Promise<Uint8Array> {
+    const saved = src.savedPath(shortName(disk.name));
+    if (saved) { try { return await window.host.readFile(saved); } catch { /* not saved to yet */ } }
+    return disk.data;
+  }
+
+  /** Put another disk of the archive into the drive; the program keeps running. */
+  async swapArchiveDisk(i: number): Promise<void> {
+    const src = this.archive, disk = src?.disks[i];
+    if (!src || !disk) return;
+    await this.flushDisk();
+    const name = shortName(disk.name);
+    this.c64.insertDisk(await this.archiveDiskData(src, disk), name);
+    this.setDiskSource(name, src.savedPath(name));
+    this.mediaLabel = `Disk ${name} (from ${src.name})`;
+    this.updateStatus();
+    toast(`${name} inserted, the program keeps running`);
   }
 
   playSid(data: Uint8Array, name: string, song?: number): void {
@@ -1029,6 +1100,7 @@ export class App {
     try {
       let data = f.data;
       if (f.path) { try { data = await window.host.readFile(f.path); } catch { /* gone: send the copy from before */ } }
+      if (isArchive(data)) data = f.data; // started from a zip / 7z: send the file that was in it
       const isSid = detectMedia(f.name, data) === 'sid';
       toast('C64 Ultimate: ' + await c64uSend({ ip: u.device.trim(), password: u.password }, { name: f.name, data, sidSong: isSid && this.sidInfo ? this.sidSong : undefined }));
     } catch (e) {
@@ -2017,6 +2089,16 @@ function btnIcon(name: string): SVGSVGElement {
 }
 
 export { MEDIA_EXTENSIONS };
+
+/** where media came from when it was in a .zip / .7z */
+interface ArchiveSource {
+  /** the archive's file name */
+  name: string;
+  /** its disk images, disk 1 first */
+  disks: ArchiveFile[];
+  /** the file a disk's changes are written to (beside the archive), undefined when they stay in memory */
+  savedPath(disk: string): string | undefined;
+}
 
 const REU_FILTERS = [{ name: 'REU image', extensions: ['reu'] }, { name: 'All files', extensions: ['*'] }];
 
