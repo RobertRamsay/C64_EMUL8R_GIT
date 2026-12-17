@@ -54,8 +54,9 @@ sell them, no credit needed (welcome, though).
 | 6 | `C_BLUE` | 14 | `C_LIGHT_BLUE` |
 | 7 | `C_YELLOW` | 15 | `C_LIGHT_GREY` |
 
-`GRAY` spellings are accepted. Open: whether bare names (`white`) and the
-short form `ground` are kept as extras.
+`GRAY` spellings are accepted. Colours are only ever `C_` names or numbers:
+no bare names like `white`, and no `ground` for background, so ordinary
+words stay free for variables.
 
 ## 4. Command list
 
@@ -311,7 +312,6 @@ it (tutorial pack building a full game, asset packs, printed/PDF manual).
 1. Compile (recommended) or interpret.
 2. Final name (the itch page says the emulator isn't affiliated with the C64
    Ultimate makers).
-3. Bare colour names and `ground` as extras or not.
 
 ## 12. First version
 
