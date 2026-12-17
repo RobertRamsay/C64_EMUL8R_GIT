@@ -36,6 +36,7 @@ import ex21 from '../../../examples/ultimate-basic/21-project-catch.ubp';
 import ex22 from '../../../examples/ultimate-basic/22-screen.ub';
 import ex23 from '../../../examples/ultimate-basic/23-bitmap.ub';
 import ex24 from '../../../examples/ultimate-basic/24-raster-scrolling.ub';
+import ex25 from '../../../examples/ultimate-basic/25-text-guess-the-word.ub';
 import rocketBin from '../../../examples/ultimate-basic/rocket.bin';
 
 /** files the bundled examples include (found by name while the program isn't saved) */
@@ -101,6 +102,7 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '22 Text screen: char, fill, timer, copy', text: ex22 },
   { name: '23 Bitmap graphics: plot, line, box, circle', text: ex23 },
   { name: '24 Raster bars and smooth scrolling', text: ex24 },
+  { name: '25 Text: guess the word (input, mid$, instr)', text: ex25 },
 ];
 
 /** what well-known addresses are, for the machine code view */

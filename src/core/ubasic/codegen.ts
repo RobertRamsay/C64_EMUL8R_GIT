@@ -14,6 +14,8 @@ import { EFFECT_NAMES, noteFreq } from './sound-rt';
 import { readSpriteFile } from '../sprites';
 import { foldConst, parse, UBError, type CmdOp, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
 import { LIB_FOR, LIB_NAMES, libRoutines } from './lib';
+import { TEXT_MAX, TEXT_SIZE } from './text-rt';
+import { TEXT_BUILTINS, type Target } from './parser';
 
 export interface CompileResult {
   /** the .prg file: load address then bytes */
@@ -127,6 +129,10 @@ class Gen {
   /** draws on the bitmap; changes the screen (put back at the end) */
   private usesBitmap = false;
   private needsMove = false;
+  /** text literals with their length first (for text work) */
+  private lstrings = new Map<string, string>();
+  /** text work buffers in use (each routine has its own: a call mustn't overwrite its caller's) */
+  private tdepth = 0;
   private usesDisplay = false;
   /** note tables for play, emitted with the text */
   private tunes: { label: string; bytes: number[] }[] = [];
@@ -177,6 +183,7 @@ class Gen {
     }
     emitRuntime(a, this.used);
     for (const [text, label] of this.strings) { a.label(label); a.bytes(...petscii(text), 0); }
+    for (const [text, label] of this.lstrings) { a.label(label); a.bytes(text.length, ...petscii(text)); }
     for (const tune of this.tunes) { a.label(tune.label); a.bytes(...tune.bytes); }
     const codeEnd = a.pc;
     const spr = this.usesSprites ? this.placeFrames() : undefined;
@@ -199,7 +206,7 @@ class Gen {
       this.warnings.push(new UBError(`The program reaches ${hex4(Math.max(this.org, 0xa000))}-${hex4(Math.min(end, 0xc000) - 1)}, under the BASIC ROM: BASIC is switched off while it runs and back on when it ends`, at.line, at.col));
     }
     for (const [name, pos] of this.globalsRead) {
-      if (!this.globalsSet.has(name)) this.warnings.push(new UBError(`"${name}" is used but never set, so it's always 0. Is it misspelt?`, pos.line, pos.col));
+      if (!this.globalsSet.has(name)) this.warnings.push(new UBError(`"${name}" is used but never set, so it's always ${name.endsWith('$') ? 'empty' : '0'}. Is it misspelt?`, pos.line, pos.col));
     }
     const image = Uint8Array.from(this.prog.codeAt ? a.out : a.out.slice(this.org - ORG));
     let file: number[];
@@ -326,16 +333,19 @@ class Gen {
         if (this.arrays.has(s.name)) this.err(`The array "${s.name}" is made twice`, s);
         if (this.routines.has(s.name)) this.err(`"${s.name}" is already a function or procedure`, s);
         const size = s.dims.reduce((n, d) => n * (d + 1), 1);
-        this.arrays.set(s.name, { dims: s.dims, label: 'a_' + s.name, at: s });
-        this.names.set('a_' + s.name, s.name + '()');
-        this.a.bss('a_' + s.name, size * 2);
+        const isText = s.name.endsWith('$');
+        if (isText && size * TEXT_SIZE > 0x6000) this.err(`"${s.name}" would need ${size * TEXT_SIZE} bytes (each text takes ${TEXT_SIZE}): make it smaller`, s);
+        const label = 'a_' + s.name.replace('$', '_s');
+        this.arrays.set(s.name, { dims: s.dims, label, at: s });
+        this.names.set(label, s.name + '()');
+        this.a.bss(label, size * (isText ? TEXT_SIZE : 2));
       } else if (s.k === 'label') {
         if (this.userLabels.has(s.name)) this.err(`There are two labels called "${s.name}"`, s);
         this.userLabels.set(s.name, s);
         this.names.set('u_' + s.name, 'label ' + s.name);
       } else if (info && s.k === 'shared') s.names.forEach((n) => info.shared.add(n));
-      else if (info && (s.k === 'assign' && !s.target.idx || s.k === 'for')) {
-        const n = s.k === 'assign' ? s.target.name : s.v.name;
+      else if (info && ((s.k === 'assign' || s.k === 'input') && !s.target.idx || s.k === 'for')) {
+        const n = s.k === 'for' ? s.v.name : s.target.name;
         if (!info.params.includes(n)) info.locals.add(n);
       }
       if (info) {
@@ -439,6 +449,7 @@ class Gen {
   /** The address label of a plain variable. */
   private varLabel(name: string, at: Pos, writing: boolean): string {
     if (name.startsWith('#')) return name.slice(1);
+    if (name.endsWith('$')) this.err(`"${name}" holds text, not a number. len(${name}) gives its length, val(${name}) reads a number from it`, at);
     if (this.routines.has(name)) this.err(`"${name}" is a ${this.routines.get(name)!.r.isFunction ? 'function' : 'procedure'}, not a variable`, at);
     if (this.arrays.has(name)) this.err(`"${name}" is an array: use ${name}(number)`, at);
     const r = this.cur;
@@ -456,6 +467,179 @@ class Gen {
     return label;
   }
   private hiddenVar(): string { return this.slot(`t_${this.hidden++}`, '(work space)'); }
+
+  // ------------------------------------------------------------ text
+  private tslot(label: string, name?: string): string {
+    this.a.bss(label, TEXT_SIZE);
+    if (name && !this.names.has(label)) this.names.set(label, name);
+    return label;
+  }
+
+  /** the buffer of a text variable (name ends in $) */
+  private textLabel(name: string, at: Pos, writing: boolean): string {
+    if (this.arrays.has(name)) this.err(`"${name}" is a list: use ${name}(number)`, at);
+    const base = name.slice(0, -1);
+    const r = this.cur;
+    if (r) {
+      if (r.params.includes(name)) return this.tslot(`tp_${r.r.name}_${base}`, `${r.r.name}.${name}`);
+      if (r.locals.has(name)) return this.tslot(`tl_${r.r.name}_${base}`, `${r.r.name}.${name}`);
+    }
+    if (writing) this.globalsSet.add(name);
+    else if (!this.globalsRead.has(name)) this.globalsRead.set(name, at);
+    return this.tslot('tv_' + base, name);
+  }
+
+  /** a text work buffer (give it back with release(), last taken first) */
+  private tempText(): string { return this.tslot(`tt_${this.cur ? this.cur.r.name.replace('$', '_s') : 'main'}_${this.tdepth++}`, '(text work space)'); }
+  private release(n = 1): void { this.tdepth -= n; }
+
+  private lstr(text: string, at: Pos): string {
+    if (text.length > TEXT_MAX) this.err(`Text holds at most ${TEXT_MAX} characters; this has ${text.length}`, at);
+    let l = this.lstrings.get(text);
+    if (!l) { l = `ls_${this.lstrings.size}`; this.lstrings.set(text, l); this.names.set(l, `"${text.length > 14 ? text.slice(0, 13) + '…' : text}"`); }
+    return l;
+  }
+
+  /** zero page pointer = address of a label */
+  private setPtr(zp: number, l: Operand): void {
+    const a = this.a;
+    const op = typeof l === 'string' ? { l } : l;
+    a.op('LDA', 'imm', { ...(op as object), part: 'lo' } as Operand); a.op('STA', 'zp', zp);
+    a.op('LDA', 'imm', { ...(op as object), part: 'hi' } as Operand); a.op('STA', 'zp', zp + 1);
+  }
+
+  private copyText(src: string, dst: string): void {
+    if (src === dst) return;
+    this.setPtr(T1, src); this.setPtr(T0, dst); this.jsr('tcopy');
+  }
+
+  /** Text to read: a variable or literal as it is, anything else worked out into a work buffer (temp: give it back). */
+  private textSource(e: Expr): { label: string; temp: boolean } {
+    if (e.k === 'str') return { label: this.lstr(e.v, e), temp: false };
+    if (e.k === 'var' && e.name.endsWith('$')) return { label: this.textLabel(e.name, e, false), temp: false };
+    const t = this.tempText();
+    this.evalText(e, t);
+    return { label: t, temp: true };
+  }
+
+  private needText(e: Expr): void {
+    if (!isText(e)) this.err('This is a number, but text is needed here. str$(n) turns a number into text', e);
+  }
+
+  /** Work out a text expression into the buffer dst. */
+  private evalText(e: Expr, dst: string): void {
+    const a = this.a;
+    const saveN = (fn: () => void) => { this.ev((e as Expr & { k: 'call' }).args[1]); a.op('STA', 'zp', T4); a.op('STX', 'zp', T4 + 1); fn(); };
+    switch (e.k) {
+      case 'str': this.copyText(this.lstr(e.v, e), dst); return;
+      case 'var':
+        if (!e.name.endsWith('$')) this.err(`"${e.name}" is a number. To use it as text write str$(${e.name})`, e);
+        this.copyText(this.textLabel(e.name, e, false), dst);
+        return;
+      case 'bin': {
+        if (e.op !== '+') this.err(`Text can only be joined with +`, e);
+        if (!isText(e.l) || !isText(e.r)) this.err('To join a number to text, turn it into text first: "SCORE " + str$(score)', e);
+        this.evalText(e.l, dst);
+        const r = this.textSource(e.r);
+        this.setPtr(T1, r.label); this.setPtr(T0, dst); this.jsr('tappend');
+        if (r.temp) this.release();
+        return;
+      }
+      case 'call': {
+        const args = e.args;
+        switch (e.name) {
+          case 'left$': case 'right$':
+            this.needText(args[0]); this.evalText(args[0], dst);
+            saveN(() => { this.setPtr(T0, dst); a.op('LDA', 'zp', T4); a.op('LDX', 'zp', T4 + 1); this.jsr(e.name === 'left$' ? 'tleft' : 'tright'); });
+            return;
+          case 'mid$':
+            this.needText(args[0]); this.evalText(args[0], dst);
+            saveN(() => { this.setPtr(T0, dst); a.op('LDA', 'zp', T4); a.op('LDX', 'zp', T4 + 1); this.jsr('tdrop'); });
+            if (args[2]) {
+              this.ev(args[2]); a.op('STA', 'zp', T4); a.op('STX', 'zp', T4 + 1);
+              this.setPtr(T0, dst); a.op('LDA', 'zp', T4); a.op('LDX', 'zp', T4 + 1); this.jsr('tleft');
+            }
+            return;
+          case 'str$':
+            if (isText(args[0])) this.err('str$ turns a number into text; this is text already', args[0]);
+            this.ev(args[0]); this.jsr('tstr'); this.copyText('rt_numbuf', dst);
+            return;
+          case 'chr$':
+            if (isText(args[0])) this.err('chr$ needs a character code (a number), like chr$(65)', args[0]);
+            this.ev(args[0]); a.op('STA', 'zp', T4); this.setPtr(T0, dst); a.op('LDA', 'zp', T4); this.jsr('tchr');
+            return;
+          case 'choose': {
+            for (const x of args) this.needText(x);
+            if (args.length === 1) { this.evalText(args[0], dst); return; }
+            const done = a.fresh();
+            const pick = this.hiddenVar();
+            this.ev({ line: e.line, col: e.col, k: 'call', name: 'rnd', args: [{ line: e.line, col: e.col, k: 'num', v: args.length }] });
+            a.op('STA', 'abs', pick);
+            args.forEach((x, i) => {
+              const next = a.fresh();
+              if (i < args.length - 1) {
+                const take = a.fresh();
+                a.op('LDA', 'abs', pick); a.op('CMP', 'imm', i); a.op('BEQ', 'rel', take); a.op('JMP', 'abs', next);
+                a.label(take);
+              }
+              this.evalText(x, dst); a.op('JMP', 'abs', done);
+              a.label(next);
+            });
+            a.label(done);
+            return;
+          }
+        }
+        const arr = this.arrays.get(e.name);
+        if (arr) {
+          if (!e.name.endsWith('$')) this.err(`"${e.name}" is a list of numbers. To use one as text write str$(${e.name}(…))`, e);
+          this.elementAddr(e.name, args, e);
+          a.op('LDA', 'zp', PTR); a.op('STA', 'zp', T1); a.op('LDA', 'zp', PTR + 1); a.op('STA', 'zp', T1 + 1);
+          this.setPtr(T0, dst); this.jsr('tcopy');
+          return;
+        }
+        const r = this.routines.get(e.name);
+        if (r && r.r.isFunction && e.name.endsWith('$')) {
+          this.callRoutine(r, args, e);
+          this.copyText(this.textResult(r), dst);
+          return;
+        }
+        if (r && !r.r.isFunction) this.err(`"${e.name}" is a procedure, so it doesn't give a value`, e);
+        this.err(e.name.endsWith('$') ? `There's no function or list called "${e.name}"` : `"${e.name}" gives a number, but text is needed here. str$(…) turns a number into text`, e);
+      }
+      // eslint-disable-next-line no-fallthrough
+      default:
+        this.err('This is a number, but text is needed here. str$(n) turns a number into text', e);
+    }
+  }
+
+  /** the buffer a text function puts its answer in */
+  private textResult(r: RInfo): string { return this.tslot(`tr_${r.r.name.replace('$', '_s')}`, `${r.r.name} answer`); }
+
+  /** Put text into a variable or list element. */
+  private assignText(target: Target, e: Expr): void {
+    const a = this.a;
+    this.needText(e);
+    if (target.idx) {
+      if (!this.arrays.has(target.name)) this.err(`There's no list called "${target.name}". Make one first with dim ${target.name}(size)`, target);
+      const t = this.tempText();
+      this.evalText(e, t);
+      this.elementAddr(target.name, target.idx, target);
+      a.op('LDA', 'zp', PTR); a.op('STA', 'zp', T0); a.op('LDA', 'zp', PTR + 1); a.op('STA', 'zp', T0 + 1);
+      this.setPtr(T1, t); this.jsr('tcopy');
+      this.release();
+      return;
+    }
+    const dst = this.textLabel(target.name, target, true);
+    // the variable is used in its own new value (a$ = "X" + a$): work it out aside first
+    let mentions = false;
+    walkExpr(e, (x) => { if ((x.k === 'var' || x.k === 'call') && x.name === target.name) mentions = true; });
+    if (mentions && !(e.k === 'var' && e.name === target.name)) {
+      const t = this.tempText();
+      this.evalText(e, t);
+      this.copyText(t, dst);
+      this.release();
+    } else this.evalText(e, dst);
+  }
 
   private str(text: string): string {
     let l = this.strings.get(text);
@@ -495,7 +679,7 @@ class Gen {
     const c = foldConst(e);
     if (c !== undefined) { a.op('LDA', 'imm', c & 0xff); a.op('LDX', 'imm', (c >> 8) & 0xff); return; }
     switch (e.k) {
-      case 'str': this.err('Text can only be printed for now (text variables come later)', e);
+      case 'str': this.err('This is text, but a number is needed here. val("12") reads a number from text', e);
       // eslint-disable-next-line no-fallthrough
       case 'var': this.load(this.varLabel(e.name, e, false)); return;
       case 'seed': this.use('rng'); a.op('LDA', 'abs', 'rt_seed'); a.op('LDX', 'abs', { l: 'rt_seed', off: 1 }); return;
@@ -543,7 +727,10 @@ class Gen {
 
   private bin(e: Expr & { k: 'bin' }): void {
     const a = this.a;
-    if (e.l.k === 'str' || e.r.k === 'str') this.err('Text can only be printed for now (text variables come later)', e);
+    if (isText(e.l) || isText(e.r)) {
+      if (!COMPARES.has(e.op)) this.err(e.op === '+' ? 'Joined text can go into a text variable or be printed: a$ = b$ + c$' : `Text can't be used in sums. val(…) reads a number from text`, e);
+      return this.bin(textCompare(e));
+    }
     if (COMPARES.has(e.op)) {
       const s = this.operands(e.l, e.r);
       const yes = a.fresh(), done = a.fresh();
@@ -620,6 +807,7 @@ class Gen {
     const c = foldConst(cond);
     if (c !== undefined) { if (!c) a.op('JMP', 'abs', target); return; }
     const yes = a.fresh();
+    if (cond.k === 'bin' && COMPARES.has(cond.op) && (isText(cond.l) || isText(cond.r))) cond = textCompare(cond);
     if (cond.k === 'bin' && COMPARES.has(cond.op)) {
       const s = this.operands(cond.l, cond.r);
       this.cmpBranch(cond.op, s, yes);
@@ -642,8 +830,28 @@ class Gen {
     const num = (v: number): Expr => ({ line: e.line, col: e.col, k: 'num', v });
     const bin = (op: string, l: Expr, r: Expr): Expr => ({ line: e.line, col: e.col, k: 'bin', op, l, r });
     const rnd = (n: Expr): Expr => ({ line: e.line, col: e.col, k: 'call', name: 'rnd', args: [n] });
-    for (const x of args) if (x.k === 'str') this.err('Text can only be printed for now (text variables come later)', x);
+    const textArgs = new Set(['len', 'val', 'asc', 'instr', '$cmp', 'choose']);
+    if (TEXT_BUILTINS.has(e.name) || (e.name === 'choose' && isText(e))) this.err(`"${e.name}" gives text, but a number is needed here`, e);
+    if (!textArgs.has(e.name) && !this.routines.has(e.name)) {
+      for (const x of args) if (isText(x)) this.err('This is text, but a number is needed here. val(…) reads a number from text', x);
+    }
     switch (e.name) {
+      case 'len': case 'val': case 'asc': {
+        this.needText(args[0]);
+        const s = this.textSource(args[0]);
+        this.setPtr(T1, s.label);
+        if (e.name === 'len') { a.op('LDY', 'imm', 0); a.op('LDA', 'izy', T1); a.op('LDX', 'imm', 0); } else this.jsr(e.name === 'val' ? 'tval' : 'tasc');
+        if (s.temp) this.release();
+        return;
+      }
+      case 'instr': case '$cmp': {
+        this.needText(args[0]); this.needText(args[1]);
+        const x = this.textSource(args[0]);
+        const y = this.textSource(args[1]);
+        this.setPtr(T0, x.label); this.setPtr(T1, y.label); this.jsr(e.name === 'instr' ? 'tinstr' : 'tcmp');
+        this.release(Number(x.temp) + Number(y.temp));
+        return;
+      }
       case 'keydown': {
         const k = foldConst(args[0]);
         const m = k === undefined ? undefined : keyMatrix(k);
@@ -723,6 +931,7 @@ class Gen {
         return;
       }
     }
+    if (e.name.endsWith('$')) this.err(`"${e.name}" gives text, but a number is needed here. len(…) gives its length, val(…) reads a number from it`, e);
     const arr = this.arrays.get(e.name);
     if (arr) { this.elementAddr(e.name, args, e); a.op('LDY', 'imm', 1); a.op('LDA', 'izy', PTR); a.op('TAX'); a.op('DEY'); a.op('LDA', 'izy', PTR); return; }
     const r = this.routines.get(e.name);
@@ -742,15 +951,21 @@ class Gen {
     }
     const flat: Expr = idx.length === 1 ? idx[0]
       : { line: at.line, col: at.col, k: 'bin', op: '+', l: { line: at.line, col: at.col, k: 'bin', op: '*', l: idx[0], r: { line: at.line, col: at.col, k: 'num', v: arr.dims[1] + 1 } }, r: idx[1] };
+    const size = name.endsWith('$') ? TEXT_SIZE : 2;
     const c = foldConst(flat);
     if (c !== undefined) {
-      a.op('LDA', 'imm', { l: arr.label, off: c * 2, part: 'lo' }); a.op('STA', 'zp', PTR);
-      a.op('LDA', 'imm', { l: arr.label, off: c * 2, part: 'hi' }); a.op('STA', 'zp', PTR + 1);
+      a.op('LDA', 'imm', { l: arr.label, off: c * size, part: 'lo' }); a.op('STA', 'zp', PTR);
+      a.op('LDA', 'imm', { l: arr.label, off: c * size, part: 'hi' }); a.op('STA', 'zp', PTR + 1);
       return;
     }
     this.ev(flat);
-    a.op('STA', 'zp', PTR); a.op('TXA'); a.op('STA', 'zp', PTR + 1);
-    a.op('ASL', 'zp', PTR); a.op('ROL', 'zp', PTR + 1);
+    if (size === 2) {
+      a.op('STA', 'zp', PTR); a.op('TXA'); a.op('STA', 'zp', PTR + 1);
+      a.op('ASL', 'zp', PTR); a.op('ROL', 'zp', PTR + 1);
+    } else {
+      a.op('STA', 'zp', T0); a.op('STX', 'zp', T0 + 1); a.op('LDA', 'imm', size); a.op('STA', 'zp', T1); a.op('LDA', 'imm', 0); a.op('STA', 'zp', T1 + 1);
+      this.jsr('mul'); a.op('STA', 'zp', PTR); a.op('STX', 'zp', PTR + 1);
+    }
     a.op('CLC'); a.op('LDA', 'zp', PTR); a.op('ADC', 'imm', { l: arr.label, part: 'lo' }); a.op('STA', 'zp', PTR);
     a.op('LDA', 'zp', PTR + 1); a.op('ADC', 'imm', { l: arr.label, part: 'hi' }); a.op('STA', 'zp', PTR + 1);
   }
@@ -764,9 +979,16 @@ class Gen {
       this.err(need === params.length ? `"${r.r.name}" takes ${params.length} value${params.length === 1 ? '' : 's'}`
         : `"${r.r.name}" takes ${need} to ${params.length} values`, at);
     }
-    for (const x of args) if (x.k === 'str') this.err(`Text can't be passed to a ${kind} yet (text variables come later)`, x);
-    const values = params.map((p, i) => args[i] ?? p.def!);
-    const slots = params.map((p) => this.slot(`p_${r.r.name}_${p.name}`, `${r.r.name}.${p.name}`));
+    const all = params.map((p, i) => args[i] ?? p.def!);
+    params.forEach((p, i) => {
+      if (p.name.endsWith('$') && !isText(all[i])) this.err(`"${p.name}" of "${r.r.name}" is text: give it text, like "HELLO" or str$(n)`, all[i]);
+      if (!p.name.endsWith('$') && isText(all[i])) this.err(`"${p.name}" of "${r.r.name}" is a number, but this is text. val(…) reads a number from text`, all[i]);
+    });
+    // text values go straight into the routine's own buffers
+    params.forEach((p, i) => { if (p.name.endsWith('$')) this.evalText(all[i], this.tslot(`tp_${r.r.name}_${p.name.slice(0, -1)}`, `${r.r.name}.${p.name}`)); });
+    const nums = params.map((p, i) => [p, all[i]] as const).filter(([p]) => !p.name.endsWith('$'));
+    const values = nums.map(([, v]) => v);
+    const slots = nums.map(([p]) => this.slot(`p_${r.r.name}_${p.name}`, `${r.r.name}.${p.name}`));
     if (values.length === 1) { this.ev(values[0]); this.store(slots[0]); }
     else if (values.length > 1) {
       // work all values out first: one may call this same routine
@@ -790,6 +1012,8 @@ class Gen {
     if (!this.cur?.r.lib) this.lineMap.push({ line: s.line, addr: a.pc });
     switch (s.k) {
       case 'assign': {
+        if (s.target.name.endsWith('$')) { this.assignText(s.target, s.e); return; }
+        if (isText(s.e)) this.err(`"${s.target.name}" holds numbers. Text goes in names ending in $, like ${s.target.name}$`, s.e);
         if (s.target.idx) {
           if (!this.arrays.has(s.target.name)) this.err(`There's no array called "${s.target.name}". Make one first with dim ${s.target.name}(size)`, s.target);
           this.ev(s.e); a.op('PHA'); a.op('TXA'); a.op('PHA');
@@ -811,6 +1035,10 @@ class Gen {
             if (!it.e.v) continue;
             const l = this.str(it.e.v);
             a.op('LDA', 'imm', { l, part: 'lo' }); a.op('LDX', 'imm', { l, part: 'hi' }); this.jsr('prstr');
+          } else if (isText(it.e)) {
+            const t = this.textSource(it.e);
+            this.setPtr(T1, t.label); this.jsr('tprint');
+            if (t.temp) this.release();
           } else { this.ev(it.e); this.jsr('prnum'); }
         }
         const last = s.items[s.items.length - 1];
@@ -846,6 +1074,7 @@ class Gen {
         return;
       }
       case 'for': {
+        if (s.v.name.endsWith('$')) this.err('A for loop counts with a number, not text', s.v);
         const v = this.varLabel(s.v.name, s.v, true);
         const top = a.fresh(), body = a.fresh(), cont = a.fresh(), brk = a.fresh();
         this.ev(s.from); this.store(v);
@@ -965,8 +1194,13 @@ class Gen {
         return;
       case 'return': {
         if (this.cur) {
-          if (this.cur.r.isFunction) { if (s.e) this.ev(s.e); else { a.op('LDA', 'imm', 0); a.op('TAX'); } }
-          else if (s.e) this.err('A procedure can\'t return a value; make it a function', s);
+          if (this.cur.r.isFunction && this.cur.r.name.endsWith('$')) {
+            const res = this.textResult(this.cur);
+            if (s.e) { this.needText(s.e); this.evalText(s.e, res); } else { a.op('LDA', 'imm', 0); a.op('STA', 'abs', res); }
+          } else if (this.cur.r.isFunction) {
+            if (s.e && isText(s.e)) this.err(`"${this.cur.r.name}" gives a number. To give text, name it ${this.cur.r.name}$`, s.e);
+            if (s.e) this.ev(s.e); else { a.op('LDA', 'imm', 0); a.op('TAX'); }
+          } else if (s.e) this.err('A procedure can\'t return a value; make it a function', s);
         }
         a.op('RTS');
         return;
@@ -1002,6 +1236,31 @@ class Gen {
       case 'volume': case 'voiceGate': case 'voiceSet': case 'play': case 'stopMusic': case 'waitMusic': case 'sound': case 'filter':
         return this.soundStmt(s);
       case 'cmd': return this.cmdStmt(s);
+      case 'input': {
+        const q = this.str((s.prompt ?? '') + '? ');
+        a.op('LDA', 'imm', { l: q, part: 'lo' }); a.op('LDX', 'imm', { l: q, part: 'hi' }); this.jsr('prstr');
+        const t = this.tempText();
+        this.setPtr(T0, t); this.jsr('tinput');
+        if (s.target.name.endsWith('$')) {
+          if (s.target.idx) {
+            if (!this.arrays.has(s.target.name)) this.err(`There's no list called "${s.target.name}". Make one first with dim ${s.target.name}(size)`, s.target);
+            this.elementAddr(s.target.name, s.target.idx, s.target);
+            a.op('LDA', 'zp', PTR); a.op('STA', 'zp', T0); a.op('LDA', 'zp', PTR + 1); a.op('STA', 'zp', T0 + 1);
+            this.setPtr(T1, t); this.jsr('tcopy');
+          } else this.copyText(t, this.textLabel(s.target.name, s.target, true));
+        } else {
+          // a number: read it from what was typed
+          this.setPtr(T1, t); this.jsr('tval');
+          if (s.target.idx) {
+            if (!this.arrays.has(s.target.name)) this.err(`There's no list called "${s.target.name}". Make one first with dim ${s.target.name}(size)`, s.target);
+            a.op('PHA'); a.op('TXA'); a.op('PHA');
+            this.elementAddr(s.target.name, s.target.idx, s.target);
+            a.op('LDY', 'imm', 1); a.op('PLA'); a.op('STA', 'izy', PTR); a.op('DEY'); a.op('PLA'); a.op('STA', 'izy', PTR);
+          } else this.store(this.varLabel(s.target.name, s.target, true));
+        }
+        this.release();
+        return;
+      }
     }
   }
 
@@ -1427,11 +1686,18 @@ class Gen {
     a.label(info.label);
     if (!info.r.lib) this.lineMap.push({ line: info.r.line, addr: a.pc });
     // locals start at 0 on every call
-    for (const n of info.locals) { const l = this.slot(`l_${info.r.name}_${n}`, `${info.r.name}.${n}`); a.op('LDA', 'imm', 0); a.op('STA', 'abs', l); a.op('STA', 'abs', { l, off: 1 }); }
+    const saveDepth = this.tdepth;
+    this.tdepth = 0;
+    for (const n of info.locals) {
+      if (n.endsWith('$')) { a.op('LDA', 'imm', 0); a.op('STA', 'abs', this.tslot(`tl_${info.r.name}_${n.slice(0, -1)}`, `${info.r.name}.${n}`)); continue; }
+      const l = this.slot(`l_${info.r.name}_${n}`, `${info.r.name}.${n}`); a.op('LDA', 'imm', 0); a.op('STA', 'abs', l); a.op('STA', 'abs', { l, off: 1 });
+    }
     this.block(info.r.body);
     this.endOf(info.r);
-    if (info.r.isFunction) { a.op('LDA', 'imm', 0); a.op('TAX'); }
+    if (info.r.isFunction && info.r.name.endsWith('$')) { a.op('LDA', 'imm', 0); a.op('STA', 'abs', this.textResult(info)); }
+    else if (info.r.isFunction) { a.op('LDA', 'imm', 0); a.op('TAX'); }
     a.op('RTS');
+    this.tdepth = saveDepth;
     this.cur = null;
   }
 }
@@ -1476,6 +1742,7 @@ function exprsOf(s: Stmt): Expr[] {
     case 'voiceSet': return [s.v, ...s.e];
     case 'filter': return [s.e, ...(s.v ? [s.v] : [])];
     case 'cmd': return s.args;
+    case 'input': return s.target.idx ?? [];
   }
   return [];
 }
@@ -1492,6 +1759,23 @@ function walkExpr(e: Expr, fn: (e: Expr) => void): void {
 }
 
 function walkExprs(s: Stmt, fn: (e: Expr) => void): void { for (const e of exprsOf(s)) walkExpr(e, fn); }
+
+/** Is this expression text (rather than a number)? Text names end in $. */
+export function isText(e: Expr): boolean {
+  switch (e.k) {
+    case 'str': return true;
+    case 'var': return e.name.endsWith('$');
+    case 'call': return e.name.endsWith('$') || (e.name === 'choose' && e.args.length > 0 && isText(e.args[0]));
+    case 'bin': return e.op === '+' && (isText(e.l) || isText(e.r));
+  }
+  return false;
+}
+
+/** a$ < b$ becomes $cmp(a$, b$) < 0 (which works with the number compares) */
+function textCompare(e: Expr & { k: 'bin' }): Expr & { k: 'bin' } {
+  if (!isText(e.l) || !isText(e.r)) throw new UBError('Text can only be compared with text. str$(n) turns a number into text', e.line, e.col);
+  return { line: e.line, col: e.col, k: 'bin', op: e.op, l: { line: e.line, col: e.col, k: 'call', name: '$cmp', args: [e.l, e.r] }, r: { line: e.line, col: e.col, k: 'num', v: 0 } };
+}
 
 /** Does the program use random numbers? Then they start from a mixed seed. */
 function usesRandom(p: Program): boolean {

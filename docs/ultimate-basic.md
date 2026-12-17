@@ -78,13 +78,13 @@ words stay free for variables.
 | Command | Meaning |
 |---|---|
 | `x = 5` | no declaring needed; whole numbers −32768…32767 by default |
-| `byte b`, `word w`, `number n`, `text t$` | optional types |
+| `name$ = "text"` | text: names ending in `$` (up to 80 characters); no types to declare |
 | `const speed = 3` | fixed value |
 | `dim map(40, 25)` | arrays |
 | `data`, `read`, `restore` | value lists |
 | `+ - * / mod`, `and or xor not`, `<< >>` | operators |
 | `abs sgn min max hi lo sqr sin cos` | maths functions |
-| `len left$ right$ mid$ str$ val chr$ asc` | text functions |
+| `len left$ right$ mid$ instr str$ val chr$ asc`, `+` joins, `= <> < >` compare | text functions |
 
 ### Random numbers
 | Command | Meaning |
@@ -440,6 +440,19 @@ interrupts, disk, Ultimate commands, source-level debugging.
   - The new command words stay usable as variable names (a command only when not followed by
     `=` or `(`); `raster`, `timer`, `char`, `charcolour` and `point` are reserved.
   - Examples 22 (text screen), 23 (bitmap), 24 (raster bars and smooth scrolling).
+- Stage 6b, text: done.
+  - Names ending in `$` hold text, up to 80 characters: variables, lists (`dim words$(10)`),
+    procedure and function parameters (`procedure greet(name$)`), and functions that give
+    text (`function shout$(t$)`). `+` joins (cut at 80), `= <> < >` compare (alphabetical).
+  - `len`, `left$`, `right$`, `mid$(t$, start[, n])`, `instr(t$, find$)`, `str$`, `val`, `chr$`,
+    `asc`; `choose(...)` with texts gives text; `input "question"; v` (text or number, adds
+    "? ").
+  - Each text is a fixed 81-byte buffer (length + characters): nothing is allocated while
+    running, so there's no garbage collection and no pauses. Each routine has its own text
+    work buffers, so a function used inside a text sum can't overwrite its caller's.
+    Machine code in `text-rt.ts`.
+  - Mixing text and numbers is an error that says what to use (`str$`, `val`).
+  - Example 25: guess the word.
 
 ## 14. Where the code goes (`code at`)
 

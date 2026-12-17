@@ -805,6 +805,43 @@ compileError('procedure used as value', 'procedure p\nend procedure\nx = p(1)', 
   compileError('columns are 38 or 40', 'columns 39', /38 or 40/);
 }
 
+// ---------------------------------------------------------------- text (stage 6b)
+screenHas('text variables: set, join, print', 'cls\nname$ = "ADA"\ngreet$ = "HELLO " + name$ + "!"\nprint greet$\nprint name$; " IS "; len(name$); " LONG"', ['HELLO ADA!', 'ADA IS 3 LONG']);
+screenHas('left$, right$, mid$', 'cls\nw$ = "COMMODORE"\nprint left$(w$, 3); "/"; right$(w$, 4); "/"; mid$(w$, 4, 3); "/"; mid$(w$, 7); "/"; left$(w$, 0); "/"; right$(w$, 99)', ['COM/DORE/MOD/ORE//COMMODORE']);
+screenHas('str$, val, chr$, asc', 'cls\nn = val("  -123XY") + 3\nprint n\na$ = "SCORE " + str$(n * 2) + " " + str$(0) + " " + str$(32767)\nprint a$\nprint chr$(65) + chr$(66); " "; asc("A"); " "; asc("")', ['-120', 'SCORE -240 0 32767', 'AB 65 0']);
+screenHas('compare text: = <> < >', 'cls\na$ = "APPLE"\nb$ = "APPLES"\nif a$ = "APPLE" then print "SAME"\nif a$ <> b$ then print "DIFF"\nif a$ < b$ then print "SHORTER FIRST"\nif "B" > "ABC" then print "B AFTER"\nif a$ = b$ then print "WRONG"\nx = (a$ = "APPLE")\nprint x', ['SAME', 'DIFF', 'SHORTER FIRST', 'B AFTER', '-1']);
+screenHas('instr finds text', 'cls\nprint instr("HELLO WORLD", "WORLD"), instr("HELLO", "XYZ"), instr("ABC", "A"), instr("ABC", "")', ['7 0 1 1']);
+screenHas('a$ = a$ + ... and joining past 80 is cut at 80', 'cls\na$ = "AB"\na$ = "<" + a$ + ">"\nprint a$\nb$ = ""\nfor i = 1 to 30\n  b$ = b$ + "XYZ"\nnext\nprint len(b$)', ['<AB>', '80']);
+screenHas('lists of text', 'cls\ndim w$(3)\nw$(0) = "ZERO"\nw$(3) = "THREE"\nfor i = 0 to 3\n  print i; w$(i); "."\nnext\nk = 3\nprint len(w$(k))', ['0ZERO.', '1.', '3THREE.', '5']);
+screenHas('text in procedures and functions', 'cls\nfunction shout$(t$)\n  return t$ + "!"\nend function\nprocedure show(t$, n)\n  m$ = t$\n  repeat n\n    print m$;\n  end repeat\n  print\nend procedure\nfunction initials$(a$, b$)\n  return left$(a$, 1) + left$(b$, 1)\nend function\nshow shout$("HI"), 3\nprint initials$("ADA", "LOVELACE") + shout$(initials$("X", "Y"))', ['HI!HI!HI!', 'ALXY!']);
+{
+  const c = screenHas('choose works with text', 'cls\nfor i = 1 to 6\n  print "<"; choose("ROCK", "PAPER", "SCISSORS"); ">"\nnext', ['READY.']);
+  if (c) { const picks = screen(c).split('\n').filter((l) => l.startsWith('<')); check('...each pick is one of the words', picks.length === 6 && picks.every((l) => /^<(ROCK|PAPER|SCISSORS)>$/.test(l)), picks.join(' ')); }
+}
+{
+  // input: type the answers while it waits
+  let c: C64 | null = null;
+  try {
+    const r = compile('cls\ninput "NAME"; n$\ninput "AGE"; age\nprint "HI "; n$; ", NEXT YEAR "; age + 1\ndim a$(2)\ninput a$(1)\nprint "GOT "; a$(1)');
+    c = new C64(); c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    attachMedia(c, 't.prg', r.prg, true);
+    frames(c, 200); c.typeText('ADA\r'); frames(c, 60); c.typeText('36\r'); frames(c, 60); c.typeText('PIE\r'); frames(c, 80);
+    const s = screen(c);
+    check('input reads text and numbers (with the question and a ?)', s.includes('NAME? ADA') && s.includes('AGE? 36') && s.includes('HI ADA, NEXT YEAR 37') && s.includes('GOT PIE'), s);
+  } catch (e) { check('input', false, e instanceof UBError ? `line ${e.line}: ${e.message}` : String(e)); }
+}
+compileError('a number into a text variable', 'a$ = 5', /text is needed here/);
+compileError('text into a number variable', 'x = "HI"', /holds numbers/);
+compileError('joining a number to text', 'a$ = "SCORE " + 5', /str\$\(score\)/);
+compileError('text in a sum', 'x = len("AB") + "C"', /./);
+compileError('comparing text with a number', 'if "A" = 1 then print 1', /compared with text/);
+compileError('text longer than 80', `a$ = "${'X'.repeat(81)}"`, /at most 80/);
+compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\np 5', /is text: give it text/);
+{
+  const r = compile('print n$');
+  check('warning for a text variable never set says it is empty', r.warnings.some((w) => /"n\$" is used but never set, so it's always empty/.test(w.message)), JSON.stringify(r.warnings.map((w) => w.message)));
+}
+
 if (process.argv.includes('--prg')) writeFileSync('ubasic-test.prg', compile('border C_RED').prg);
 console.log(failures ? `${failures} Ultimate BASIC test(s) failed` : 'all Ultimate BASIC tests passed');
 process.exit(failures ? 1 : 0);

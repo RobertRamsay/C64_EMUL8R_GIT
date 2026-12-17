@@ -155,6 +155,7 @@ export type Stmt = Pos & (
   | { k: 'waitMusic' }
   | { k: 'sound'; effect: string }
   | { k: 'filter'; prop: 'cutoff' | 'resonance' | 'type' | 'voice'; v?: Expr; e: Expr }
+  | { k: 'input'; prompt?: string; target: Target }
   /** screen, graphics, raster and memory commands: what they do is in codegen (CMD_ARGS says how many values) */
   | { k: 'cmd'; op: CmdOp; args: Expr[] }
 );
@@ -182,7 +183,12 @@ export const BUILTINS: Record<string, [number, number]> = {
   abs: [1, 1], sgn: [1, 1], min: [2, 2], max: [2, 2], hi: [1, 1], lo: [1, 1], peek: [1, 1], peekw: [1, 1],
   rnd: [1, 1], random: [2, 2], chance: [1, 1], choose: [1, 255], keydown: [1, 1],
   char: [2, 2], charcolour: [2, 2], charcolor: [2, 2], point: [2, 2],
+  // text
+  len: [1, 1], val: [1, 1], asc: [1, 1], instr: [2, 2], 'left$': [2, 2], 'right$': [2, 2], 'mid$': [2, 3], 'str$': [1, 1], 'chr$': [1, 1],
 };
+
+/** Built-in functions that give text. */
+export const TEXT_BUILTINS = new Set(['left$', 'right$', 'mid$', 'str$', 'chr$']);
 
 /** Values read without brackets. */
 export const READINGS = ['raster', 'timer'];
@@ -209,7 +215,7 @@ export const RESERVED = new Set([
   'exit', 'continue', 'select', 'case', 'goto', 'gosub', 'return', 'label', 'procedure', 'function', 'call', 'print',
   'cls', 'border', 'background', 'ink', 'poke', 'pokew', 'wait', 'randomize', 'dim', 'const', 'shared',
   'and', 'or', 'xor', 'not', 'mod', 'rem', 'sprite', 'move', 'animate', 'joy', 'key', 'include',
-  'volume', 'voice', 'play', 'sound', 'filter', ...Object.keys(BUILTINS), ...READINGS,
+  'volume', 'voice', 'play', 'sound', 'filter', 'input', ...Object.keys(BUILTINS), ...READINGS,
 ]);
 
 /** Command words that still work as variable names (a command when not followed by = or "("). */
@@ -333,7 +339,6 @@ class Parser {
     if (RESERVED.has(t.v)) this.err(`"${t.v}" is a command word, so it can't be used as ${what}`);
     if (t.v.startsWith('c_')) this.err(`Names starting with C_ are colours, so "${t.v}" can't be used as ${what}`);
     if (NAMED[t.v] !== undefined) this.err(`"${t.v.toUpperCase()}" is a named value, so it can't be used as ${what}`);
-    if (t.v.endsWith('$')) this.err('Text variables come in a later version');
     this.p++;
     return t as Tok & { t: 'id' };
   }
@@ -687,8 +692,20 @@ class Parser {
         return null;
       }
       case 'byte': case 'word': case 'number': case 'text':
-        if (this.peek().t === 'id') this.err('Variable types come in a later version: all numbers are whole numbers from -32768 to 32767');
+        if (this.peek().t === 'id') this.err('Variables don\'t need a type: numbers are whole numbers from -32768 to 32767, and names ending in $ (like name$) hold text');
         break;
+      case 'input': {
+        this.p++;
+        let prompt: string | undefined;
+        if (this.tok.t === 'str') {
+          prompt = this.tok.v;
+          this.p++;
+          if (!this.acceptOp(';') && !this.acceptOp(',')) this.err('Put ; between the question and the variable, like: input "YOUR NAME"; name$');
+        }
+        const n = this.target();
+        const idx = this.isOp('(') ? this.argList() : undefined;
+        return { ...at, k: 'input', prompt, target: { ...n, idx } };
+      }
       case 'include': {
         this.p++;
         if (this.acceptId('sprites') || this.acceptId('sprite')) {
@@ -961,7 +978,7 @@ class Parser {
   // --- expressions, lowest precedence first
   expr(allowText = false): Expr {
     const e = this.orExpr();
-    if (e.k === 'str' && !allowText) throw new UBError('Text can only be printed for now (text variables come later)', e.line, e.col);
+    void allowText;
     return e;
   }
   private binLevel(ops: string[], nextLevel: () => Expr): Expr {

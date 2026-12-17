@@ -1,0 +1,69 @@
+// 25 TEXT: GUESS THE WORD
+//
+// Names ending in $ hold text (up to 80 characters). This game uses:
+//   word$ = "..."            a text variable
+//   dim words$(n)            a list of texts
+//   a$ + b$                  joining texts
+//   len, mid$, instr         looking inside a text
+//   input "QUESTION"; g$     asking the player to type something
+//   if a$ = b$ then ...      comparing texts
+//   function shown$(...)     a function that gives text
+
+dim words$(5)
+words$(0) = "COMMODORE"
+words$(1) = "JOYSTICK"
+words$(2) = "SPRITE"
+words$(3) = "KEYBOARD"
+words$(4) = "CASSETTE"
+words$(5) = "BASIC"
+
+// the word with the letters not guessed yet as dashes
+function shown$(word$, got$)
+  out$ = ""
+  for i = 1 to len(word$)
+    c$ = mid$(word$, i, 1)
+    if instr(got$, c$) then out$ = out$ + c$ else out$ = out$ + "-"
+  next
+  return out$
+end function
+
+background C_BLUE
+border C_LIGHT_BLUE
+ink C_WHITE
+cls
+print "GUESS THE WORD!"
+print
+input "WHAT IS YOUR NAME"; name$
+if name$ = "" then name$ = "PLAYER"
+print "HELLO " + name$ + ". TYPE ONE LETTER AT A TIME."
+
+randomize
+word$ = words$(rnd(6))
+got$ = ""
+tries = 8
+
+while tries > 0
+  print
+  print shown$(word$, got$); "   ("; tries; " TRIES LEFT)"
+  if shown$(word$, got$) = word$ then exit
+  input "LETTER"; g$
+  g$ = left$(g$, 1)
+  if g$ = "" then continue
+  if instr(got$, g$) then
+    print "YOU HAD "; g$; " ALREADY"
+  else if instr(word$, g$) then
+    print "YES! "; g$; " IS IN IT"
+    got$ = got$ + g$
+  else
+    print "NO "; g$; ", SORRY"
+    got$ = got$ + g$
+    tries = tries - 1
+  end if
+end while
+
+print
+if tries > 0 then
+  print "WELL DONE "; name$; "! IT WAS "; word$
+else
+  print "OUT OF TRIES. IT WAS "; word$
+end if

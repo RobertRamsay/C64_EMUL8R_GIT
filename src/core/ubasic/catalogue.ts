@@ -12,10 +12,10 @@ import { EFFECTS } from './sound-rt';
 
 export type Category =
   | 'Program' | 'Variables and maths' | 'Random numbers' | 'Decisions and loops' | 'Screen and text'
-  | 'Graphics' | 'Raster and scrolling' | 'Sprites' | 'Sprite movement' | 'Collisions' | 'Input' | 'Sound' | 'Time and memory' | 'Named values';
+  | 'Text' | 'Graphics' | 'Raster and scrolling' | 'Sprites' | 'Sprite movement' | 'Collisions' | 'Input' | 'Sound' | 'Time and memory' | 'Named values';
 
 export const CATEGORIES: Category[] = ['Program', 'Variables and maths', 'Random numbers', 'Decisions and loops', 'Screen and text',
-  'Graphics', 'Raster and scrolling', 'Sprites', 'Sprite movement', 'Collisions', 'Input', 'Sound', 'Time and memory', 'Named values'];
+  'Text', 'Graphics', 'Raster and scrolling', 'Sprites', 'Sprite movement', 'Collisions', 'Input', 'Sound', 'Time and memory', 'Named values'];
 
 export interface Entry {
   name: string;
@@ -175,6 +175,19 @@ export const CATALOGUE: Entry[] = [
   cmd('Screen and text', 'reverse', 'reverse on/off', 'Prints in reverse (the colours swapped) until reverse off or the end of the line.', { example: 'reverse on\nprint "IMPORTANT"\nreverse off', snip: 'reverse ${1:on}' }),
   cmd('Screen and text', 'screen', 'screen on/off', 'Blanks the screen (just the border colour) or shows it again. Drawing while it\'s off is a little faster.', { reg: '$D011 bit 4', example: 'screen off\nwait 1 seconds\nscreen on', snip: 'screen ${1:off}' }),
   cmd('Screen and text', 'charset', 'charset upper/lower', 'Which letters show: upper = capitals and graphics (the C64 starts like this), lower = small and capital letters.', { reg: '$D018 bit 1', example: 'charset lower\nprint "Hello"', snip: 'charset ${1:lower}' }),
+
+  // ---------------------------------------------------------------- text
+  cmd('Text', 'text variables', 'name$ = "text"', 'A name ending in $ holds text instead of a number: up to 80 letters, digits and symbols. Join texts with +. A text that was never set is empty ("").', { range: '0-80 characters', example: 'name$ = "ADA"\ngreeting$ = "HELLO " + name$ + "!"\nprint greeting$', snip: '${1:name}$ = "${2:HELLO}"' }),
+  cmd('Text', 'input', 'input "question"; variable', 'Asks a question (it adds "? ") and waits for an answer typed on the keyboard, ended with RETURN. Into a text variable it goes as typed; into a number variable it\'s read as a number.', { example: 'input "WHAT IS YOUR NAME"; name$\ninput "HOW OLD ARE YOU"; age\nprint "HELLO "; name$; ", NEXT YEAR YOU\'LL BE "; age + 1', snip: 'input "${1:YOUR NAME}"; ${2:name$}' }),
+  fn('Text', 'len', 'len(text$)', 'How many characters a text has.', { range: '0-80', example: 'print len("COMMODORE")', snip: 'len(${1:text$})' }),
+  fn('Text', 'left$', 'left$(text$, n)', 'The first n characters.', { example: 'print left$("COMMODORE", 3)', snip: 'left$(${1:text$}, ${2:n})' }),
+  fn('Text', 'right$', 'right$(text$, n)', 'The last n characters.', { example: 'print right$("COMMODORE", 4)', snip: 'right$(${1:text$}, ${2:n})' }),
+  fn('Text', 'mid$', 'mid$(text$, start, n)', 'Characters from the middle: from position start (1 = the first), n of them (leave n out for all the rest).', { example: 'print mid$("COMMODORE", 4, 3)\nprint mid$("COMMODORE", 7)', snip: 'mid$(${1:text$}, ${2:start}, ${3:n})' }),
+  fn('Text', 'instr', 'instr(text$, find$)', 'Where find$ first appears in text$ (1 = at the start), or 0 when it isn\'t there.', { example: 'print instr("HELLO WORLD", "WORLD")', snip: 'instr(${1:text$}, ${2:find$})' }),
+  fn('Text', 'str$', 'str$(number)', 'A number as text, to join it to other text.', { example: 'score = 120\nline$ = "SCORE: " + str$(score)\nprint line$', snip: 'str$(${1:n})' }),
+  fn('Text', 'val', 'val(text$)', 'The number at the start of a text (spaces and a - are fine; 0 when there isn\'t one).', { example: 'print val("42 APPLES") + 1', snip: 'val(${1:text$})' }),
+  fn('Text', 'chr$', 'chr$(code)', 'The character with this code (PETSCII: 65 is A, 13 is RETURN, 147 clears the screen).', { range: '0-255', example: 'print chr$(65) + chr$(66) + chr$(67)', snip: 'chr$(${1:65})' }),
+  fn('Text', 'asc', 'asc(text$)', 'The code of the first character (0 for empty text).', { example: 'print asc("A")', snip: 'asc(${1:text$})' }),
 
   // ---------------------------------------------------------------- graphics
   cmd('Graphics', 'mode', 'mode M_TEXT / M_MULTICOLOUR_TEXT / M_EXTENDED / M_BITMAP / M_MULTICOLOUR_BITMAP', 'The screen mode. The bitmap modes draw pixels (plot, line, circle...): M_BITMAP is 320 x 200 with one pen colour per 8 x 8 block, M_MULTICOLOUR_BITMAP is 160 x 200 wide pixels with up to 3 colours per 4 x 8 block. Switching to a bitmap clears it; at the end of the program the text screen comes back.', { reg: '$D011, $D016, $D018; bitmap $2000-$3FFF', example: 'mode M_BITMAP\ncircle 160, 100, 50\nwait key', snip: 'mode ${1:M_BITMAP}' }),
