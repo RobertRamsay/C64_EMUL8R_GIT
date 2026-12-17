@@ -1,0 +1,97 @@
+// Ultimate BASIC: a small 6502 emitter with labels, used by the code
+// generator and the runtime library. Variables live in "bss" (reserved after
+// the code, not stored in the .prg, cleared when the program starts).
+
+import { opcodeFor, type Mode } from '../disasm';
+
+/** A number, or a label (plus offset), optionally just its low or high byte. */
+export type Operand = number | string | { l: string; off?: number; part?: 'lo' | 'hi' };
+
+const ONE_BYTE: ReadonlySet<Mode> = new Set<Mode>(['imm', 'zp', 'zpx', 'zpy', 'izx', 'izy', 'rel']);
+
+interface Fixup { at: number; ref: { l: string; off: number; part?: 'lo' | 'hi' }; kind: 'byte' | 'word' | 'rel' }
+
+export class Asm {
+  readonly out: number[] = [];
+  readonly labels = new Map<string, number>();
+  private fixups: Fixup[] = [];
+  private bssList: { name: string; size: number }[] = [];
+  private bssNames = new Set<string>();
+  private n = 0;
+
+  constructor(readonly org: number) {}
+
+  get pc(): number { return this.org + this.out.length; }
+
+  /** A unique local label name. */
+  fresh(prefix = 'L'): string { return `.${prefix}${this.n++}`; }
+
+  label(name: string): void {
+    if (this.labels.has(name)) throw new Error(`internal: label ${name} defined twice`);
+    this.labels.set(name, this.pc);
+  }
+
+  /** Reserve zero-cleared RAM after the program (once per name). */
+  bss(name: string, size: number): void {
+    if (this.bssNames.has(name)) return;
+    this.bssNames.add(name);
+    this.bssList.push({ name, size });
+  }
+
+  op(name: string, mode: Mode = 'imp', arg?: Operand): void {
+    const code = opcodeFor(name, mode);
+    if (code === undefined) throw new Error(`internal: no ${name} ${mode}`);
+    this.out.push(code);
+    if (mode === 'imp' || mode === 'acc') return;
+    if (arg === undefined) throw new Error(`internal: ${name} ${mode} needs an operand`);
+    const ref = typeof arg === 'string' ? { l: arg, off: 0 } : typeof arg === 'number' ? null : { l: arg.l, off: arg.off ?? 0, part: arg.part };
+    const at = this.out.length;
+    if (mode === 'rel') {
+      if (!ref) throw new Error('internal: branch to a number');
+      this.out.push(0);
+      this.fixups.push({ at, ref, kind: 'rel' });
+    } else if (ONE_BYTE.has(mode)) {
+      if (ref) { this.out.push(0); this.fixups.push({ at, ref, kind: 'byte' }); }
+      else this.out.push((arg as number) & 0xff);
+    } else {
+      if (ref) { this.out.push(0, 0); this.fixups.push({ at, ref, kind: 'word' }); }
+      else this.out.push((arg as number) & 0xff, ((arg as number) >> 8) & 0xff);
+    }
+  }
+
+  bytes(...b: number[]): void { for (const v of b) this.out.push(v & 0xff); }
+
+  word(arg: Operand): void {
+    if (typeof arg === 'number') { this.out.push(arg & 0xff, (arg >> 8) & 0xff); return; }
+    const ref = typeof arg === 'string' ? { l: arg, off: 0 } : { l: arg.l, off: arg.off ?? 0, part: arg.part };
+    this.fixups.push({ at: this.out.length, ref, kind: 'word' });
+    this.out.push(0, 0);
+  }
+
+  /** Place the bss after the code, resolve every label; returns the end of the bss. */
+  link(): number {
+    let addr = this.pc;
+    this.labels.set('__bss', addr);
+    for (const b of this.bssList) { this.labels.set(b.name, addr); addr += b.size; }
+    this.labels.set('__bssEnd', addr);
+    for (const f of this.fixups) {
+      const base = this.labels.get(f.ref.l);
+      if (base === undefined) throw new Error(`internal: unknown label ${f.ref.l}`);
+      let v = base + f.ref.off;
+      if (f.ref.part === 'lo') v &= 0xff;
+      else if (f.ref.part === 'hi') v = (v >> 8) & 0xff;
+      if (f.kind === 'rel') {
+        const off = v - (this.org + f.at + 1);
+        if (off < -128 || off > 127) throw new Error(`internal: branch to ${f.ref.l} too far`);
+        this.out[f.at] = off & 0xff;
+      } else if (f.kind === 'byte') {
+        if (!f.ref.part && v > 0xff) throw new Error(`internal: ${f.ref.l} is not in zero page`);
+        this.out[f.at] = v & 0xff;
+      } else {
+        this.out[f.at] = v & 0xff;
+        this.out[f.at + 1] = (v >> 8) & 0xff;
+      }
+    }
+    return addr;
+  }
+}

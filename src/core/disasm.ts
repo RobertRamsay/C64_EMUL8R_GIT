@@ -96,6 +96,11 @@ OPS.forEach((o, i) => {
   if (!LOOKUP.has(key) || (OPS[LOOKUP.get(key)!].illegal && !o.illegal)) LOOKUP.set(key, i);
 });
 
+/** The (documented, where there is one) opcode for an instruction name and addressing mode. */
+export function opcodeFor(name: string, mode: Mode): number | undefined {
+  return LOOKUP.get(name.toUpperCase() + ' ' + mode);
+}
+
 export function parseNumber(s: string, symbols?: (name: string) => number | undefined): number | undefined {
   s = s.trim();
   if (!s) return undefined;

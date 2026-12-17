@@ -1,0 +1,46 @@
+' Dice roller: a small Ultimate BASIC example
+' Build it: npm run ub -- examples/ultimate-basic/dice.ub
+
+function roll()
+  return random(1, 6)
+end function
+
+procedure flash(c, times = 3)
+  repeat times
+    border c : wait frames 4
+    border C_BLACK : wait frames 4
+  end repeat
+end procedure
+
+background C_BLACK
+border C_BLACK
+ink C_LIGHT_GREEN
+cls
+print "DICE ROLLER"
+print
+print "PRESS A KEY TO ROLL"
+wait key
+randomize
+
+total = 0
+sixes = 0
+for turn = 1 to 5
+  ' spin through a few numbers before settling
+  repeat 8
+    print at 12, 8, "  "; roll(); "  "
+    wait frames 3
+  end repeat
+  d = roll()
+  print at 12, 8, "  "; d; "  "
+  total = total + d
+  if d = 6 then
+    sixes = sixes + 1
+    flash C_YELLOW
+  else
+    flash choose(C_RED, C_BLUE, C_PURPLE), 1
+  end if
+  print at 0, 10 + turn, "ROLL "; turn; ": "; d
+  wait key
+next
+
+print at 0, 17, "TOTAL "; total; ", SIXES "; sixes
