@@ -1,0 +1,37 @@
+// 17 KEYS: reading the keyboard
+//
+// key             the key just pressed (0 if none), as a K_ value
+// keydown(K_A)    true while that key is held down (good for games)
+// wait key        wait for any key
+//
+// Key names: K_A ... K_Z, K_0 ... K_9, K_SPACE, K_RETURN, K_DELETE, K_HOME,
+// K_F1 ... K_F8, K_UP, K_DOWN, K_LEFT, K_RIGHT, K_STOP, K_SHIFT, K_CTRL,
+// K_COMMODORE, K_COMMA, K_PERIOD, K_PLUS, K_MINUS ...
+
+cls
+print "PRESS KEYS: R, G, B CHANGE THE BORDER"
+print "HOLD SPACE TO FLASH THE BACKGROUND"
+print "PRESS Q TO STOP"
+
+forever
+  k = key
+  select k
+    case K_R
+      border C_RED
+    case K_G
+      border C_GREEN
+    case K_B
+      border C_BLUE
+    case K_Q
+      exit
+  end select
+
+  if keydown(K_SPACE) then
+    background choose(C_BLACK, C_BLUE, C_PURPLE)
+  else
+    background C_BLUE
+  end if
+  wait frame
+end forever
+
+print "THE LAST KEY WAS NUMBER "; k

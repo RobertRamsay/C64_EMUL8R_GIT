@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { C64 } from '../src/core/c64';
 import { attachMedia } from '../src/core/loaders';
 import { compile } from '../src/core/ubasic/codegen';
-import { UBError } from '../src/core/ubasic/parser';
+import { UBError, includedFiles } from '../src/core/ubasic/parser';
+import { noteFreq } from '../src/core/ubasic/sound-rt';
 
 const candidates = [process.env.C64_ROMS, 'C:/Program Files (x86)/C64 Dev Machine/vice', 'C:/Program Files/GTK3VICE/', 'C:/Program Files/VICE'].filter(Boolean) as string[];
 const romDir = candidates.find((d) => existsSync(join(d, 'C64', 'kernal')));
@@ -329,12 +330,15 @@ for (const addr of ['$C000', '$4000', '$0900']) {
   const dir = 'examples/ultimate-basic';
   for (const f of readdirSync(dir).filter((n) => n.endsWith('.ub')).sort()) {
     try {
-      const r = compile(readFileSync(join(dir, f), 'utf8'));
+      const text = readFileSync(join(dir, f), 'utf8');
+      const files = new Map(includedFiles(text).map((p) => [p, new Uint8Array(readFileSync(join(dir, p)))] as [string, Uint8Array]));
+      const r = compile(text, { files });
       const c = new C64();
       c.loadRoms(roms); c.hardReset(); c.updateTraps();
       attachMedia(c, f.replace('.ub', '.prg'), r.prg, true);
       for (let i = 0; i < 1500; i++) {
         if (i > 200 && i % 120 === 0) c.typeText(' ');
+        c.joy2 = i > 200 && i % 120 < 4 ? 16 : 0; // fire now and then (games wait for it)
         const stop = c.runFrame();
         if (stop) throw new Error('stopped: ' + JSON.stringify(stop));
       }
@@ -345,6 +349,285 @@ for (const addr of ['$C000', '$4000', '$0900']) {
     } catch (e) { check(`example ${f}`, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); }
   }
 }
+
+// ---------------------------------------------------------------- stage 3: sprites, joystick, keys
+/** compile with files, start, then run until the program has started (frame 150) plus `frames` */
+function boot(src: string, files?: Map<string, Uint8Array>): C64 {
+  const r = compile(src, { files });
+  const c = new C64();
+  c.loadRoms(roms); c.hardReset(); c.updateTraps();
+  attachMedia(c, 'test.prg', r.prg, true);
+  for (let i = 0; i < 150; i++) c.runFrame();
+  return c;
+}
+function frames(c: C64, n: number): void { for (let i = 0; i < n; i++) { const s = c.runFrame(); if (s) throw new Error('stopped: ' + JSON.stringify(s)); } }
+/** the program sets "ready" (poke 49152, 1) when it has done its setup */
+function untilReady(c: C64, max = 200): void { for (let i = 0; i < max && c.ram[0xc000] !== 1; i++) frames(c, 1); }
+const hwX = (c: C64, n: number) => c.vic.regs[n * 2] + ((c.vic.regs[0x10] >> n) & 1) * 256 - 24;
+const hwY = (c: C64, n: number) => c.vic.regs[n * 2 + 1] - 50;
+
+const SHIP = `
+sprite define 13
+  ..........##..........
+  .........####.........
+  ........######........
+  ..####################
+end define
+`;
+
+try {
+  const c = boot(SHIP + `
+    sprite colour(0) = C_YELLOW
+    sprite x(0) = 100 : sprite y(0) = 80
+    sprite shape(0) = 13
+    sprite on(0)
+    sprite wide(0) on
+    poke 49152, 1
+    forever : wait frame : end forever
+  `);
+  untilReady(c); frames(c, 3);
+  const ptr = c.ram[0x07f8], base = ptr * 64;
+  check('sprite: on, position (screen pixels), colour, shape, wide', (c.vic.regs[0x15] & 1) === 1 && hwX(c, 0) === 100 && hwY(c, 0) === 80 &&
+    (c.vic.regs[0x27] & 15) === 7 && (c.vic.regs[0x1d] & 1) === 1 && c.ram[base] === 0x00 && c.ram[base + 1] === 0x30 && c.ram[base + 9] === 0x3f && ptr < 256 && base < 0x4000 && (base < 0x1000 || base >= 0x2000),
+    `d015=${c.vic.regs[0x15]} x=${hwX(c, 0)} y=${hwY(c, 0)} col=${c.vic.regs[0x27] & 15} ptr=${ptr} data=${[...c.ram.slice(base, base + 12)]}`);
+} catch (e) { check('sprite basics', false, String(e)); }
+
+try {
+  const c = boot(SHIP + `
+    sprite x(0) = 0 : sprite y(0) = 0 : sprite on(0)
+    move sprite 0 to 200, 100 speed 2
+    poke 49152, 1
+    wait sprite 0
+    poke 49153, 1
+    forever : wait frame : end forever
+  `);
+  untilReady(c);
+  const p1 = [hwX(c, 0), hwY(c, 0)];
+  frames(c, 10);
+  const p2 = [hwX(c, 0), hwY(c, 0)];
+  const doneEarly = c.ram[0xc001];
+  frames(c, 120);
+  check('move sprite ... speed 2: 2 pixels a frame in a straight line, lands on the target, wait sprite waits',
+    Math.abs(p2[0] - p1[0] - 20) <= 1 && Math.abs(p2[1] / 2 - p2[0] / 4) <= 2 && doneEarly === 0 && hwX(c, 0) === 200 && hwY(c, 0) === 100 && c.ram[0xc001] === 1,
+    `p1=${p1} p2=${p2} done early=${doneEarly} end=${hwX(c, 0)},${hwY(c, 0)} waited=${c.ram[0xc001]}`);
+} catch (e) { check('glide', false, String(e)); }
+
+try {
+  const c = boot(SHIP + `
+    sprite x(0) = 10 : sprite y(0) = 50 : sprite on(0)
+    sprite edge(0) = E_BOUNCE
+    sprite speed x(0) = -3
+    sprite speed y(0) = 0.5
+    poke 49152, 1
+    forever
+      if sprite at edge(0) then poke 49153, peek(49153) + 1
+      wait frame
+    end forever
+  `);
+  untilReady(c);
+  const y0 = hwY(c, 0) * 256;
+  frames(c, 20);
+  const x1 = hwX(c, 0), y1 = hwY(c, 0);
+  frames(c, 1);
+  check('drift: speed x -3 bounces off the left edge (then moves right), speed y 0.5 = 10 pixels in 20 frames',
+    hwX(c, 0) - x1 === 3 && c.ram[0xc001] >= 1 && Math.abs(y1 * 256 - y0 - 10 * 256) <= 256,
+    `x=${x1}->${hwX(c, 0)} y=${y0 / 256}->${y1} edge hits=${c.ram[0xc001]}`);
+} catch (e) { check('drift', false, String(e)); }
+
+try {
+  const c = boot(SHIP + `
+    sprite x(0) = 300 : sprite y(0) = 50 : sprite on(0)
+    sprite edge(0) = E_WRAP
+    sprite speed x(0) = 4
+    poke 49152, 1
+    forever : wait frame : end forever
+  `);
+  untilReady(c);
+  let wrapped = false, last = hwX(c, 0);
+  for (let i = 0; i < 120; i++) { frames(c, 1); const x = hwX(c, 0); if (last - x > 200) wrapped = true; last = x; }
+  check('drift with E_WRAP: off the right edge comes back on the left', wrapped, `x=${hwX(c, 0)}`);
+} catch (e) { check('wrap', false, String(e)); }
+
+try {
+  const c = boot(`
+    sprite define 1
+      ##
+    end define
+    sprite define 2
+      ####
+    end define
+    sprite define 3
+      ######
+    end define
+    sprite on(0)
+    animate sprite 0 frames 1 to 3 speed 2
+    poke 49152, 1
+    forever : wait frame : end forever
+  `);
+  untilReady(c);
+  const seen = new Set<number>();
+  for (let i = 0; i < 12; i++) { frames(c, 1); seen.add(c.ram[0x07f8]); }
+  check('animate sprite: cycles through its frames', seen.size === 3, `pointers seen ${[...seen]}`);
+} catch (e) { check('animate', false, String(e)); }
+
+try {
+  const c = boot(SHIP + `
+    sprite x(0) = 100 : sprite y(0) = 100 : sprite shape(0) = 13 : sprite on(0)
+    sprite x(1) = 110 : sprite y(1) = 100 : sprite shape(1) = 13 : sprite on(1)
+    sprite x(2) = 250 : sprite y(2) = 20 : sprite shape(2) = 13 : sprite on(2)
+    wait frames 3
+    poke 49153, sprite hits(0, 1) and 1
+    poke 49154, sprite hits(0, 2) and 1
+    poke 49155, sprite hit(1) and 1
+    poke 49152, 1
+    forever : wait frame : end forever
+  `);
+  untilReady(c);
+  check('collisions: sprite hits(0, 1) yes, sprite hits(0, 2) no, sprite hit(1) yes', c.ram[0xc001] === 1 && c.ram[0xc002] === 0 && c.ram[0xc003] === 1,
+    `${c.ram[0xc001]} ${c.ram[0xc002]} ${c.ram[0xc003]}`);
+} catch (e) { check('collisions', false, String(e)); }
+
+try {
+  const c = boot(`
+    poke 49152, 1
+    forever
+      poke 49153, joy left(2) and 1
+      poke 49154, joy fire(2) and 1
+      poke 49155, keydown(K_SPACE) and 1
+      poke 49156, keydown(K_A) and 1
+      wait frame
+    end forever
+  `);
+  untilReady(c); frames(c, 3);
+  const before = [...c.ram.slice(0xc001, 0xc005)];
+  c.joy2 = 4 | 16; c.keyboard.set('SPACE', true);
+  frames(c, 3);
+  const during = [...c.ram.slice(0xc001, 0xc005)];
+  check('joystick and keydown: joy left(2), joy fire(2), keydown(K_SPACE); keydown(K_A) stays up', before.join() === '0,0,0,0' && during.join() === '1,1,1,0',
+    `before ${before} during ${during}`);
+} catch (e) { check('joystick and keys', false, String(e)); }
+
+try {
+  const c = boot(`
+    poke 49152, 1
+    k = 0
+    while k = 0
+      k = key
+    end while
+    poke 49153, k
+    forever : wait frame : end forever
+  `);
+  untilReady(c); frames(c, 3);
+  c.typeText('Q');
+  frames(c, 10);
+  check('key: gives the key pressed (as K_ values)', c.ram[0xc001] === 81, `got ${c.ram[0xc001]}`);
+} catch (e) { check('key', false, String(e)); }
+
+try {
+  // two frames from a file (raw 64-byte blocks), included at frame 20
+  const file = new Uint8Array(128); file[0] = 0xaa; file[64] = 0x55;
+  const c = boot(`
+    include sprites "two.bin" at 20
+    sprite shape(3) = 21
+    sprite on(3)
+    poke 49152, 1
+    forever : wait frame : end forever
+  `, new Map([['two.bin', file]]));
+  untilReady(c); frames(c, 2);
+  const base = c.ram[0x07fb] * 64;
+  check('include sprites "file" at 20: frame 21 is the second sprite in the file', c.ram[base] === 0x55, `ptr=${c.ram[0x07fb]} first byte ${c.ram[base]}`);
+} catch (e) { check('include sprites', false, String(e)); }
+
+try {
+  const r = compile('code at $C000\n' + SHIP + 'sprite shape(0) = 13\nsprite on(0)');
+  check('code at $C000 with sprites: frames stay below $4000, outside $1000-$1FFF', !!r.sprites && r.sprites.to <= 0x4000 && (r.sprites.to <= 0x1000 || r.sprites.from >= 0x2000),
+    JSON.stringify(r.sprites));
+  const c = boot('code at $C000\n' + SHIP + 'sprite shape(0) = 13\nsprite x(0) = 50\nsprite on(0)\npoke 49152, 1\nforever : wait frame : end forever');
+  untilReady(c); frames(c, 2);
+  check('...and the sprite shows the right picture', c.ram[c.ram[0x07f8] * 64 + 1] === 0x30 && hwX(c, 0) === 50, `ptr=${c.ram[0x07f8]}`);
+} catch (e) { check('code at with sprites', false, String(e)); }
+
+screenHas('a program with sprites ends cleanly back at READY (interrupt handed back)', SHIP + `
+  sprite on(0)
+  sprite speed x(0) = 1
+  wait frames 10
+  cls
+  print "SPRITES DONE"
+`, ['SPRITES DONE', 'READY.'], 120);
+
+// ---------------------------------------------------------------- stage 3: sound
+try {
+  const c = boot(`
+    volume 12
+    voice wave(1) = W_PULSE
+    voice pulse(1) = 1024
+    voice envelope(1) = 1, 2, 10, 4
+    voice note(1) = "C4"
+    voice on(1)
+    voice frequency(2) = $1234
+    n = 57
+    voice note(3) = n
+    filter cutoff 1000
+    filter resonance 9
+    filter type F_LOWPASS
+    filter voice(2) on
+    poke 49152, 1
+    forever : wait frame : end forever
+  `);
+  untilReady(c); frames(c, 2);
+  const r = c.sid.regs, f = noteFreq(48), a4 = noteFreq(57);
+  const ok = r[0] === (f & 0xff) && r[1] === f >> 8 && r[2] === 0 && r[3] === 4 && r[4] === 0x41 && r[5] === 0x12 && r[6] === 0xa4 &&
+    r[7] === 0x34 && r[8] === 0x12 && r[14] === (a4 & 0xff) && r[15] === a4 >> 8 &&
+    r[0x15] === (1000 & 7) && r[0x16] === 1000 >> 3 && r[0x17] === 0x92 && r[0x18] === 0x1c;
+  check('voices and filter: wave, pulse, envelope, note "C4", note number, frequency, gate, cutoff, resonance, type, volume', ok,
+    `regs ${[...r.slice(0, 25)].map((v) => v.toString(16)).join(' ')}`);
+} catch (e) { check('voices', false, String(e)); }
+
+try {
+  const c = boot(`
+    poke 49152, 1
+    while peek(49154) = 0 : wait frame : end while
+    play "C4:5 E4:5 R:5 G4:5"
+    wait music
+    poke 49153, 1
+    forever : wait frame : end forever
+  `);
+  untilReady(c); c.ram[0xc002] = 1;
+  const seen: number[] = [];
+  for (let i = 0; i < 30; i++) { frames(c, 1); const f = c.sid.regs[0] | (c.sid.regs[1] << 8); if (seen[seen.length - 1] !== f) seen.push(f); }
+  const want = [noteFreq(48), noteFreq(52), noteFreq(55)];
+  check('play: the notes play in turn in the background, wait music waits for the end', want.every((f) => seen.includes(f)) && c.ram[0xc001] === 1 && (c.sid.regs[4] & 1) === 0,
+    `seen ${seen.map((f) => f.toString(16))} done=${c.ram[0xc001]} gate=${c.sid.regs[4] & 1}`);
+} catch (e) { check('play', false, String(e)); }
+
+try {
+  const c = boot(`
+    poke 49152, 1
+    while peek(49154) = 0 : wait frame : end while
+    sound zap
+    forever : wait frame : end forever
+  `);
+  untilReady(c); c.ram[0xc002] = 1; frames(c, 2);
+  const f1 = c.sid.regs[14] | (c.sid.regs[15] << 8);
+  frames(c, 3);
+  const f2 = c.sid.regs[14] | (c.sid.regs[15] << 8);
+  const gate = c.sid.regs[18] & 1;
+  frames(c, 30);
+  check('sound zap: voice 3 sweeps down, then lets go', f2 < f1 && gate === 1 && (c.sid.regs[18] & 1) === 0 && (c.sid.regs[18] & 0x20) !== 0,
+    `f ${f1.toString(16)} -> ${f2.toString(16)} gate ${gate} -> ${c.sid.regs[18] & 1}`);
+} catch (e) { check('sound effect', false, String(e)); }
+
+compileError('bad note', 'play "H4"', /isn't a note/);
+compileError('voices 1-3', 'voice on(4)', /1, 2 and 3/);
+compileError('unknown effect', 'sound boing', /effects are/);
+compileError('envelope values', 'voice envelope(1) = 16, 0, 0, 0', /0 to 15/);
+
+compileError('sprite numbers 0-7', 'sprite on(8)', /0 to 7/);
+compileError('undefined frame', 'sprite shape(0) = 5', /no frame 5/);
+compileError('include needs the file', 'include sprites "nope.spd" at 1', /Can't find the file/);
+compileError('keydown needs a key name', 'x = keydown(1000)', /key name/);
+compileError('sprite rows too wide', 'sprite define 1\n  .........................\nend define', /at most 24 wide/);
+compileError('unknown sprite setting', 'sprite size(0) = 2', /Unknown sprite setting/);
 
 // ---------------------------------------------------------------- errors
 compileError('unknown colour lists the colours', 'border C_PINK', /no colour called C_PINK.*C_LIGHT_RED/);
@@ -358,7 +641,7 @@ compileError('command word as a variable', 'print = 3', /./);
 compileError('goto to nowhere', 'goto nowhere', /no label called "nowhere"/);
 compileError('wrong number of values', 'function f(a, b)\nreturn a\nend function\nprint f(1)', /takes 2 values/);
 compileError('array index outside', 'dim a(5)\na(6) = 1', /outside "a"/);
-compileError('fractions come later', 'x = 0.5', /whole numbers/);
+compileError('fractions only for speeds', 'x = 0.5', /only work as speeds/);
 compileError('code at the screen is refused', 'code at $0400\nprint 1', /below \$0900/);
 compileError('code at the I/O chips is refused', 'code at $D000\nprint 1', /VIC-II, SID and CIA/);
 compileError('code at the KERNAL is refused', 'code at $E000\nprint 1', /KERNAL/);

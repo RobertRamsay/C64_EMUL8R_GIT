@@ -8,7 +8,10 @@
 // parameters and locals in fixed places, so a function can't call itself yet.
 
 import { Asm, type Operand } from './asm';
-import { emitRuntime, T0, T1, T2, T4, PTR, CHROUT, PLOT } from './runtime';
+import { emitRuntime, T0, T1, T2, T4, PTR, CHROUT, PLOT, GETIN } from './runtime';
+import { keyMatrix } from './sprites-rt';
+import { EFFECT_NAMES, noteFreq } from './sound-rt';
+import { readSpriteFile } from '../sprites';
 import { foldConst, parse, UBError, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
 
 export interface CompileResult {
@@ -26,6 +29,8 @@ export interface CompileResult {
   loaderEnd: number;
   /** BASIC ROM is switched off while the program runs (it reaches $A000-$BFFF) */
   basicOff: boolean;
+  /** where the sprite frames are (they must be where the VIC-II can see them) */
+  sprites?: { from: number; to: number };
   /** source line -> address of its first instruction, in program order */
   lineMap: { line: number; addr: number }[];
   /** readable names for addresses: variables, functions, runtime routines, text */
@@ -37,14 +42,23 @@ export interface CompileResult {
 const ORG = 0x0801;
 const START = 0x080d; // after "10 SYS2061"
 const STUB = [0x0b, 0x08, 0x0a, 0x00, 0x9e, 0x32, 0x30, 0x36, 0x31, 0x00, 0x00, 0x00];
+/** "10 SYS<addr>" (4 digits, so the line has the same length for any address up to 9999) */
+const stubFor = (addr: number) => [0x0b, 0x08, 0x0a, 0x00, 0x9e, ...String(addr).padStart(4, '0').split('').map((d) => d.charCodeAt(0)), 0x00, 0x00, 0x00];
+/** sprite pictures go here when they fit below $1000 (the VIC-II can see them, nothing is wasted) */
+const EARLY_FRAMES = 0x0840;
 const hex4 = (v: number) => '$' + v.toString(16).toUpperCase().padStart(4, '0');
 
 /** Compile Ultimate BASIC source. Throws UBError (with line and column) for mistakes. */
-export function compile(src: string): CompileResult {
+export interface CompileOptions {
+  /** the contents of included files, by the path written in the program */
+  files?: ReadonlyMap<string, Uint8Array>;
+}
+
+export function compile(src: string, opts: CompileOptions = {}): CompileResult {
   const prog = parse(src);
-  const first = new Gen(prog, false).run();
+  const first = new Gen(prog, false, opts).run();
   // reaching under the BASIC ROM: build again with BASIC switched off while running
-  return first.end > 0xa000 && first.start < 0xc000 ? new Gen(prog, true).run() : first;
+  return first.end > 0xa000 && first.start < 0xc000 ? new Gen(prog, true, opts).run() : first;
 }
 
 /** A value that needs no work to reach: a fixed number or a variable's address. */
@@ -72,7 +86,16 @@ class Gen {
   /** label -> readable name for the machine code view */
   private names = new Map<string, string>();
 
-  constructor(private prog: Program, private basicOff: boolean) {
+  /** sprite frames by number: 63 bytes each */
+  private frames = new Map<number, number[]>();
+  private usesSprites = false;
+  /** the frames were placed at $0840, before the code */
+  private early = false;
+  private usesSound = false;
+  /** note tables for play, emitted with the text */
+  private tunes: { label: string; bytes: number[] }[] = [];
+
+  constructor(private prog: Program, private basicOff: boolean, private opts: CompileOptions = {}) {
     const at = prog.codeAt;
     if (at) {
       const v = at.addr;
@@ -88,19 +111,38 @@ class Gen {
     this.prepass();
     const a = this.a;
     if (!this.prog.codeAt) {
-      // BASIC stub: 10 SYS2061
-      a.bytes(...STUB);
+      // BASIC line 10 SYS<start>; sprite pictures (if they fit below $1000) first, then the code
+      this.early = this.usesSprites && this.frames.size > 0 && EARLY_FRAMES + this.frames.size * 64 <= 0x1000;
+      this.org = this.early ? EARLY_FRAMES + this.frames.size * 64 : START;
+      a.bytes(...stubFor(this.org));
       if (a.pc !== START) throw new Error('internal: stub size');
+      if (this.early) { while (a.pc < EARLY_FRAMES) a.bytes(0); this.frameBytes(a); }
     }
     this.startup();
     this.block(this.prog.main);
     a.op('JMP', 'abs', '__end');
     for (const info of this.routines.values()) this.routine(info);
     a.label('__end');
+    if (this.usesSprites || this.usesSound) a.op('JSR', 'abs', this.use('irqoff'));
+    if (this.usesSound) {
+      // let every voice go (release) so nothing hangs on after the program
+      for (let v = 0; v < 3; v++) { a.op('LDA', 'abs', { l: 'rt_vctl', off: v }); a.op('AND', 'imm', 0xfe); a.op('STA', 'abs', 0xd404 + v * 7); }
+    }
     a.op('LDX', 'abs', '__sp'); a.op('TXS'); a.op('RTS');
+    if (this.usesSprites || this.usesSound) {
+      // the once-a-frame interrupt: only what this program uses, then the KERNAL's own work
+      a.label('rt_irq');
+      a.op('LDA', 'abs', 0xd019); a.op('STA', 'abs', 0xd019);
+      if (this.usesSprites) a.op('JSR', 'abs', this.use('sprframe'));
+      if (this.usesSound) a.op('JSR', 'abs', this.use('sndframe'));
+      a.label('rt_irqjmp'); a.op('JMP', 'abs', 0xea31); // the address is replaced by the old vector
+      this.names.set('rt_irq', 'frame interrupt');
+    }
     emitRuntime(a, this.used);
     for (const [text, label] of this.strings) { a.label(label); a.bytes(...petscii(text), 0); }
+    for (const tune of this.tunes) { a.label(tune.label); a.bytes(...tune.bytes); }
     const codeEnd = a.pc;
+    const spr = this.usesSprites ? this.placeFrames() : undefined;
     const end = a.link();
     const at: Pos = this.prog.codeAt ?? { line: 1, col: 1 };
     if (end > 0xd000) {
@@ -113,7 +155,7 @@ class Gen {
     for (const [name, pos] of this.globalsRead) {
       if (!this.globalsSet.has(name)) this.warnings.push(new UBError(`"${name}" is used but never set, so it's always 0. Is it misspelt?`, pos.line, pos.col));
     }
-    const image = Uint8Array.from(this.prog.codeAt ? a.out : a.out.slice(START - ORG));
+    const image = Uint8Array.from(this.prog.codeAt ? a.out : a.out.slice(this.org - ORG));
     let file: number[];
     let loaderEnd = 0;
     if (!this.prog.codeAt) file = a.out;
@@ -121,6 +163,7 @@ class Gen {
       const m = this.loader(image.length);
       loaderEnd = m.pc;
       m.bytes(...image);
+      if (spr?.inLoader) { while (m.pc < spr.from) m.bytes(0); this.frameBytes(m); }
       m.link();
       file = m.out;
     }
@@ -132,7 +175,47 @@ class Gen {
       const n = this.names.get(l) ?? (l.startsWith('rt_') ? l.slice(3) : l === '__end' ? 'end of program' : l === '__sp' ? 'saved stack' : null);
       if (n) labels.push({ addr, name: n });
     }
-    return { prg, start: this.org, codeEnd, end, image, loaderEnd, basicOff: this.basicOff, lineMap: this.lineMap, labels, warnings: this.warnings };
+    return {
+      prg, start: this.org, codeEnd, end, image, loaderEnd, basicOff: this.basicOff, lineMap: this.lineMap, labels, warnings: this.warnings,
+      sprites: spr && spr.to > spr.from ? { from: spr.from, to: spr.to } : undefined,
+    };
+  }
+
+  /**
+   * Sprite frames go where the VIC-II can see them: below $4000, but not $1000-$1FFF (the
+   * VIC-II sees the character ROM there). Normally right after the code; with code at $4000 or
+   * higher, after the loader in low memory. Also emits the frame number -> pointer table.
+   */
+  private placeFrames(): { from: number; to: number; inLoader: boolean } {
+    const a = this.a;
+    const list = [...this.frames.keys()].sort((x, y) => x - y);
+    const count = (list.length ? list[list.length - 1] : 0) + 1;
+    const size = list.length * 64;
+    const inLoader = !!this.prog.codeAt && this.org >= 0x4000;
+    if (this.early) {
+      a.label('rt_frames');
+      for (let f = 0; f < count; f++) { const i = list.indexOf(f); a.bytes((EARLY_FRAMES >> 6) + Math.max(0, i)); }
+      this.names.set('rt_frames', 'frame table');
+      return { from: EARLY_FRAMES, to: EARLY_FRAMES + size, inLoader: false };
+    }
+    const after = inLoader ? this.loader(0).pc + (a.pc - this.org) + count : a.pc + count;
+    let base = (after + 63) & ~63;
+    if (size && base < 0x2000 && base + size > 0x1000) base = 0x2000;
+    const at: Pos = this.prog.codeAt ?? { line: 1, col: 1 };
+    if (size && base + size > 0x4000) {
+      this.err(`The sprites must sit below $4000, where the VIC-II graphics chip can see them, but the program before them already reaches ${hex4(after)}. ` +
+        'Put the code above them with "code at $4000" (or "code at $C000") as the first line', at);
+    }
+    a.label('rt_frames');
+    const block = (f: number) => { const i = list.indexOf(f); return i < 0 ? (list.length ? (base >> 6) : 0) : (base >> 6) + i; };
+    for (let f = 0; f < count; f++) a.bytes(block(f));
+    if (!inLoader && size) { while (a.pc < base) a.bytes(0); this.frameBytes(a); }
+    this.names.set('rt_frames', 'frame table');
+    return { from: base, to: base + size, inLoader };
+  }
+
+  private frameBytes(m: Asm): void {
+    for (const f of [...this.frames.keys()].sort((x, y) => x - y)) m.bytes(...this.frames.get(f)!.slice(0, 63), 0);
   }
 
   /** "code at": BASIC line + a loader that copies the code (placed after it) to its address and starts it. */
@@ -196,6 +279,30 @@ class Gen {
         walkExprs(s, (e) => { if (e.k === 'call' && this.routines.has(e.name)) info.calls.push({ name: e.name, at: e }); });
       }
     });
+    // sprites: frames from sprite define / include sprites, and whether the sprite interrupt is needed
+    const addFrame = (n: number, data: number[], at: Pos) => {
+      if (this.frames.has(n)) this.err(`Frame ${n} is made twice (by "sprite define" or "include sprites")`, at);
+      this.frames.set(n, data);
+    };
+    const spriteKinds = new Set(['spriteOnOff', 'spriteSet', 'spriteDefine', 'includeSprites', 'move', 'stopSprite', 'waitSprite', 'animate']);
+    const soundKinds = new Set(['volume', 'voiceGate', 'voiceSet', 'play', 'stopMusic', 'waitMusic', 'sound', 'filter']);
+    const look = (body: Stmt[]) => walk(body, (s) => {
+      if (spriteKinds.has(s.k)) this.usesSprites = true;
+      if (soundKinds.has(s.k)) this.usesSound = true;
+      walkExprs(s, (e) => { if (e.k === 'sprite' || e.k === 'hits' || e.k === 'bghit') this.usesSprites = true; });
+      if (s.k === 'spriteDefine') addFrame(s.frame, s.data, s);
+      else if (s.k === 'includeSprites') {
+        const data = this.opts.files?.get(s.path);
+        if (!data) this.err(`Can't find the file "${s.path}". Put it next to the program (save the program first), or write its full path`, s);
+        let got: Uint8Array[];
+        try { got = readSpriteFile(s.path, data).sprites; } catch (e) { this.err(`"${s.path}" isn't a sprite file I can read: ${(e as Error).message}`, s); }
+        if (!got.length) this.err(`"${s.path}" has no sprites in it`, s);
+        if (s.frame + got.length > 256) this.err(`"${s.path}" has ${got.length} sprites: starting at frame ${s.frame} they'd go past frame 255`, s);
+        got.forEach((d, i) => addFrame(s.frame + i, [...d.slice(0, 63)], s));
+      }
+    });
+    look(this.prog.main);
+    this.prog.routines.forEach((r) => look(r.body));
     scan(this.prog.main, null);
     for (const info of this.routines.values()) {
       scan(info.r.body, info);
@@ -243,6 +350,16 @@ class Gen {
     a.label(d);
     a.op('TSX'); a.op('STX', 'abs', '__sp');
     if (usesRandom(this.prog)) { this.used.add('randomize'); a.op('JSR', 'abs', 'rt_randomize'); }
+    if (this.usesSprites) {
+      // every sprite starts showing the first frame
+      this.use('sprframe');
+      a.op('LDA', 'abs', 'rt_frames'); a.op('LDX', 'imm', 7);
+      const l = a.fresh();
+      a.label(l); a.op('STA', 'abx', 0x07f8); a.op('DEX'); a.op('BPL', 'rel', l);
+    }
+    if (this.usesSound) a.op('JSR', 'abs', this.use('sndinit'));
+    // the interrupt runs from now on
+    if (this.usesSprites || this.usesSound) a.op('JSR', 'abs', this.use('irqon'));
   }
 
   // ------------------------------------------------------------ names
@@ -325,6 +442,7 @@ class Gen {
         return;
       case 'bin': return this.bin(e);
       case 'call': return this.call(e);
+      case 'sprite': case 'hits': case 'bghit': case 'joy': case 'key': return this.inputExpr(e);
     }
   }
 
@@ -453,6 +571,16 @@ class Gen {
     const rnd = (n: Expr): Expr => ({ line: e.line, col: e.col, k: 'call', name: 'rnd', args: [n] });
     for (const x of args) if (x.k === 'str') this.err('Text can only be printed for now (text variables come later)', x);
     switch (e.name) {
+      case 'keydown': {
+        const k = foldConst(args[0]);
+        const m = k === undefined ? undefined : keyMatrix(k);
+        if (!m) this.err('keydown needs a key name, like keydown(K_SPACE), keydown(K_A) or keydown(K_F1)', args[0]);
+        a.op('SEI'); a.op('LDA', 'imm', ~(1 << m[0]) & 0xff); a.op('STA', 'abs', 0xdc00);
+        a.op('LDA', 'abs', 0xdc01); a.op('LDY', 'imm', 0xff); a.op('STY', 'abs', 0xdc00); a.op('CLI');
+        a.op('AND', 'imm', 1 << m[1]);
+        this.boolZ(true);
+        return;
+      }
       case 'abs': {
         const d = a.fresh();
         this.ev(args[0]); a.op('CPX', 'imm', 0x80); a.op('BCC', 'rel', d); this.negAX(); a.label(d);
@@ -790,12 +918,349 @@ class Gen {
       case 'waitKey': this.jsr('wkey'); return;
       case 'seed': this.ev(s.e); this.jsr('seedset'); return;
       case 'randomize': this.jsr('randomize'); return;
-      case 'dim': case 'shared': return;
+      case 'dim': case 'shared': case 'spriteDefine': case 'includeSprites': return;
+      case 'spriteOnOff': case 'spriteSet': case 'move': case 'stopSprite': case 'waitSprite': case 'waitFire': case 'animate':
+        return this.spriteStmt(s);
+      case 'volume': case 'voiceGate': case 'voiceSet': case 'play': case 'stopMusic': case 'waitMusic': case 'sound': case 'filter':
+        return this.soundStmt(s);
     }
   }
 
   /** the code after a block's body (loop counting, jumping back) belongs to its closing line */
   private endOf(s: Pos): void { if (s.endLine) this.lineMap.push({ line: s.endLine, addr: this.a.pc }); }
+
+  // ------------------------------------------------------------ sprites and input
+  /** A fixed sprite number (0-7), or null when it's worked out while running. */
+  private spriteNo(n: Expr): number | null {
+    const v = foldConst(n);
+    if (v === undefined) return null;
+    if (v < 0 || v > 7) this.err('Sprite numbers go from 0 to 7', n);
+    return v;
+  }
+  /** An instruction on table + sprite: absolute for a fixed sprite, else X-indexed (X = sprite). */
+  private ix(op: string, base: string | number, k: number | null): void {
+    if (k !== null) this.a.op(op, 'abs', typeof base === 'number' ? base + k : { l: base, off: k });
+    else this.a.op(op, 'abx', base);
+  }
+  /** X = sprite number, when it isn't fixed */
+  private loadX(n: Expr, k: number | null): void { if (k === null) { this.ev(n); this.a.op('TAX'); } }
+  /** A/X = -1 when the Z flag says so (zero = yes when yesOnZero), else 0 */
+  private boolZ(yesOnZero: boolean): void {
+    const a = this.a, no = a.fresh(), d = a.fresh();
+    a.op(yesOnZero ? 'BNE' : 'BEQ', 'rel', no); a.op('LDA', 'imm', 0xff); a.op('TAX'); a.op('BNE', 'rel', d);
+    a.label(no); a.op('LDA', 'imm', 0); a.op('TAX'); a.label(d);
+  }
+  /** value (8.8 fixed point speed) -> T2 */
+  private speedTo(e: Expr, fixed: boolean | undefined, dest: Operand): void {
+    const a = this.a;
+    if (fixed) { const v = foldConst(e)! & 0xffff; a.op('LDA', 'imm', v & 0xff); this.mem('STA', dest); a.op('LDA', 'imm', v >> 8); this.mem('STA', dest, true); return; }
+    const c = foldConst(e);
+    if (c !== undefined && (c < -127 || c > 127)) this.err('A speed goes from -127 to 127 pixels per frame', e);
+    this.ev(e); this.mem('STA', dest, true); a.op('LDA', 'imm', 0); this.mem('STA', dest);
+  }
+
+  private spriteStmt(s: Stmt): void {
+    const a = this.a;
+    const t = (n: string) => 'rt_' + n;
+    switch (s.k) {
+      case 'spriteOnOff': {
+        const k = this.spriteNo(s.n);
+        if (k !== null) {
+          a.op('LDA', 'abs', 0xd015); a.op(s.on ? 'ORA' : 'AND', 'imm', s.on ? 1 << k : ~(1 << k) & 0xff); a.op('STA', 'abs', 0xd015);
+          return;
+        }
+        this.ev(s.n); a.op('TAX');
+        if (s.on) { a.op('LDA', 'abs', 0xd015); a.op('ORA', 'abx', this.use('bit')); }
+        else { a.op('LDA', 'abx', this.use('bit')); a.op('EOR', 'imm', 0xff); a.op('AND', 'abs', 0xd015); }
+        a.op('STA', 'abs', 0xd015);
+        return;
+      }
+      case 'spriteSet': {
+        if (s.prop === 'colour1' || s.prop === 'colour2') { this.ev(s.e); a.op('STA', 'abs', s.prop === 'colour1' ? 0xd025 : 0xd026); return; }
+        const k = this.spriteNo(s.n!);
+        if (s.prop === 'speedx' || s.prop === 'speedy') this.speedTo(s.e, s.fixed, T2);
+        else {
+          if (s.prop === 'shape') {
+            const f = foldConst(s.e);
+            if (f !== undefined && !this.frames.has(f)) this.err(`There's no frame ${f}: make it with "sprite define ${f}" or "include sprites"`, s.e);
+          }
+          if (s.prop === 'colour') { const c = foldConst(s.e); if (c !== undefined && (c < 0 || c > 15)) this.err('Colours go from 0 to 15', s.e); }
+          this.ev(s.e); a.op('STA', 'zp', T2); a.op('STX', 'zp', T2 + 1);
+        }
+        this.loadX(s.n!, k);
+        switch (s.prop) {
+          case 'x': case 'y': {
+            const [lo, hi, fr] = s.prop === 'x' ? ['sxl', 'sxh', 'sfx'] : ['syl', 'syh', 'sfy'];
+            const keep = a.fresh();
+            a.op('SEI');
+            a.op('LDA', 'zp', T2); this.ix('STA', t(lo), k); a.op('LDA', 'zp', T2 + 1); this.ix('STA', t(hi), k);
+            a.op('LDA', 'imm', 0); this.ix('STA', t(fr), k);
+            // placing a gliding sprite ends the glide
+            this.ix('LDA', t('smode'), k); a.op('CMP', 'imm', 2); a.op('BNE', 'rel', keep); a.op('LDA', 'imm', 0); this.ix('STA', t('smode'), k);
+            a.label(keep); a.op('CLI');
+            return;
+          }
+          case 'colour': a.op('LDA', 'zp', T2); this.ix('STA', 0xd027, k); return;
+          case 'shape':
+            a.op('LDY', 'zp', T2); a.op('LDA', 'aby', 'rt_frames'); this.ix('STA', 0x07f8, k);
+            a.op('LDA', 'zp', T2); this.ix('STA', t('acur'), k); a.op('LDA', 'imm', 0); this.ix('STA', t('aspd'), k);
+            return;
+          case 'edge': a.op('LDA', 'zp', T2); this.ix('STA', t('sedge'), k); return;
+          case 'multicolour': case 'wide': case 'tall': case 'behind': {
+            const reg = { multicolour: 0xd01c, wide: 0xd01d, tall: 0xd017, behind: 0xd01b }[s.prop];
+            const clr = a.fresh(), d = a.fresh();
+            a.op('LDA', 'zp', T2); a.op('ORA', 'zp', T2 + 1); a.op('BEQ', 'rel', clr);
+            a.op('LDA', 'abs', reg);
+            if (k !== null) a.op('ORA', 'imm', 1 << k); else a.op('ORA', 'abx', this.use('bit'));
+            a.op('STA', 'abs', reg); a.op('JMP', 'abs', d);
+            a.label(clr);
+            if (k !== null) { a.op('LDA', 'abs', reg); a.op('AND', 'imm', ~(1 << k) & 0xff); }
+            else { a.op('LDA', 'abx', this.use('bit')); a.op('EOR', 'imm', 0xff); a.op('AND', 'abs', reg); }
+            a.op('STA', 'abs', reg);
+            a.label(d);
+            return;
+          }
+          case 'speedx': case 'speedy': {
+            const [vl, vh] = s.prop === 'speedx' ? ['svxl', 'svxh'] : ['svyl', 'svyh'];
+            a.op('SEI');
+            a.op('LDA', 'zp', T2); this.ix('STA', t(vl), k); a.op('LDA', 'zp', T2 + 1); this.ix('STA', t(vh), k);
+            if (k !== null) a.op('LDX', 'imm', k);
+            a.op('JSR', 'abs', this.use('sdrift'));
+            a.op('CLI');
+            return;
+          }
+        }
+        return;
+      }
+      case 'move': {
+        a.bss('rt_gtx', 2); a.bss('rt_gty', 2);
+        this.ev(s.x); this.store('rt_gtx');
+        this.ev(s.y); this.store('rt_gty');
+        const k = this.spriteNo(s.n);
+        if (s.speed) {
+          this.use('sglide');
+          this.speedTo(s.speed, s.fixed, 'rt_gs');
+          if (k !== null) a.op('LDA', 'imm', k); else this.ev(s.n);
+          a.op('STA', 'abs', 'rt_gn'); a.op('JSR', 'abs', 'rt_sglide');
+          return;
+        }
+        this.loadX(s.n, k);
+        const keep = a.fresh();
+        a.op('SEI');
+        for (const [src, lo, hi] of [['rt_gtx', 'sxl', 'sxh'], ['rt_gty', 'syl', 'syh']]) {
+          a.op('LDA', 'abs', src); this.ix('STA', t(lo), k); a.op('LDA', 'abs', { l: src, off: 1 }); this.ix('STA', t(hi), k);
+        }
+        a.op('LDA', 'imm', 0); this.ix('STA', t('sfx'), k); this.ix('STA', t('sfy'), k);
+        this.ix('LDA', t('smode'), k); a.op('CMP', 'imm', 2); a.op('BNE', 'rel', keep); a.op('LDA', 'imm', 0); this.ix('STA', t('smode'), k);
+        a.label(keep); a.op('CLI');
+        return;
+      }
+      case 'stopSprite': {
+        const k = this.spriteNo(s.n);
+        this.loadX(s.n, k);
+        a.op('SEI'); a.op('LDA', 'imm', 0);
+        for (const n of ['smode', 'svxl', 'svxh', 'svyl', 'svyh', 'sfx', 'sfy']) this.ix('STA', t(n), k);
+        a.op('CLI');
+        return;
+      }
+      case 'waitSprite': {
+        const k = this.spriteNo(s.n);
+        this.loadX(s.n, k);
+        const l = a.fresh();
+        a.label(l); this.ix('LDA', t('smode'), k); a.op('CMP', 'imm', 2); a.op('BEQ', 'rel', l);
+        return;
+      }
+      case 'waitFire': {
+        const p = foldConst(s.port);
+        if (p !== undefined && p !== 1 && p !== 2) this.err('Joystick ports are 1 and 2', s.port);
+        if (p !== undefined) a.op('LDA', 'imm', p === 1 ? 1 : 0); else { this.ev(s.port); a.op('AND', 'imm', 1); }
+        a.op('JSR', 'abs', this.use('wfire'));
+        return;
+      }
+      case 'animate': {
+        const k = this.spriteNo(s.n);
+        if (!s.first) { this.loadX(s.n, k); a.op('LDA', 'imm', 0); this.ix('STA', t('aspd'), k); return; }
+        for (const f of [s.first, s.last!]) {
+          const v = foldConst(f);
+          if (v !== undefined && !this.frames.has(v)) this.err(`There's no frame ${v}: make it with "sprite define ${v}" or "include sprites"`, f);
+        }
+        a.bss('rt_anf', 1); a.bss('rt_anl', 1); a.bss('rt_ans', 1);
+        this.ev(s.first); a.op('STA', 'abs', 'rt_anf');
+        this.ev(s.last!); a.op('STA', 'abs', 'rt_anl');
+        if (s.speed) { this.ev(s.speed); a.op('STA', 'abs', 'rt_ans'); } else { a.op('LDA', 'imm', 4); a.op('STA', 'abs', 'rt_ans'); }
+        this.loadX(s.n, k);
+        a.op('SEI');
+        a.op('LDA', 'abs', 'rt_anf'); this.ix('STA', t('afirst'), k); this.ix('STA', t('acur'), k);
+        a.op('TAY'); a.op('LDA', 'aby', 'rt_frames'); this.ix('STA', 0x07f8, k);
+        a.op('LDA', 'abs', 'rt_anl'); this.ix('STA', t('alast'), k);
+        a.op('LDA', 'abs', 'rt_ans'); this.ix('STA', t('atim'), k); this.ix('STA', t('aspd'), k);
+        a.op('CLI');
+        return;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ sound
+  /** A fixed voice (1-3 -> 0-2), or null: then X = voice - 1 and Y = its register offset. */
+  private voice(v: Expr): number | null {
+    const c = foldConst(v);
+    if (c !== undefined) { if (c < 1 || c > 3) this.err('Voices are 1, 2 and 3', v); return c - 1; }
+    this.ev(v); this.a.op('SEC'); this.a.op('SBC', 'imm', 1); this.a.op('AND', 'imm', 3); this.a.op('TAX');
+    this.a.op('LDY', 'abx', this.use('voff'));
+    return null;
+  }
+  /** an instruction on a SID voice register (reg = its address for voice 1) */
+  private sid(op: string, reg: number, k: number | null): void {
+    if (k !== null) this.a.op(op, 'abs', reg + k * 7); else this.a.op(op, 'aby', reg);
+  }
+  private vctl(op: string, k: number | null): void {
+    if (k !== null) this.a.op(op, 'abs', { l: 'rt_vctl', off: k }); else this.a.op(op, 'abx', 'rt_vctl');
+  }
+
+  private soundStmt(s: Stmt): void {
+    const a = this.a;
+    switch (s.k) {
+      case 'volume':
+        this.ev(s.e); a.op('AND', 'imm', 15); a.op('STA', 'abs', 'rt_vol'); a.op('JSR', 'abs', this.use('sndvol'));
+        return;
+      case 'voiceGate': {
+        const k = this.voice(s.v);
+        this.vctl('LDA', k); a.op(s.on ? 'ORA' : 'AND', 'imm', s.on ? 1 : 0xfe); this.vctl('STA', k); this.sid('STA', 0xd404, k);
+        return;
+      }
+      case 'voiceSet': {
+        // the value first (into T2), then the voice
+        if (s.prop === 'note' && s.note !== undefined) {
+          const f = noteFreq(s.note);
+          a.op('LDA', 'imm', f & 0xff); a.op('STA', 'zp', T2); a.op('LDA', 'imm', f >> 8); a.op('STA', 'zp', T2 + 1);
+        } else if (s.prop === 'note') {
+          this.ev(s.e[0]); a.op('ASL', 'acc'); a.op('TAY');
+          a.op('LDA', 'aby', this.use('notes')); a.op('STA', 'zp', T2); a.op('LDA', 'aby', { l: 'rt_notes', off: 1 }); a.op('STA', 'zp', T2 + 1);
+        } else if (s.prop === 'envelope') {
+          for (const x of s.e) { const c = foldConst(x); if (c !== undefined && (c < 0 || c > 15)) this.err('Attack, decay, sustain and release each go from 0 to 15', x); }
+          for (const [i, dst] of [[0, T2], [2, T2 + 1]] as const) {
+            this.ev(s.e[i]); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('STA', 'zp', dst);
+            this.ev(s.e[i + 1]); a.op('AND', 'imm', 15); a.op('ORA', 'zp', dst); a.op('STA', 'zp', dst);
+          }
+        } else { this.ev(s.e[0]); a.op('STA', 'zp', T2); a.op('STX', 'zp', T2 + 1); }
+        const k = this.voice(s.v);
+        switch (s.prop) {
+          case 'wave':
+            this.vctl('LDA', k); a.op('AND', 'imm', 1); a.op('ORA', 'zp', T2); this.vctl('STA', k); this.sid('STA', 0xd404, k);
+            return;
+          case 'pulse':
+            a.op('LDA', 'zp', T2); this.sid('STA', 0xd402, k); a.op('LDA', 'zp', T2 + 1); a.op('AND', 'imm', 15); this.sid('STA', 0xd403, k);
+            return;
+          case 'frequency': case 'note':
+            a.op('LDA', 'zp', T2); this.sid('STA', 0xd400, k); a.op('LDA', 'zp', T2 + 1); this.sid('STA', 0xd401, k);
+            return;
+          case 'envelope':
+            a.op('LDA', 'zp', T2); this.sid('STA', 0xd405, k); a.op('LDA', 'zp', T2 + 1); this.sid('STA', 0xd406, k);
+            return;
+        }
+        return;
+      }
+      case 'play': {
+        if (!s.notes.length) return this.soundStmt({ ...s, k: 'stopMusic' });
+        const label = `m_${this.tunes.length}`;
+        const bytes: number[] = [];
+        for (const [n, len] of s.notes) { const f = n < 0 ? 0 : noteFreq(n); bytes.push(f & 0xff, f >> 8, len); }
+        bytes.push(0, 0, 0);
+        this.tunes.push({ label, bytes });
+        this.names.set(label, 'tune');
+        this.use('sndframe');
+        a.op('SEI');
+        a.op('LDA', 'imm', { l: label, part: 'lo' }); a.op('STA', 'abs', { l: 'rt_mrd', off: 1 });
+        a.op('LDA', 'imm', { l: label, part: 'hi' }); a.op('STA', 'abs', { l: 'rt_mrd', off: 2 });
+        a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_mtim'); a.op('STA', 'abs', 'rt_mon');
+        a.op('CLI');
+        return;
+      }
+      case 'stopMusic':
+        a.op('SEI'); a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_mon');
+        a.op('LDA', 'abs', 'rt_vctl'); a.op('AND', 'imm', 0xfe); a.op('STA', 'abs', 0xd404); a.op('CLI');
+        return;
+      case 'waitMusic': { const l = a.fresh(); a.label(l); a.op('LDA', 'abs', 'rt_mon'); a.op('BNE', 'rel', l); return; }
+      case 'sound': a.op('LDX', 'imm', EFFECT_NAMES.indexOf(s.effect)); a.op('JSR', 'abs', this.use('effect')); return;
+      case 'filter': {
+        switch (s.prop) {
+          case 'cutoff':
+            this.ev(s.e); a.op('STA', 'zp', T2); a.op('STX', 'zp', T2 + 1);
+            a.op('AND', 'imm', 7); a.op('STA', 'abs', 0xd415);
+            for (let i = 0; i < 3; i++) { a.op('LSR', 'zp', T2 + 1); a.op('ROR', 'zp', T2); }
+            a.op('LDA', 'zp', T2); a.op('STA', 'abs', 0xd416);
+            return;
+          case 'resonance':
+            this.ev(s.e); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('STA', 'zp', T2);
+            a.op('LDA', 'abs', 'rt_fres'); a.op('AND', 'imm', 0x0f); a.op('ORA', 'zp', T2); a.op('STA', 'abs', 'rt_fres'); a.op('STA', 'abs', 0xd417);
+            return;
+          case 'type':
+            this.ev(s.e); a.op('AND', 'imm', 7); a.op('STA', 'abs', 'rt_fmode'); a.op('JSR', 'abs', this.use('sndvol'));
+            return;
+          case 'voice': {
+            const c = foldConst(s.v!);
+            if (c === undefined || c < 1 || c > 3) this.err('filter voice needs a fixed voice number: 1, 2 or 3', s.v!);
+            const bit = 1 << (c - 1);
+            const off = a.fresh(), d = a.fresh();
+            this.ev(s.e); a.op('STX', 'zp', T4); a.op('ORA', 'zp', T4); a.op('BEQ', 'rel', off);
+            a.op('LDA', 'abs', 'rt_fres'); a.op('ORA', 'imm', bit); a.op('JMP', 'abs', d);
+            a.label(off); a.op('LDA', 'abs', 'rt_fres'); a.op('AND', 'imm', ~bit & 0xff);
+            a.label(d); a.op('STA', 'abs', 'rt_fres'); a.op('STA', 'abs', 0xd417);
+            return;
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  private inputExpr(e: Expr): void {
+    const a = this.a;
+    const t = (n: string) => 'rt_' + n;
+    switch (e.k) {
+      case 'key': a.op('JSR', 'abs', GETIN); a.op('LDX', 'imm', 0); return;
+      case 'joy': {
+        const mask = { up: 1, down: 2, left: 4, right: 8, fire: 16 }[e.dir];
+        const p = foldConst(e.port);
+        if (p !== undefined && p !== 1 && p !== 2) this.err('Joystick ports are 1 and 2', e.port);
+        if (p !== undefined) a.op('LDA', 'abs', p === 1 ? 0xdc01 : 0xdc00);
+        else { this.ev(e.port); a.op('AND', 'imm', 1); a.op('TAY'); a.op('LDA', 'aby', 0xdc00); }
+        a.op('AND', 'imm', mask);
+        this.boolZ(true);
+        return;
+      }
+      case 'hits': {
+        this.ev(e.a); a.op('PHA'); this.ev(e.b); a.op('STA', 'abs', 'rt_hb'); a.op('PLA'); a.op('STA', 'abs', 'rt_ha');
+        a.op('JSR', 'abs', this.use('shits'));
+        return;
+      }
+      case 'bghit': case 'sprite': {
+        const k = this.spriteNo(e.n);
+        const prop = e.k === 'bghit' ? 'bghit' : e.prop;
+        if (prop === 'hit' || prop === 'bghit' || prop === 'edge') {
+          if (k !== null) a.op('LDY', 'imm', k); else { this.ev(e.n); a.op('TAY'); }
+          a.op('JSR', 'abs', this.use(prop === 'hit' ? 'shit' : prop === 'bghit' ? 'sbghit' : 'sedgehit'));
+          return;
+        }
+        // reads: Y = sprite when it isn't fixed
+        const ld = (op: string, base: string | number) => {
+          if (k !== null) a.op(op, 'abs', typeof base === 'number' ? base + k : { l: base, off: k }); else a.op(op, 'aby', base);
+        };
+        if (k === null) { this.ev(e.n); a.op('TAY'); }
+        switch (prop) {
+          case 'x': case 'y': {
+            const [lo, hi] = prop === 'x' ? ['sxl', 'sxh'] : ['syl', 'syh'];
+            a.op('SEI'); ld('LDA', t(hi)); a.op('TAX'); ld('LDA', t(lo)); a.op('CLI');
+            return;
+          }
+          case 'colour': ld('LDA', 0xd027); a.op('AND', 'imm', 15); a.op('LDX', 'imm', 0); return;
+          case 'shape': ld('LDA', t('acur')); a.op('LDX', 'imm', 0); return;
+          case 'moving': ld('LDA', t('smode')); this.boolZ(false); return;
+        }
+        return;
+      }
+    }
+  }
 
   private routine(info: RInfo): void {
     const a = this.a;
@@ -842,6 +1307,15 @@ function exprsOf(s: Stmt): Expr[] {
     case 'poke': return [s.addr, s.e];
     case 'waitFrames': return s.n ? [s.n] : [];
     case 'waitSeconds': case 'seed': return [s.k === 'seed' ? s.e : s.n];
+    case 'spriteOnOff': case 'stopSprite': case 'waitSprite': return [s.n];
+    case 'spriteSet': return [s.e, ...(s.n ? [s.n] : [])];
+    case 'move': return [s.n, s.x, s.y, ...(s.speed ? [s.speed] : [])];
+    case 'waitFire': return [s.port];
+    case 'animate': return [s.n, ...(s.first ? [s.first] : []), ...(s.last ? [s.last] : []), ...(s.speed ? [s.speed] : [])];
+    case 'volume': return [s.e];
+    case 'voiceGate': return [s.v];
+    case 'voiceSet': return [s.v, ...s.e];
+    case 'filter': return [s.e, ...(s.v ? [s.v] : [])];
   }
   return [];
 }
@@ -852,6 +1326,9 @@ function walkExpr(e: Expr, fn: (e: Expr) => void): void {
   else if (e.k === 'bin') { walkExpr(e.l, fn); walkExpr(e.r, fn); }
   else if (e.k === 'call') e.args.forEach((x) => walkExpr(x, fn));
   else if (e.k === 'reg' && e.idx) walkExpr(e.idx, fn);
+  else if (e.k === 'sprite' || e.k === 'bghit') walkExpr(e.n, fn);
+  else if (e.k === 'hits') { walkExpr(e.a, fn); walkExpr(e.b, fn); }
+  else if (e.k === 'joy') walkExpr(e.port, fn);
 }
 
 function walkExprs(s: Stmt, fn: (e: Expr) => void): void { for (const e of exprsOf(s)) walkExpr(e, fn); }

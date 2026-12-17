@@ -1,0 +1,101 @@
+// 20 GAME: CATCH THE STARS
+//
+// A whole little game using what the other examples show:
+// sprites, the joystick, collisions, sound, random numbers and functions.
+// Move the basket with the joystick in port 2 (or the cursor keys + right Ctrl).
+// Catch 10 stars. Each one you miss costs a life.
+
+sprite define 1           // the basket
+  ........................
+  ##....................##
+  ###..................###
+  .##..................##.
+  .###################.##.
+  ..####################..
+  ...##################...
+  ....################....
+end define
+
+sprite define 2           // a star
+  ...........#............
+  ..........###...........
+  ..........###...........
+  ##########.##########...
+  ..#################.....
+  ....#############.......
+  .....###########........
+  ....#####...#####.......
+  ...###.........###......
+  ..##.............##.....
+end define
+
+const basket = 0
+const star = 1
+
+score = 0
+lives = 3
+
+procedure new_star()
+  // drop from a random place, a bit faster each time
+  sprite x(star) = random(10, 290)
+  sprite y(star) = -20
+  sprite colour(star) = choose(C_YELLOW, C_WHITE, C_LIGHT_GREEN, C_CYAN)
+  sprite speed y(star) = 1 + score / 3
+end procedure
+
+procedure show_score()
+  print at 0, 0, "SCORE "; score; "   LIVES "; lives; "  "
+end procedure
+
+background C_BLACK
+border C_BLUE
+ink C_WHITE
+cls
+print at 10, 10, "CATCH THE STARS"
+print at 9, 12, "PRESS FIRE TO START"
+wait fire(2)
+randomize
+cls
+
+sprite shape(basket) = 1
+sprite colour(basket) = C_ORANGE
+sprite wide(basket) on
+sprite y(basket) = 175
+sprite on(basket)
+x = 140
+
+sprite shape(star) = 2
+sprite on(star)
+new_star
+show_score
+
+while lives > 0 and score < 10
+  if joy left(2) then x = x - 4
+  if joy right(2) then x = x + 4
+  x = max(0, min(x, 272))
+  sprite x(basket) = x
+
+  if sprite hits(basket, star) then
+    score = score + 1
+    sound pickup
+    show_score
+    new_star
+  else if sprite y(star) > 200 then
+    lives = lives - 1
+    sound hit
+    show_score
+    new_star
+  end if
+  wait frame
+end while
+
+stop sprite star
+sprite off(star)
+if score >= 10 then
+  print at 14, 10, "YOU WIN!"
+  play "C4:6 E4:6 G4:6 C5:20"
+else
+  print at 14, 10, "GAME OVER"
+  sound explosion
+end if
+wait 3 seconds

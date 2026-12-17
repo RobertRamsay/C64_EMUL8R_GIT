@@ -4,7 +4,7 @@
 
 import type { App } from '../app';
 import { compile, type CompileResult } from '../../core/ubasic/codegen';
-import { BUILTINS, COLOURS, RESERVED, UBError } from '../../core/ubasic/parser';
+import { BUILTINS, COLOURS, NAMED, RESERVED, UBError, includedFiles } from '../../core/ubasic/parser';
 import { KERNAL_NAMES, RUNTIME_NOTES } from '../../core/ubasic/runtime';
 import { disassemble } from '../../core/disasm';
 import { btn, dropdown, h, menuItem, toast } from './dom';
@@ -20,7 +20,19 @@ import ex09 from '../../../examples/ultimate-basic/09-timing-and-keys.ub';
 import ex10 from '../../../examples/ultimate-basic/10-jumps.ub';
 import ex11 from '../../../examples/ultimate-basic/11-memory.ub';
 import ex12 from '../../../examples/ultimate-basic/12-code-at.ub';
+import ex13 from '../../../examples/ultimate-basic/13-sprites.ub';
+import ex14 from '../../../examples/ultimate-basic/14-joystick.ub';
+import ex15 from '../../../examples/ultimate-basic/15-sprite-motion.ub';
+import ex16 from '../../../examples/ultimate-basic/16-collisions.ub';
+import ex17 from '../../../examples/ultimate-basic/17-keys.ub';
+import ex18 from '../../../examples/ultimate-basic/18-sound.ub';
+import ex19 from '../../../examples/ultimate-basic/19-music.ub';
+import ex20 from '../../../examples/ultimate-basic/20-game-catch.ub';
 import diceExample from '../../../examples/ultimate-basic/dice.ub';
+import rocketBin from '../../../examples/ultimate-basic/rocket.bin';
+
+/** files the bundled examples include (found by name while the program isn't saved) */
+const EXAMPLE_FILES: Record<string, Uint8Array> = { 'rocket.bin': rocketBin };
 
 const UB_FILTERS = [{ name: 'Ultimate BASIC', extensions: ['ub', 'txt'] }];
 const PRG_FILTERS = [{ name: 'C64 program', extensions: ['prg'] }];
@@ -51,6 +63,14 @@ const EXAMPLES: { name: string; text: string }[] = [
   { name: '10 Jumps: label, goto, gosub', text: ex10 },
   { name: '11 Memory: peek and poke', text: ex11 },
   { name: '12 Code at: where the code goes', text: ex12 },
+  { name: '13 Sprites: drawing and showing', text: ex13 },
+  { name: '14 Joystick: move a sprite', text: ex14 },
+  { name: '15 Sprite motion: glide, drift, bounce, animate', text: ex15 },
+  { name: '16 Collisions', text: ex16 },
+  { name: '17 Keys: key, keydown, K_ names', text: ex17 },
+  { name: '18 Sound: voices, notes, effects', text: ex18 },
+  { name: '19 Music: play, filter', text: ex19 },
+  { name: '20 Game: catch the stars', text: ex20 },
   { name: 'Game: dice roller', text: diceExample },
 ];
 
@@ -59,6 +79,10 @@ const ADDRESS_NOTES: Record<number, string> = {
   0x01: 'memory switches (ROMs on/off)', 0xd011: 'VIC-II control (raster bit 8)', 0xd012: 'raster line', 0xd020: 'border colour',
   0xd021: 'background colour', 0xd022: 'background(1)', 0xd023: 'background(2)', 0xd024: 'background(3)', 0x0286: 'ink (text colour)',
   0x02a6: 'PAL or NTSC', 0xc6: 'keys waiting', 0xdc04: 'CIA timer', 0xa1: 'clock', 0xa2: 'clock',
+  0xd015: 'sprites on', 0xd010: 'sprite x bit 8', 0xd01c: 'sprite multicolour', 0xd01d: 'sprite wide', 0xd017: 'sprite tall', 0xd01b: 'sprite behind',
+  0xd025: 'sprite colour1', 0xd026: 'sprite colour2', 0xd01e: 'sprite-sprite collisions', 0xd01f: 'sprite-background collisions',
+  0xdc00: 'joystick 2 / keyboard', 0xdc01: 'joystick 1 / keyboard', 0x0314: 'interrupt vector', 0xd019: 'VIC-II interrupt', 0xd01a: 'VIC-II interrupt on',
+  ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [[0xd027 + i, `sprite ${i} colour`], [0x07f8 + i, `sprite ${i} picture`]]).flat()),
   ...KERNAL_NAMES,
 };
 const hex4 = (v: number) => '$' + v.toString(16).toUpperCase().padStart(4, '0');
@@ -69,7 +93,10 @@ const SWATCH = ['#3a3a3a', '#ffffff', '#68372b', '#70a4b2', '#6f3d86', '#588d43'
   '#6f4f25', '#433900', '#9a6759', '#444444', '#6c6c6c', '#9ad284', '#6c5eb5', '#959595'];
 
 /** words shown as commands (some only mean something after another word, like "at" or "times") */
-const KEYWORDS = new Set([...RESERVED, 'at', 'times', 'frame', 'frames', 'key', 'seconds', 'second', 'seed', 'stop', 'byref', 'recursive', 'include', 'asm', 'endif', 'wend', 'elseif']);
+const KEYWORDS = new Set([...RESERVED, 'at', 'times', 'frame', 'frames', 'key', 'seconds', 'second', 'seed', 'stop', 'byref', 'recursive', 'include', 'asm', 'endif', 'wend', 'elseif',
+  'speed', 'define', 'sprites', 'music', 'fire', 'edge', 'hit', 'hits', 'moving', 'on', 'off', 'wave', 'envelope', 'pulse', 'note', 'frequency', 'cutoff', 'resonance', 'type',
+  'colour1', 'colour2', 'shape', 'multicolour', 'wide', 'tall', 'behind', 'up', 'down', 'left', 'right', 'code',
+  'beep', 'zap', 'explosion', 'pickup', 'jump']);
 
 /** Does this line open a block (so the next line is indented one step further)? One-line forms with ":" don't. */
 function opensBlock(line: string): boolean {
@@ -112,7 +139,7 @@ function highlightLine(line: string, errCol?: number): string {
       if (w === 'rem') { out += mark(i, line.length, 'com'); break; }
       if (w.startsWith('c_') && COLOURS[w.slice(2).replace('gray', 'grey')] !== undefined) {
         out += mark(i, j, 'col', ` style="--sw:${SWATCH[COLOURS[w.slice(2).replace('gray', 'grey')]]}"`);
-      } else out += mark(i, j, BUILTINS[w] ? 'fn' : KEYWORDS.has(w) ? 'kw' : '');
+      } else out += mark(i, j, BUILTINS[w] ? 'fn' : KEYWORDS.has(w) ? 'kw' : NAMED[w] !== undefined ? 'named' : '');
       i = j; continue;
     }
     out += mark(i, i + 1, '');
@@ -133,6 +160,9 @@ export class UBEditor {
   private problems: Problem[] = [];
   private checkTimer = 0;
   private lastGood: CompileResult | null = null;
+  /** included files read so far, by the path written in the program; paths already tried */
+  private files = new Map<string, Uint8Array>();
+  private tried = new Set<string>();
   private mcEl: HTMLElement;
   private memEl: HTMLElement;
   private mcBtn: HTMLButtonElement;
@@ -160,7 +190,7 @@ export class UBEditor {
     this.pane.append(
       h('div', { class: 'ub-bar' },
         h('span', { class: 'ub-title' }, 'Ultimate BASIC'),
-        btn('Run', { icon: 'play', cls: 'small primary', title: 'Compile and run (Ctrl+Enter or F5)', onClick: () => this.run() }),
+        btn('Run', { icon: 'play', cls: 'small primary', title: 'Compile and run (Ctrl+Enter or F5)', onClick: () => void this.run() }),
         btn('New', { cls: 'small', title: 'Start a new program', onClick: () => void this.replace(STARTER, '', 'new program') }),
         btn('Open…', { icon: 'open', cls: 'small', title: 'Open a .ub file (Ctrl+O while typing)', onClick: () => void this.open() }),
         btn('Save', { icon: 'save', cls: 'small', title: 'Save (Ctrl+S while typing; Ctrl+Shift+S saves as)', onClick: () => void this.save(false) }),
@@ -243,7 +273,9 @@ export class UBEditor {
   private check(): CompileResult | null {
     let result: CompileResult | null = null;
     try {
-      result = compile(this.ta.value);
+      const inc = includedFiles(this.ta.value);
+      if (inc.some((p) => !this.files.has(p) && !this.tried.has(p))) void this.loadIncludes(false);
+      result = compile(this.ta.value, { files: this.files });
       this.problems = result.warnings.map((w) => ({ line: w.line, col: w.col, msg: w.message, kind: 'warn' as const }));
     } catch (e) {
       if (!(e instanceof UBError)) { console.error(e); this.problems = [{ line: 1, col: 1, msg: 'The compiler hit a problem: ' + (e as Error).message, kind: 'err' }]; }
@@ -343,7 +375,8 @@ export class UBEditor {
     const used: Seg[] = [
       { from: 0x0801, to: loaderTo, cls: 'ldr', what: r.loaderEnd ? 'BASIC line, loader and the copy it moves (free once running)' : 'BASIC line that starts the program (10 SYS2061)' },
       { from: r.start, to: r.codeEnd, cls: 'code', what: `your program: ${r.codeEnd - r.start} bytes of machine code` },
-      { from: r.codeEnd, to: r.end, cls: 'vars', what: `variables: ${r.end - r.codeEnd} bytes` },
+      { from: Math.max(r.codeEnd, r.sprites && r.sprites.from >= r.codeEnd ? r.sprites.to : 0), to: r.end, cls: 'vars', what: 'variables' },
+      ...(r.sprites ? [{ from: r.sprites.from, to: r.sprites.to, cls: 'spr', what: `sprite pictures: ${(r.sprites.to - r.sprites.from) / 64} frames (the VIC-II reads them here)` }] : []),
     ].filter((x) => x.to > x.from);
     // cut the map at every edge and colour each piece by the top-most thing there
     const edges = [...new Set([...fixed, ...used].flatMap((x) => [x.from, x.to]))].sort((a, b) => a - b);
@@ -366,7 +399,9 @@ export class UBEditor {
     const freeLow = (0xa000 - 0x0801) - inUse(0x0801, 0xa000);
     const freeC = 0x1000 - inUse(0xc000, 0xd000);
     el.append(bar, h('div', { class: 'ub-mem-text' },
-      `Code ${hex4(r.start)}-${hex4(r.codeEnd - 1)} (${(r.codeEnd - r.start).toLocaleString()} bytes) · variables ${(r.end - r.codeEnd).toLocaleString()} bytes · free ${freeLow.toLocaleString()} bytes below $A000, ${freeC.toLocaleString()} at $C000` +
+      `Code ${hex4(r.start)}-${hex4(r.codeEnd - 1)} (${(r.codeEnd - r.start).toLocaleString()} bytes)` +
+      (r.sprites ? ` · sprites ${hex4(r.sprites.from)}-${hex4(r.sprites.to - 1)}` : '') +
+      ` · variables ${(r.end - Math.max(r.codeEnd, r.sprites && r.sprites.from >= r.codeEnd ? r.sprites.to : 0)).toLocaleString()} bytes · free ${freeLow.toLocaleString()} bytes below $A000, ${freeC.toLocaleString()} at $C000` +
       (r.basicOff ? ' · BASIC off while running' : '')));
   }
 
@@ -396,8 +431,32 @@ export class UBEditor {
   }
 
   // ------------------------------------------------------------ running
-  run(): void {
+  /** Read the files the program includes (fresh when `force`, e.g. before running: they may have been edited). */
+  private async loadIncludes(force: boolean): Promise<void> {
+    let changed = false;
+    for (const p of includedFiles(this.ta.value)) {
+      if (!force && (this.files.has(p) || this.tried.has(p))) continue;
+      this.tried.add(p);
+      const data = await this.readInclude(p);
+      if (data) { this.files.set(p, data); changed = true; } else if (this.files.delete(p)) changed = true;
+    }
+    if (changed && !force) this.check();
+  }
+
+  private async readInclude(p: string): Promise<Uint8Array | null> {
+    const s = this.app.settings.ub;
+    const name = p.split(/[\/]/).pop()!;
+    const absolute = /^([a-z]:)?[\/]/i.test(p);
+    try {
+      if (absolute) return await window.host.readFile(p);
+      if (s.path) return await window.host.readFile(await window.host.joinPath(await window.host.dirname(s.path), p));
+    } catch { /* not there: try the examples */ }
+    return EXAMPLE_FILES[name] ?? null;
+  }
+
+  async run(): Promise<void> {
     clearTimeout(this.checkTimer);
+    await this.loadIncludes(true);
     const r = this.check();
     const err = this.problems.find((p) => p.kind === 'err');
     if (!r || err) {
@@ -414,6 +473,7 @@ export class UBEditor {
   }
 
   private async buildPrg(): Promise<void> {
+    await this.loadIncludes(true);
     const r = this.check();
     const err = this.problems.find((p) => p.kind === 'err');
     if (!r || err) { if (err) { toast(`Fix line ${err.line} first: ${err.msg}`, true, 5000); this.goTo(err.line, err.col); } return; }
@@ -445,6 +505,7 @@ export class UBEditor {
     if (!(await this.okToDiscard())) return;
     const s = this.app.settings.ub;
     s.path = path;
+    this.files.clear(); this.tried.clear();
     s.saved = path ? text : '';
     this.ta.value = text;
     this.ta.scrollTop = 0;
@@ -462,6 +523,7 @@ export class UBEditor {
     if (!f) return;
     const text = new TextDecoder().decode(f.data).replace(/\r\n/g, '\n');
     s.path = f.path; s.saved = text;
+    this.files.clear(); this.tried.clear();
     this.ta.value = text;
     this.ta.scrollTop = 0;
     this.changed();
@@ -480,6 +542,7 @@ export class UBEditor {
         const p = await window.host.saveFile(s.path ? s.path.split(/[\\/]/).pop()! : 'program.ub', data, UB_FILTERS);
         if (!p) return false;
         s.path = p;
+        this.files.clear(); this.tried.clear();
       }
     } catch (e) {
       toast('Could not save: ' + (e as Error).message, true, 5000);
@@ -498,7 +561,7 @@ export class UBEditor {
     if (/^F\d+$/.test(e.key) && e.key !== 'F5') return;
     e.stopPropagation();
     const ctrl = e.ctrlKey || e.metaKey;
-    if ((ctrl && e.key === 'Enter') || e.key === 'F5') { e.preventDefault(); this.run(); return; }
+    if ((ctrl && e.key === 'Enter') || e.key === 'F5') { e.preventDefault(); void this.run(); return; }
     if (ctrl && e.code === 'KeyS') { e.preventDefault(); void this.save(e.shiftKey); return; }
     if (ctrl && e.code === 'KeyO') { e.preventDefault(); void this.open(); return; }
     if (ctrl && e.code === 'KeyE') { e.preventDefault(); this.toggle(false); return; }

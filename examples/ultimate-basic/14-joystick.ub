@@ -1,0 +1,63 @@
+// 14 JOYSTICK: move a sprite with a joystick in port 2
+//
+// joy up(2), joy down(2), joy left(2), joy right(2), joy fire(2) are true
+// while that direction or the button is held. Use 1 for port 1.
+// No joystick? In C64EMUL8R the cursor keys and right Ctrl can play
+// joystick 2 (see the Input menu).
+
+sprite define 1
+  .........######.........
+  ........########........
+  .......##########.......
+  .......###.##.###.......
+  .......##########.......
+  ........###..###........
+  .........######.........
+  ..........####..........
+  ........########........
+  .......##########.......
+  ......###.####.###......
+  .....###..####..###.....
+  ..........####..........
+  .........##..##.........
+  ........##....##........
+  .......##......##.......
+end define
+
+background C_BLUE
+border C_LIGHT_BLUE
+ink C_WHITE
+cls
+print "MOVE WITH THE JOYSTICK IN PORT 2"
+print "FIRE CHANGES COLOUR, Q QUITS"
+
+x = 150 : y = 100
+sprite shape(0) = 1
+sprite colour(0) = C_YELLOW
+sprite on(0)
+c = C_YELLOW
+
+forever
+  if joy left(2) then x = x - 2
+  if joy right(2) then x = x + 2
+  if joy up(2) then y = y - 2
+  if joy down(2) then y = y + 2
+
+  // keep the sprite on the screen
+  x = max(0, min(x, 296))
+  y = max(0, min(y, 179))
+  move sprite 0 to x, y
+
+  if joy fire(2) then
+    c = c + 1
+    if c > 15 then c = 1
+    sprite colour(0) = c
+    wait frames 8                 // so one press is one change
+  end if
+
+  if keydown(K_Q) then exit
+  wait frame                      // 50 moves a second
+end forever
+
+sprite off(0)
+print "BYE!"

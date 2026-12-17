@@ -1,0 +1,61 @@
+// 15 SPRITE MOTION: sprites that move by themselves
+//
+// move sprite n to x, y speed s   glide there at s pixels per frame, in a straight line
+// sprite speed x(n) = s           keep drifting (also speed y); fractions like 0.5 work
+// sprite edge(n) = E_BOUNCE       what happens at the screen edge:
+//                                 E_STOP, E_WRAP, E_BOUNCE, E_HIDE (or E_NONE)
+// animate sprite n frames a to b speed s   flip through pictures every s frames
+// wait sprite n, stop sprite n, sprite moving(n)
+//
+// All this runs by itself 50 times a second, while your program carries on.
+
+// two pictures of a rocket from a file: frames 10 and 11
+include sprites "rocket.bin" at 10
+
+background C_BLACK
+border C_BLACK
+ink C_WHITE
+cls
+print "GLIDE, DRIFT, BOUNCE, WRAP, ANIMATE"
+
+// a glide: from the left to the right, 3 pixels a frame
+sprite shape(0) = 10
+sprite colour(0) = C_WHITE
+sprite x(0) = 0 : sprite y(0) = 40
+sprite on(0)
+move sprite 0 to 296, 150 speed 3
+wait sprite 0                       // wait until it gets there
+print "ARRIVED AT "; sprite x(0); ","; sprite y(0)
+
+// slow: half a pixel a frame
+move sprite 0 to 150, 40 speed 0.5
+
+// drifting and bouncing
+sprite shape(1) = 10
+sprite colour(1) = C_YELLOW
+sprite x(1) = 20 : sprite y(1) = 100
+sprite edge(1) = E_BOUNCE
+sprite speed x(1) = 2
+sprite speed y(1) = -1.5
+sprite on(1)
+
+// drifting and wrapping round, with its flame flickering
+sprite shape(2) = 10
+sprite colour(2) = C_LIGHT_RED
+sprite x(2) = 0 : sprite y(2) = 160
+sprite edge(2) = E_WRAP
+sprite speed x(2) = 4
+animate sprite 2 frames 10 to 11 speed 3
+sprite on(2)
+
+// count bounces for a while
+bounces = 0
+repeat 400
+  if sprite at edge(1) then bounces = bounces + 1
+  wait frame
+end repeat
+print "SPRITE 1 BOUNCED "; bounces; " TIMES"
+
+stop sprite 1
+animate sprite 2 off
+print "STOPPED"

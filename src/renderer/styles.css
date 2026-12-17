@@ -540,3 +540,5 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-mem-bar .vars { background: var(--ok); }
 .ub-mem-text { margin-top: 3px; font-size: 11px; color: var(--muted); }
 .ub-code textarea::-webkit-scrollbar-corner, .ub-mc::-webkit-scrollbar-corner { background: transparent; }
+.ub-code .named { color: #ffcb6b; }
+.ub-mem-bar .spr { background: #e0a040; }

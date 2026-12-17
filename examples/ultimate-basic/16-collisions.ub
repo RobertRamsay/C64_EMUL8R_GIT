@@ -1,0 +1,54 @@
+// 16 COLLISIONS: did sprites touch?
+//
+// sprite hits(a, b)    true while sprites a and b touch each other
+// sprite hit(n)        has sprite n touched any other sprite since last asked?
+// background hit(n)    has sprite n touched text or graphics since last asked?
+// The VIC-II chip checks this pixel by pixel, for free, every frame.
+
+sprite define 1
+  ........########........
+  ......############......
+  ....################....
+  ...##################...
+  ..####################..
+  ..####################..
+  ...##################...
+  ....################....
+  ......############......
+  ........########........
+end define
+
+background C_BLACK
+border C_BLACK
+ink C_GREEN
+cls
+print at 0, 20, "########################################"
+print at 0, 0, "BALLS ROLL TOGETHER AND DOWN TO THE WALL"
+
+for n = 0 to 1
+  sprite shape(n) = 1
+  sprite on(n)
+next
+sprite colour(0) = C_RED
+sprite colour(1) = C_CYAN
+sprite x(0) = 0 : sprite y(0) = 40
+sprite x(1) = 296 : sprite y(1) = 40
+
+// roll towards each other until they touch
+move sprite 0 to 296, 40 speed 2
+move sprite 1 to 0, 40 speed 2
+while not sprite hits(0, 1)
+  wait frame
+end while
+stop sprite 0 : stop sprite 1
+print at 0, 2, "BUMP! THEY MET AT X "; sprite x(0)
+
+// now drop sprite 0 until it lands on the line of # (row 20)
+wait 1 seconds
+x = background hit(0)             // forget anything touched before
+sprite speed y(0) = 2
+while not background hit(0)
+  wait frame
+end while
+stop sprite 0
+print at 0, 4, "LANDED AT Y "; sprite y(0)

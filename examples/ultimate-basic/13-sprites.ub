@@ -1,0 +1,79 @@
+// 13 SPRITES: little pictures that move over the screen
+//
+// The C64 has 8 sprites, numbered 0 to 7. Each is 24 x 21 pixels.
+// Positions are screen pixels: x 0-319 across, y 0-199 down, from the top-left
+// corner of the text area. Negative numbers put a sprite partly off the screen.
+
+// Draw a picture with "sprite define": . is see-through, # is a pixel.
+// The number (1 here) is the picture's frame number: you choose it.
+sprite define 1
+  ..........####..........
+  ........########........
+  ......############......
+  .....##############.....
+  ....###..######..###....
+  ....###..######..###....
+  ....################....
+  ....################....
+  ....####.######.####....
+  .....####......####.....
+  ......############......
+  ........########........
+  ..........####..........
+end define
+
+// Multicolour pictures are 12 pixels wide, each pixel twice as wide:
+// 1 = sprite colour1, 2 = the sprite's own colour, 3 = sprite colour2
+sprite define 2
+  ....2222....
+  ..22222222..
+  .2211221122.
+  .2211221122.
+  222222222222
+  222333333222
+  .2223333222.
+  ..22222222..
+  ....2222....
+end define
+
+background C_BLACK
+border C_BLACK
+cls
+print "SPRITES!"
+
+// sprite 0: the face
+sprite shape(0) = 1
+sprite colour(0) = C_YELLOW
+sprite x(0) = 60 : sprite y(0) = 80
+sprite on(0)
+
+// sprite 1: the same picture, made twice as wide and tall
+sprite shape(1) = 1
+sprite colour(1) = C_LIGHT_GREEN
+sprite x(1) = 140 : sprite y(1) = 70
+sprite wide(1) on
+sprite tall(1) on
+sprite on(1)
+
+// sprite 2: the multicolour picture
+sprite shape(2) = 2
+sprite multicolour(2) on
+sprite colour1 = C_WHITE          // shared by all multicolour sprites
+sprite colour2 = C_RED
+sprite colour(2) = C_LIGHT_BLUE
+sprite x(2) = 260 : sprite y(2) = 80
+sprite on(2)
+
+// read a sprite's settings back
+print "SPRITE 1 IS AT "; sprite x(1); ","; sprite y(1)
+print "ITS COLOUR IS "; sprite colour(1)
+
+// behind: the sprite goes behind the text instead of in front
+wait 2 seconds
+sprite x(0) = 0 : sprite y(0) = 0
+sprite behind(0) on
+print at 0, 0, "BEHIND THE TEXT"
+wait 2 seconds
+sprite off(1)
+print at 0, 22, "DONE"
+print

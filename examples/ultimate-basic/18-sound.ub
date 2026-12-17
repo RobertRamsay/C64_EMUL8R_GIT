@@ -1,0 +1,55 @@
+// 18 SOUND: the SID chip's three voices
+//
+// Each voice (1, 2, 3) has:
+//   voice wave(v) = W_TRIANGLE / W_SAW / W_PULSE / W_NOISE   the kind of sound
+//   voice envelope(v) = attack, decay, sustain, release       how it fades in and out (each 0-15)
+//   voice note(v) = "C4"          a note: letter, # or b, octave 0-7 ("F#3", "Bb2")
+//   voice note(v) = 48            or a note number: 0 = C0, 12 = C1 ... 48 = C4
+//   voice frequency(v) = n        or the SID's own number for the pitch
+//   voice pulse(v) = n            how square a pulse wave is (0-4095, 2048 = square)
+//   voice on(v) / voice off(v)    start the note / let it fade (release)
+// volume 0-15 is shared by all three.
+
+cls
+volume 15
+print "A NOTE ON EACH VOICE"
+
+voice wave(1) = W_TRIANGLE
+voice envelope(1) = 0, 9, 0, 0       // quick start, fades away (a pluck)
+voice note(1) = "C4"
+voice on(1)
+wait frames 30
+
+voice wave(2) = W_SAW
+voice envelope(2) = 0, 0, 15, 6      // stays loud while on, fades when off
+voice note(2) = "E4"
+voice on(2)
+wait frames 30
+voice off(2)
+
+voice wave(3) = W_PULSE
+voice pulse(3) = 1024
+voice envelope(3) = 8, 0, 12, 8      // slow start
+voice note(3) = "G4"
+voice on(3)
+wait 1 seconds
+voice off(3)
+wait 1 seconds
+
+// a scale, by note number
+print "A SCALE"
+voice envelope(1) = 0, 6, 0, 0
+for n = 48 to 60
+  voice note(1) = n
+  voice off(1) : voice on(1)        // off then on starts the note again
+  wait frames 6
+next
+
+// ready-made sound effects (they use voice 3)
+print "SOUND EFFECTS:"
+print "BEEP" : sound beep : wait 1 seconds
+print "ZAP" : sound zap : wait 1 seconds
+print "PICKUP" : sound pickup : wait 1 seconds
+print "JUMP" : sound jump : wait 1 seconds
+print "HIT" : sound hit : wait 1 seconds
+print "EXPLOSION" : sound explosion : wait 2 seconds

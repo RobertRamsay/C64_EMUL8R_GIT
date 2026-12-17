@@ -1,6 +1,6 @@
 # Ultimate BASIC — design proposal
 
-Working name. Status (2026-12-17): stage 1 (compiler) and stage 2 (editor) built; see section 13.
+Working name. Status (2026-12-17): stages 1-3 built (compiler, editor, sprites/input/sound); see section 13.
 
 A BASIC for the C64 that reads as close to plain English as possible and
 turns the hardware registers into simple words: `border C_WHITE`,
@@ -361,7 +361,25 @@ interrupts, disk, Ultimate commands, source-level debugging.
 - Stage 1, compiler: done (`src/core/ubasic`, tests in `tools/ubasic-test.ts`,
   `npm run ub -- file.ub` builds a .prg from the command line).
 - Stage 2, editor: done (Ctrl+E), plus the learning aids in section 9.
-- Next: stage 3, sprites, input and sound, with the include commands above.
+- Stage 3, sprites, input and sound: done.
+  - Sprites: `sprite on/off(n)`, `x/y/colour/shape/multicolour/wide/tall/behind/edge(n)`,
+    `colour1/2`, `sprite define N` (`.`/`#` rows, or `.123` multicolour rows),
+    `include sprites "file" at N` (SpritePad .spd, raw 64-byte frames, .prg),
+    `move sprite n to x, y [speed s]`, `sprite speed x/y(n)` (fractions like 0.5 allowed for
+    speeds), `E_STOP/E_WRAP/E_BOUNCE/E_HIDE`, `wait sprite`, `stop sprite`, `sprite moving(n)`,
+    `animate sprite n frames a to b [speed s]` / `off`, `sprite hit(n)`, `sprite hits(a, b)`,
+    `background hit(n)`, `sprite at edge(n)`. Positions are screen pixels (0,0 = top-left of
+    the text area). A raster interrupt at line 251 does the per-frame work.
+  - Frame numbers are the program's own; pictures go at $0840 before the code when they fit
+    below $1000 (31 frames), else after the code (skipping $1000-$1FFF, below $4000), or after
+    the loader with `code at $4000+`.
+  - Input: `joy up/down/left/right/fire(p)`, `wait fire(p)`, `key`, `keydown(K_...)`.
+  - Sound: `volume`, `voice wave/envelope/pulse/note/frequency(v)`, `voice on/off(v)`,
+    `play "C4 E4:20 R G4"` (voice 1, in the background), `wait music`, `stop music`,
+    `sound beep/zap/explosion/pickup/jump/hit` (voice 3), `filter cutoff/resonance/type`,
+    `filter voice(v) on/off`.
+  - Examples 13-20, including a complete game (catch the stars).
+- Not yet: mouse and paddles, `play sid`, `sid2`, other kinds of `include`, text variables.
 
 ## 14. Where the code goes (`code at`)
 

@@ -8,7 +8,7 @@ export class UBError extends Error {
 
 // ------------------------------------------------------------------ lexer
 export type Tok =
-  | { t: 'num'; v: number; line: number; col: number }
+  | { t: 'num'; v: number; line: number; col: number; /** a number with a fraction, as 8.8 fixed point (for speeds) */ fx?: number }
   | { t: 'str'; v: string; line: number; col: number }
   | { t: 'id'; v: string; line: number; col: number }
   | { t: 'op'; v: string; line: number; col: number }
@@ -34,7 +34,12 @@ export function lex(src: string): Tok[] {
     if (/[0-9]/.test(c)) {
       let j = i;
       while (j < src.length && /[0-9]/.test(src[j])) j++;
-      if (src[j] === '.' && /[0-9]/.test(src[j + 1] ?? '')) throw new UBError('Only whole numbers for now (fractions come later)', line, start);
+      if (src[j] === '.' && /[0-9]/.test(src[j + 1] ?? '')) {
+        let k = j + 1;
+        while (k < src.length && /[0-9]/.test(src[k])) k++;
+        const f = parseFloat(src.slice(i, k));
+        out.push({ t: 'num', v: Math.trunc(f), fx: Math.round(f * 256), line, col: start }); i = k; continue;
+      }
       out.push({ t: 'num', v: parseInt(src.slice(i, j), 10), line, col: start }); i = j; continue;
     }
     if (c === '$' || c === '%') {
@@ -82,7 +87,14 @@ export type Expr = Pos & (
   | { k: 'call'; name: string; args: Expr[] }
   | { k: 'seed' }
   | { k: 'reg'; which: 'border' | 'background' | 'ink'; idx?: Expr }
+  | { k: 'sprite'; prop: 'x' | 'y' | 'colour' | 'shape' | 'moving' | 'hit' | 'edge'; n: Expr }
+  | { k: 'hits'; a: Expr; b: Expr }
+  | { k: 'bghit'; n: Expr }
+  | { k: 'joy'; dir: 'up' | 'down' | 'left' | 'right' | 'fire'; port: Expr }
+  | { k: 'key' }
 );
+
+export type SpriteProp = 'x' | 'y' | 'colour' | 'shape' | 'multicolour' | 'wide' | 'tall' | 'behind' | 'edge' | 'colour1' | 'colour2' | 'speedx' | 'speedy';
 
 export type Target = { name: string; idx?: Expr[] } & Pos;
 
@@ -116,11 +128,33 @@ export type Stmt = Pos & (
   | { k: 'randomize' }
   | { k: 'dim'; name: string; dims: number[] }
   | { k: 'shared'; names: string[] }
+  | { k: 'spriteOnOff'; on: boolean; n: Expr }
+  /** fixed: e is already 8.8 fixed point (a speed written with a fraction) */
+  | { k: 'spriteSet'; prop: SpriteProp; n?: Expr; e: Expr; fixed?: boolean }
+  | { k: 'spriteDefine'; frame: number; data: number[] }
+  | { k: 'includeSprites'; path: string; frame: number }
+  | { k: 'move'; n: Expr; x: Expr; y: Expr; speed?: Expr; fixed?: boolean }
+  | { k: 'stopSprite'; n: Expr }
+  | { k: 'waitSprite'; n: Expr }
+  | { k: 'waitFire'; port: Expr }
+  | { k: 'animate'; n: Expr; first?: Expr; last?: Expr; speed?: Expr }
+  | { k: 'volume'; e: Expr }
+  | { k: 'voiceGate'; on: boolean; v: Expr }
+  /** note: a fixed note number from "C4"-style text; envelope: 4 values */
+  | { k: 'voiceSet'; prop: 'wave' | 'pulse' | 'frequency' | 'note' | 'envelope'; v: Expr; e: Expr[]; note?: number }
+  /** notes: [note number or -1 for a rest, frames] */
+  | { k: 'play'; notes: [number, number][] }
+  | { k: 'stopMusic' }
+  | { k: 'waitMusic' }
+  | { k: 'sound'; effect: string }
+  | { k: 'filter'; prop: 'cutoff' | 'resonance' | 'type' | 'voice'; v?: Expr; e: Expr }
 );
 
 export interface Param { name: string; def?: Expr }
 export interface Routine extends Pos { name: string; isFunction: boolean; params: Param[]; body: Stmt[] }
 export interface Program { main: Stmt[]; routines: Routine[]; /** where the machine code goes (code at $C000) */ codeAt?: { addr: number } & Pos }
+
+import { EFFECT_NAMES, parseNote } from './sound-rt';
 
 // ------------------------------------------------------------------ names
 
@@ -132,15 +166,31 @@ export const COLOURS: Record<string, number> = {
 /** Built-in functions and how many values they take (-1 = any). */
 export const BUILTINS: Record<string, [number, number]> = {
   abs: [1, 1], sgn: [1, 1], min: [2, 2], max: [2, 2], hi: [1, 1], lo: [1, 1], peek: [1, 1], peekw: [1, 1],
-  rnd: [1, 1], random: [2, 2], chance: [1, 1], choose: [1, 255],
+  rnd: [1, 1], random: [2, 2], chance: [1, 1], choose: [1, 255], keydown: [1, 1],
 };
+
+/** Named values with a prefix: W_ waveforms, F_ filter types, E_ sprite edge rules, K_ keys (their PETSCII code). */
+export const NAMED: Record<string, number> = {
+  w_triangle: 16, w_saw: 32, w_sawtooth: 32, w_pulse: 64, w_noise: 128,
+  f_lowpass: 1, f_bandpass: 2, f_highpass: 4,
+  e_none: 0, e_stop: 1, e_wrap: 2, e_bounce: 3, e_hide: 4,
+  k_space: 32, k_return: 13, k_f1: 133, k_f3: 134, k_f5: 135, k_f7: 136, k_f2: 137, k_f4: 138, k_f6: 139, k_f8: 140,
+  k_up: 145, k_down: 17, k_left: 157, k_right: 29, k_delete: 20, k_home: 19, k_stop: 3,
+  k_plus: 43, k_minus: 45, k_comma: 44, k_period: 46, k_colon: 58, k_semicolon: 59, k_equals: 61, k_at: 64,
+  k_star: 42, k_slash: 47, k_pound: 92, k_arrow_left: 95, k_arrow_up: 94,
+  // only for keydown(): keys that never arrive as a character
+  k_shift: 256, k_ctrl: 257, k_commodore: 258,
+};
+for (let c = 65; c <= 90; c++) NAMED['k_' + String.fromCharCode(c + 32)] = c;
+for (let d = 0; d <= 9; d++) NAMED['k_' + d] = 48 + d;
 
 /** Words that can't be variable names. */
 export const RESERVED = new Set([
   'if', 'then', 'else', 'elseif', 'end', 'endif', 'for', 'to', 'step', 'next', 'repeat', 'until', 'while', 'wend', 'forever',
   'exit', 'continue', 'select', 'case', 'goto', 'gosub', 'return', 'label', 'procedure', 'function', 'call', 'print',
   'cls', 'border', 'background', 'ink', 'poke', 'pokew', 'wait', 'randomize', 'dim', 'const', 'shared',
-  'and', 'or', 'xor', 'not', 'mod', 'rem', ...Object.keys(BUILTINS),
+  'and', 'or', 'xor', 'not', 'mod', 'rem', 'sprite', 'move', 'animate', 'joy', 'key', 'include',
+  'volume', 'voice', 'play', 'sound', 'filter', ...Object.keys(BUILTINS),
 ]);
 
 // ------------------------------------------------------------------ parser
@@ -148,7 +198,55 @@ export const RESERVED = new Set([
 type Ender = string; // 'end if', 'next', 'until', 'else', 'case', ...
 
 export function parse(src: string): Program {
-  return new Parser(lex(src)).program();
+  // sprite define blocks hold picture rows, not commands: take them out (keeping the line numbers)
+  const lines = src.split('\n');
+  const defs = new Map<number, { text: string; line: number }[]>();
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*sprite\s+define\b/i.test(lines[i])) continue;
+    const rows: { text: string; line: number }[] = [];
+    let j = i + 1;
+    for (; j < lines.length && !/^\s*end\s+define\b/i.test(lines[j]); j++) {
+      const row = lines[j].replace(/(\/\/|').*$/, '').trim();
+      if (row && !row.startsWith(';')) rows.push({ text: row, line: j + 1 });
+      lines[j] = '';
+    }
+    defs.set(i + 1, rows);
+    i = j;
+  }
+  return new Parser(lex(lines.join('\n')), defs).program();
+}
+
+/** "....##.." rows (hires: . off, anything else on, up to 24 wide) or ".1223.." rows
+ *  (multicolour: 1 = sprite colour1, 2 = the sprite's own colour, 3 = sprite colour2, up to 12 wide) -> 63 bytes. */
+export function spriteRows(rows: { text: string; line: number }[], defLine: number): number[] {
+  if (rows.length > 21) throw new UBError(`A sprite has at most 21 rows, this one has ${rows.length}`, rows[21].line, 1);
+  if (!rows.length) throw new UBError('This sprite has no rows: draw it with . and # between "sprite define" and "end define"', defLine, 1);
+  const mc = rows.some((r) => /[123]/.test(r.text));
+  const out = new Array(63).fill(0);
+  rows.forEach((r, y) => {
+    const t = r.text.replace(/\s+/g, '');
+    if (mc) {
+      if (t.length > 12) throw new UBError(`A multicolour sprite row is at most 12 wide (each pixel is double width); this one is ${t.length}`, r.line, 1);
+      if (/[^.0123]/.test(t)) throw new UBError('Multicolour rows use . (or 0) for see-through, 1 for sprite colour1, 2 for the sprite\'s colour, 3 for sprite colour2', r.line, 1);
+      for (let x = 0; x < t.length; x++) {
+        const v = t[x] === '.' ? 0 : +t[x];
+        out[y * 3 + (x >> 2)] |= v << (6 - 2 * (x & 3));
+      }
+    } else {
+      if (t.length > 24) throw new UBError(`A sprite row is at most 24 wide; this one is ${t.length}`, r.line, 1);
+      for (let x = 0; x < t.length; x++) if (t[x] !== '.' && t[x] !== '0') out[y * 3 + (x >> 3)] |= 0x80 >> (x & 7);
+    }
+  });
+  return out;
+}
+
+/** The files a program includes (paths as written), so they can be read before compiling. */
+export function includedFiles(src: string): string[] {
+  const out: string[] = [];
+  const re = /^\s*include\s+[a-z]+\s+"([^"]+)"/gim;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(src))) out.push(m[1]);
+  return out;
 }
 
 class Parser {
@@ -159,7 +257,7 @@ class Parser {
   private statements = 0;
   private inRoutine: Routine | null = null;
 
-  constructor(private toks: Tok[]) {}
+  constructor(private toks: Tok[], private defs = new Map<number, { text: string; line: number }[]>()) {}
 
   // --- token helpers
   private get tok(): Tok { return this.toks[this.p]; }
@@ -189,6 +287,7 @@ class Parser {
     if (t.t !== 'id') this.err(`Expected ${what} but found ${this.desc(t)}`);
     if (RESERVED.has(t.v)) this.err(`"${t.v}" is a command word, so it can't be used as ${what}`);
     if (t.v.startsWith('c_')) this.err(`Names starting with C_ are colours, so "${t.v}" can't be used as ${what}`);
+    if (NAMED[t.v] !== undefined) this.err(`"${t.v.toUpperCase()}" is a named value, so it can't be used as ${what}`);
     if (t.v.endsWith('$')) this.err('Text variables come in a later version');
     this.p++;
     return t as Tok & { t: 'id' };
@@ -370,7 +469,93 @@ class Parser {
         return { ...at, k: 'call', name: n.v, args };
       }
       case 'end': this.p++; return { ...at, k: 'end' };
-      case 'stop': this.err('"stop" comes in a later version; use "end" to finish the program');
+      case 'stop':
+        if (this.isId('sprite', this.peek())) { this.p += 2; return { ...at, k: 'stopSprite', n: this.expr() }; }
+        if (this.isId('music', this.peek())) { this.p += 2; return { ...at, k: 'stopMusic' }; }
+        this.err('"stop" on its own comes in a later version; use "end" to finish the program');
+      // eslint-disable-next-line no-fallthrough
+      case 'sprite': this.p++; return { ...at, ...this.spriteStmt(t) };
+      case 'move': {
+        this.p++;
+        this.expectId('sprite');
+        const n = this.expr();
+        this.expectId('to');
+        const x = this.expr(); this.expectOp(',', '"," between x and y');
+        const y = this.expr();
+        if (this.acceptId('speed')) { const sp = this.speedValue(); return { ...at, k: 'move', n, x, y, speed: sp.e, fixed: sp.fixed }; }
+        return { ...at, k: 'move', n, x, y };
+      }
+      case 'volume': this.p++; this.acceptOp('='); return { ...at, k: 'volume', e: this.expr() };
+      case 'voice': {
+        this.p++;
+        const w2 = this.tok.t === 'id' ? this.tok.v : '';
+        if ((w2 === 'on' || w2 === 'off') && this.isOp('(', this.peek())) {
+          this.p++;
+          return { ...at, k: 'voiceGate', on: w2 === 'on', v: this.bracketed('a voice number (1-3)') };
+        }
+        const props: Record<string, 'wave' | 'pulse' | 'frequency' | 'note' | 'envelope'> = { wave: 'wave', pulse: 'pulse', frequency: 'frequency', note: 'note', envelope: 'envelope' };
+        const prop = props[w2];
+        if (!prop) this.err('Voices have: voice wave(v), voice envelope(v), voice pulse(v), voice note(v), voice frequency(v), voice on(v), voice off(v)');
+        this.p++;
+        const v = this.bracketed('a voice number (1-3)');
+        this.acceptOp('=');
+        if (prop === 'note' && this.tok.t === 'str') {
+          const nt = this.tok;
+          const n = parseNote(nt.v);
+          if (n === undefined) this.err('A note is a letter A-G, then # (sharp) or b (flat) if you like, then an octave 0-7: like "C4", "F#3" or "Bb2"', nt);
+          this.p++;
+          return { ...at, k: 'voiceSet', prop, v, e: [], note: n };
+        }
+        const e = [this.expr()];
+        if (prop === 'envelope') {
+          for (let i = 0; i < 3; i++) { this.expectOp(',', 'four values: attack, decay, sustain, release (each 0-15)'); e.push(this.expr()); }
+        }
+        return { ...at, k: 'voiceSet', prop, v, e };
+      }
+      case 'play': {
+        this.p++;
+        const st = this.tok;
+        if (st.t !== 'str') this.err('Put the notes in quotes, like: play "C4 E4 G4:20 R C5"');
+        this.p++;
+        const notes: [number, number][] = [];
+        for (const word of st.v.split(/\s+/).filter(Boolean)) {
+          const m = /^([a-g][#b]?[0-7]|r)(?::(\d+))?$/i.exec(word);
+          const len = m?.[2] !== undefined ? +m[2] : 10;
+          const n = m && m[1].toLowerCase() !== 'r' ? parseNote(m[1]) : -1;
+          if (!m || n === undefined) this.err(`"${word}" isn't a note. Notes are like C4, F#3, Bb2 (letter, # or b, octave 0-7), R is a rest, and :20 after a note makes it last 20 frames`, st);
+          if (len < 1 || len > 255) this.err(`"${word}": a note lasts 1 to 255 frames`, st);
+          notes.push([n, len]);
+        }
+        return { ...at, k: 'play', notes };
+      }
+      case 'sound': {
+        this.p++;
+        const e = this.tok.t === 'id' ? this.tok.v : '';
+        if (!EFFECT_NAMES.includes(e)) this.err(`The sound effects are: ${EFFECT_NAMES.join(', ')}`);
+        this.p++;
+        return { ...at, k: 'sound', effect: e };
+      }
+      case 'filter': {
+        this.p++;
+        const w2 = this.tok.t === 'id' ? this.tok.v : '';
+        if (w2 === 'voice') { this.p++; const v = this.bracketed('a voice number (1-3)'); return { ...at, k: 'filter', prop: 'voice', v, e: this.setValue() }; }
+        if (w2 !== 'cutoff' && w2 !== 'resonance' && w2 !== 'type') this.err('Expected filter cutoff n (0-2047), filter resonance n (0-15), filter type F_LOWPASS / F_BANDPASS / F_HIGHPASS, or filter voice(v) on/off');
+        this.p++;
+        this.acceptOp('=');
+        return { ...at, k: 'filter', prop: w2, e: this.expr() };
+      }
+      case 'animate': {
+        this.p++;
+        this.expectId('sprite');
+        const n = this.expr();
+        if (this.acceptId('off')) return { ...at, k: 'animate', n };
+        if (!this.acceptId('frames')) this.expectId('frame');
+        const first = this.expr();
+        this.expectId('to');
+        const last = this.expr();
+        const speed = this.acceptId('speed') ? this.expr() : undefined;
+        return { ...at, k: 'animate', n, first, last, speed };
+      }
       // eslint-disable-next-line no-fallthrough
       case 'poke': {
         this.p++;
@@ -382,6 +567,9 @@ class Parser {
         if (this.acceptId('frame')) return { ...at, k: 'waitFrames' };
         if (this.acceptId('frames')) return { ...at, k: 'waitFrames', n: this.expr() };
         if (this.acceptId('key')) return { ...at, k: 'waitKey' };
+        if (this.acceptId('fire')) return { ...at, k: 'waitFire', port: this.bracketed('a joystick port (1 or 2)') };
+        if (this.acceptId('sprite')) return { ...at, k: 'waitSprite', n: this.expr() };
+        if (this.acceptId('music')) return { ...at, k: 'waitMusic' };
         const n = this.expr();
         if (this.acceptId('seconds') || this.acceptId('second')) return { ...at, k: 'waitSeconds', n };
         if (this.acceptId('frames') || this.acceptId('frame')) return { ...at, k: 'waitFrames', n };
@@ -449,7 +637,19 @@ class Parser {
       case 'byte': case 'word': case 'number': case 'text':
         if (this.peek().t === 'id') this.err('Variable types come in a later version: all numbers are whole numbers from -32768 to 32767');
         break;
-      case 'include': this.err('"include" comes with projects in a later version');
+      case 'include': {
+        this.p++;
+        if (this.acceptId('sprites') || this.acceptId('sprite')) {
+          const f = this.tok;
+          if (f.t !== 'str') this.err('Put the file name in quotes, like: include sprites "ship.spd" at 20');
+          this.p++;
+          this.expectId('at');
+          const frame = this.constExpr('the first frame number');
+          if (frame < 0 || frame > 255) this.err('Frame numbers go from 0 to 255');
+          return { ...at, k: 'includeSprites', path: f.v, frame };
+        }
+        this.err('"include sprites" works now; other kinds of include (charset, picture, map, music) come in a later version');
+      }
       // eslint-disable-next-line no-fallthrough
       case 'asm': this.err('"asm" blocks come in a later version');
     }
@@ -538,6 +738,80 @@ class Parser {
     return { ...pos, k: 'if', cond, then, elifs, else: els };
   }
 
+  /** "(value)" */
+  private bracketed(what: string): Expr {
+    this.expectOp('(', `"(" and ${what}`);
+    const e = this.expr();
+    this.expectOp(')');
+    return e;
+  }
+
+  /** A speed in pixels per frame: a whole number (any sum) or a fixed number with a fraction like 0.5 (as 8.8 fixed point). */
+  private speedValue(): { e: Expr; fixed: boolean } {
+    const t = this.tok;
+    const neg = this.isOp('-') && this.peek().t === 'num' && (this.peek() as { fx?: number }).fx !== undefined;
+    const n = neg ? this.peek() : t;
+    if (n.t === 'num' && n.fx !== undefined) {
+      this.p += neg ? 2 : 1;
+      return { e: { line: t.line, col: t.col, k: 'num', v: neg ? -n.fx : n.fx }, fixed: true };
+    }
+    return { e: this.expr(), fixed: false };
+  }
+
+  /** "= value", "value", "on" or "off" */
+  private setValue(): Expr {
+    const t = this.tok;
+    if (this.acceptId('on')) return { line: t.line, col: t.col, k: 'num', v: 1 };
+    if (this.acceptId('off')) return { line: t.line, col: t.col, k: 'num', v: 0 };
+    this.acceptOp('=');
+    const t2 = this.tok;
+    if (this.acceptId('on')) return { line: t2.line, col: t2.col, k: 'num', v: 1 };
+    if (this.acceptId('off')) return { line: t2.line, col: t2.col, k: 'num', v: 0 };
+    return this.expr();
+  }
+
+  private spriteStmt(start: Tok): Stmt {
+    const at = this.pos(start);
+    const t = this.tok;
+    if (t.t !== 'id') this.err('Expected what to do with the sprite, like: sprite on(0), sprite x(0) = 100');
+    const w = t.v;
+    if ((w === 'on' || w === 'off') && this.isOp('(', this.peek())) {
+      this.p++;
+      return { ...at, k: 'spriteOnOff', on: w === 'on', n: this.bracketed('a sprite number (0-7)') };
+    }
+    if (w === 'define') {
+      this.p++;
+      const frame = this.constExpr('the frame number');
+      if (frame < 0 || frame > 255) this.err('Frame numbers go from 0 to 255');
+      const data = spriteRows(this.defs.get(start.line) ?? [], start.line);
+      this.skipNewlines();
+      if (!(this.isId('end') && this.isId('define', this.peek()))) this.err('This sprite is missing its "end define"');
+      this.p += 2;
+      return { ...at, k: 'spriteDefine', frame, data };
+    }
+    if (w === 'speed') {
+      this.p++;
+      const axis = this.tok.t === 'id' ? this.tok.v : '';
+      if (axis !== 'x' && axis !== 'y') this.err('Expected "sprite speed x(n)" or "sprite speed y(n)"');
+      this.p++;
+      const n = this.bracketed('a sprite number (0-7)');
+      this.acceptOp('=');
+      const sp = this.speedValue();
+      return { ...at, k: 'spriteSet', prop: axis === 'x' ? 'speedx' : 'speedy', n, e: sp.e, fixed: sp.fixed };
+    }
+    const shared: Record<string, SpriteProp> = { colour1: 'colour1', color1: 'colour1', colour2: 'colour2', color2: 'colour2' };
+    if (shared[w]) { this.p++; return { ...at, k: 'spriteSet', prop: shared[w], e: this.setValue() }; }
+    const props: Record<string, SpriteProp> = {
+      x: 'x', y: 'y', colour: 'colour', color: 'colour', shape: 'shape', multicolour: 'multicolour', multicolor: 'multicolour',
+      wide: 'wide', tall: 'tall', behind: 'behind', edge: 'edge',
+    };
+    const prop = props[w];
+    if (!prop) this.err(`Unknown sprite setting "${w}". Sprites have: on(n), off(n), x(n), y(n), colour(n), shape(n), multicolour(n), wide(n), tall(n), behind(n), edge(n), speed x(n), speed y(n), colour1, colour2, define`);
+    this.p++;
+    const n = this.bracketed('a sprite number (0-7)');
+    return { ...at, k: 'spriteSet', prop, n, e: this.setValue() };
+  }
+
   private argList(): Expr[] {
     this.expectOp('(');
     const args: Expr[] = [];
@@ -593,6 +867,7 @@ class Parser {
     const at = this.pos(t);
     if (t.t === 'num') {
       this.p++;
+      if (t.fx !== undefined) this.err('Numbers with a fraction, like 0.5, only work as speeds: move sprite 0 to 100, 50 speed 0.5 or sprite speed x(0) = 1.5');
       if (t.v > 65535) this.err('Numbers go up to 65535');
       return { ...at, k: 'num', v: t.v };
     }
@@ -606,8 +881,28 @@ class Parser {
       this.p++;
       return { ...at, k: 'num', v: c };
     }
+    if (NAMED[w] !== undefined) { this.p++; return { ...at, k: 'num', v: NAMED[w] }; }
     if (w === 'random' && this.isId('seed', this.peek())) { this.p += 2; return { ...at, k: 'seed' }; }
+    if (w === 'key') { this.p++; return { ...at, k: 'key' }; }
+    if (w === 'joy') {
+      this.p++;
+      const d = this.tok.t === 'id' ? this.tok.v : '';
+      if (!['up', 'down', 'left', 'right', 'fire'].includes(d)) this.err('Expected joy up(p), joy down(p), joy left(p), joy right(p) or joy fire(p), with p the port (1 or 2)');
+      this.p++;
+      return { ...at, k: 'joy', dir: d as 'up', port: this.bracketed('a joystick port (1 or 2)') };
+    }
+    if (w === 'sprite') {
+      this.p++;
+      const d = this.tok.t === 'id' ? this.tok.v : '';
+      if (d === 'hits') { this.p++; this.expectOp('('); const a = this.expr(); this.expectOp(','); const b = this.expr(); this.expectOp(')'); return { ...at, k: 'hits', a, b }; }
+      if (d === 'at') { this.p++; this.expectId('edge'); return { ...at, k: 'sprite', prop: 'edge', n: this.bracketed('a sprite number (0-7)') }; }
+      const props: Record<string, 'x' | 'y' | 'colour' | 'shape' | 'moving' | 'hit'> = { x: 'x', y: 'y', colour: 'colour', color: 'colour', shape: 'shape', moving: 'moving', hit: 'hit' };
+      if (!props[d]) this.err('Expected sprite x(n), sprite y(n), sprite colour(n), sprite shape(n), sprite moving(n), sprite hit(n), sprite hits(a, b) or sprite at edge(n)');
+      this.p++;
+      return { ...at, k: 'sprite', prop: props[d], n: this.bracketed('a sprite number (0-7)') };
+    }
     if (w === 'border' || w === 'ink') { this.p++; return { ...at, k: 'reg', which: w }; }
+    if (w === 'background' && this.isId('hit', this.peek())) { this.p += 2; return { ...at, k: 'bghit', n: this.bracketed('a sprite number (0-7)') }; }
     if (w === 'background') {
       this.p++;
       let idx: Expr | undefined;

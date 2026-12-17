@@ -1,0 +1,45 @@
+// 19 MUSIC: a tune that plays by itself
+//
+// play "notes"   plays on voice 1 in the background while the program carries on
+//   C4 D#4 Bb3   notes (letter, # or b, octave)
+//   :20          after a note: how many frames it lasts (50 = one second; normally 10)
+//   R            a rest (silence), also with :frames
+// wait music     waits for the tune to finish
+// stop music     stops it now
+//
+// The filter changes the sound's colour:
+//   filter type F_LOWPASS (or F_BANDPASS, F_HIGHPASS)
+//   filter cutoff 0-2047    filter resonance 0-15    filter voice(v) on
+
+cls
+print "PLAYING A TUNE..."
+voice wave(1) = W_PULSE
+voice envelope(1) = 0, 8, 6, 4
+
+play "C4:8 C4:8 G4:8 G4:8 A4:8 A4:8 G4:16 F4:8 F4:8 E4:8 E4:8 D4:8 D4:8 C4:16"
+
+// the program carries on while the tune plays
+for i = 1 to 20
+  border i mod 16
+  wait frames 5
+next
+border C_LIGHT_BLUE
+
+wait music
+print "AGAIN, THROUGH THE FILTER"
+
+filter type F_LOWPASS
+filter resonance 12
+filter voice(1) on
+play "C4:8 C4:8 G4:8 G4:8 A4:8 A4:8 G4:16 R:8 F4:8 F4:8 E4:8 E4:8 D4:8 D4:8 C4:24"
+
+// sweep the filter while it plays
+cut = 100
+while cut < 1800
+  filter cutoff cut
+  cut = cut + 12
+  wait frame
+end while
+wait music
+filter voice(1) off
+print "THE END"

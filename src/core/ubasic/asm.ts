@@ -72,7 +72,10 @@ export class Asm {
   link(): number {
     let addr = this.pc;
     this.labels.set('__bss', addr);
-    for (const b of this.bssList) { this.labels.set(b.name, addr); addr += b.size; }
+    for (const b of this.bssList) {
+      if (this.labels.has(b.name)) throw new Error(`internal: ${b.name} is both code and a variable`);
+      this.labels.set(b.name, addr); addr += b.size;
+    }
     this.labels.set('__bssEnd', addr);
     for (const f of this.fixups) {
       const base = this.labels.get(f.ref.l);
