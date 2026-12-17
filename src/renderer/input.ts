@@ -34,8 +34,25 @@ export class InputManager {
     return p[1].includes('mouse') ? 1 : p[2].includes('mouse') ? 2 : 0;
   }
 
+  /** The control port the paddles are plugged into (0 = none). */
+  get paddlePort(): 0 | 1 | 2 {
+    const p = this.settings.input.ports;
+    return p[1].includes('paddles') ? 1 : p[2].includes('paddles') ? 2 : 0;
+  }
+
+  /** The port the PC mouse drives something in (the 1351 first, else the paddles). */
+  get pointerPort(): 0 | 1 | 2 { return this.mousePort || this.paddlePort; }
+
+  private padFx = 0; private padFy = 0;
+
   /** Host mouse motion in C64 pixels (already divided by the screen scale). */
   mouseMove(dx: number, dy: number): void {
+    // paddles: across turns the first, up and down the second (one step per C64 pixel, 0-255)
+    this.padFx += dx; this.padFy += dy;
+    const px = Math.trunc(this.padFx), py = Math.trunc(this.padFy);
+    this.padFx -= px; this.padFy -= py;
+    this.c64.paddleA = Math.max(0, Math.min(255, this.c64.paddleA + px));
+    this.c64.paddleB = Math.max(0, Math.min(255, this.c64.paddleB + py));
     // one count per C64 pixel: the usual driver turns a count into a pixel. Y counts up as the mouse moves away.
     this.mouseFx += dx; this.mouseFy -= dy;
     const ix = Math.trunc(this.mouseFx), iy = Math.trunc(this.mouseFy);
@@ -46,6 +63,8 @@ export class InputManager {
 
   mouseButtons(buttons: number): void {
     this.devState.set('mouse', (buttons & 1 ? 16 : 0) | (buttons & 2 ? 1 : 0));
+    // paddle buttons: the first's on the joystick's left line, the second's on right
+    this.devState.set('paddles', (buttons & 1 ? 4 : 0) | (buttons & 2 ? 8 : 0));
   }
 
   /** C64 key from a host gamepad button press (extra bindings). */
@@ -214,6 +233,7 @@ export class InputManager {
     this.c64.joy1 = portVal(1);
     this.c64.joy2 = portVal(2);
     this.c64.mousePort = this.mousePort;
+    this.c64.paddlePort = this.paddlePort;
   }
 
   private autofirePhase(): boolean {
@@ -230,5 +250,5 @@ export class InputManager {
 }
 
 export const DEVICE_NAMES: Record<string, string> = {
-  keysetA: 'Keyset A', keysetB: 'Keyset B', mouse: '1351 mouse', gamepad0: 'Gamepad 1', gamepad1: 'Gamepad 2', gamepad2: 'Gamepad 3', gamepad3: 'Gamepad 4',
+  keysetA: 'Keyset A', keysetB: 'Keyset B', mouse: '1351 mouse', paddles: 'Paddles (PC mouse)', gamepad0: 'Gamepad 1', gamepad1: 'Gamepad 2', gamepad2: 'Gamepad 3', gamepad3: 'Gamepad 4',
 };

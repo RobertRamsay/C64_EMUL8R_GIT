@@ -38,6 +38,8 @@ import ex23 from '../../../examples/ultimate-basic/23-bitmap.ub';
 import ex24 from '../../../examples/ultimate-basic/24-raster-scrolling.ub';
 import ex25 from '../../../examples/ultimate-basic/25-text-guess-the-word.ub';
 import ex26 from '../../../examples/ultimate-basic/26-include-maze.ub';
+import ex27 from '../../../examples/ultimate-basic/27-raster-procedures.ub';
+import ex28 from '../../../examples/ultimate-basic/28-mouse-paint.ub';
 import mazeBin from '../../../examples/ultimate-basic/maze.bin';
 import coloursBin from '../../../examples/ultimate-basic/colours.bin';
 import rocketBin from '../../../examples/ultimate-basic/rocket.bin';
@@ -107,6 +109,8 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '24 Raster bars and smooth scrolling', text: ex24 },
   { name: '25 Text: guess the word (input, mid$, instr)', text: ex25 },
   { name: '26 Included files: a maze from a map file', text: ex26 },
+  { name: '27 Raster procedures: bars by themselves (on raster)', text: ex27 },
+  { name: '28 Mouse and paddles: paint with a 1351', text: ex28 },
 ];
 
 /** what well-known addresses are, for the machine code view */

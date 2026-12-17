@@ -126,6 +126,9 @@ export class C64 implements CpuBus, VicMemory {
    */
   mousePort = 0;
   mouseX = 0; mouseY = 0;
+  /** a pair of paddles: the control port they're in (0 = none) and where each is turned (0-255) */
+  paddlePort = 0;
+  paddleA = 128; paddleB = 128;
 
   cycles = 0;
   /** debugger: sees every SID register write (chip 0 = $D400, 1 = second SID) */
@@ -592,12 +595,15 @@ export class C64 implements CpuBus, VicMemory {
     return v ?? this.vic.lastBus;
   }
 
-  /** POTX/POTY of the first SID: the mouse on the port CIA1 port A bits 6/7 select, else nothing ($FF). */
+  /** POTX/POTY of the first SID: the mouse or paddles on the port CIA1 port A bits 6/7 select, else nothing ($FF). */
   private updatePots(): void {
     const sel = this.cia1.portAOut() >> 6 & 3; // bit 6 = port 1, bit 7 = port 2
     if (this.mousePort && sel & this.mousePort) {
       this.sid.potX = (this.mouseX & 0x3f) << 1;
       this.sid.potY = (this.mouseY & 0x3f) << 1;
+    } else if (this.paddlePort && sel & this.paddlePort) {
+      this.sid.potX = this.paddleA & 0xff;
+      this.sid.potY = this.paddleB & 0xff;
     } else { this.sid.potX = 0xff; this.sid.potY = 0xff; }
   }
 

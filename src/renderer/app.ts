@@ -1416,7 +1416,7 @@ export class App {
   grabMouse(on: boolean): void {
     const canvas = this.video.canvas;
     if (!on) { if (document.pointerLockElement === canvas) document.exitPointerLock(); return; }
-    if (!this.input.mousePort) { toast('Plug the 1351 mouse into control port 1 or 2 first (Settings > Input)', true, 4000); return; }
+    if (!this.input.pointerPort) { toast('Plug the 1351 mouse or the paddles into control port 1 or 2 first (Settings > Input)', true, 4000); return; }
     if (this.beamScrub) this.setBeamScrub(false);
     try {
       const r = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
@@ -1436,7 +1436,7 @@ export class App {
         return;
       }
       // a left click on the picture grabs the mouse when one is plugged in (the beam scrub has its own clicks)
-      if (e.button !== 0 || this.beamScrub || !this.input.mousePort || !this.video.fbPos(e.clientX, e.clientY)) return;
+      if (e.button !== 0 || this.beamScrub || !this.input.pointerPort || !this.video.fbPos(e.clientX, e.clientY)) return;
       e.preventDefault();
       this.grabMouse(true);
     });
@@ -1455,7 +1455,7 @@ export class App {
       this.mouseGrabbed = document.pointerLockElement === canvas;
       if (this.mouseGrabbed === was) return;
       this.input.mouseButtons(0);
-      if (this.mouseGrabbed) toast(`Mouse captured for the 1351 in port ${this.input.mousePort}: middle click, Esc or Ctrl+M lets go`, false, 3500);
+      if (this.mouseGrabbed) toast(`Mouse captured for the ${this.input.mousePort ? '1351' : 'paddles'} in port ${this.input.pointerPort}: middle click, Esc or Ctrl+M lets go`, false, 3500);
     });
   }
 

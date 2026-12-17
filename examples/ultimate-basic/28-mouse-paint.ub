@@ -1,0 +1,71 @@
+// 28 MOUSE AND PADDLES: PAINT WITH A 1351 MOUSE
+//
+// "mouse x" (0-319) and "mouse y" (0-199) say where a Commodore 1351
+// mouse has moved the pointer. The program follows the mouse by itself,
+// 50 times a second; a sprite makes the pointer.
+// "mouse left button" and "mouse right button" are true while held.
+//
+// In the emulator: Settings > Input, tick "1351 mouse" for port 1, then
+// click the screen to use the PC mouse (middle click or Esc lets go).
+// A mouse in port 2? Add the line: mouse port 2
+//
+// Paddles work the same way: paddle(1) is 0-255 and paddle fire(1) its
+// button. Paddles 1 and 2 are in port 1, 3 and 4 in port 2. The
+// emulator's "Paddles (PC mouse)" turns them with the PC mouse.
+//
+// One C64 quirk: port 1 shares its wires with the keyboard, so a mouse
+// button there also looks like a key to "key". This program stops on
+// RUN/STOP, checked with keydown(K_STOP), which isn't on those wires.
+
+sprite define 1
+  #.......................
+  ##......................
+  ###.....................
+  ####....................
+  #####...................
+  ######..................
+  #######.................
+  ########................
+  #########...............
+  ##########..............
+  ######..................
+  ##.####.................
+  #...####................
+  .....####...............
+  ......##................
+end define
+
+background C_BLACK
+border C_DARK_GREY
+cls
+print "PAINT: LEFT BUTTON PAINTS, RIGHT ONE"
+print "CHANGES THE COLOUR. RUN/STOP STOPS."
+
+sprite on(0)
+sprite colour(0) = C_WHITE
+paint = C_RED
+held = 0
+
+while not keydown(K_STOP)
+  x = mouse x
+  y = mouse y
+  sprite x(0) = x
+  sprite y(0) = y
+  // paint the character under the pointer's tip (8 x 8 pixels each)
+  if mouse left button and y >= 16 then
+    char(x / 8, y / 8) = 160
+    charcolour(x / 8, y / 8) = paint
+  end if
+  // a new colour once per click
+  if mouse right button then
+    if held = 0 then
+      paint = paint + 1
+      if paint > 15 then paint = 1
+      border paint
+    end if
+    held = 1
+  else
+    held = 0
+  end if
+end while
+sprite off(0)

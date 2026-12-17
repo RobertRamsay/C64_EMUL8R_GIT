@@ -920,6 +920,215 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
   err('showing something that isn\'t a picture', 'include data "p.bin" as d\nshow picture d', /isn't a picture/);
 }
 
+// ---------------------------------------------------------------- raster interrupts, mouse, paddles (stage 6d)
+{
+  /** compile, start, then run frame by frame with `each(c, frame)` before every frame */
+  const runEach = (src: string, n: number, each?: (c: C64, i: number) => void): C64 => {
+    const r = compile(src);
+    const c = new C64(); c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    attachMedia(c, 't.prg', r.prg, true);
+    // devices are plugged in from the start (i = -1 while the program loads)
+    for (let i = 0; i < 150; i++) { each?.(c, -1); c.runFrame(); }
+    for (let i = 0; i < n; i++) { each?.(c, i); const st = c.runFrame(); if (st) throw new Error('stopped: ' + JSON.stringify(st)); }
+    return c;
+  };
+  const tryIt = (name: string, fn: () => void) => { try { fn(); } catch (e) { check(name, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); } };
+  const peekw = (c: C64, at: number) => c.ram[at] | c.ram[at + 1] << 8;
+  const varAt = (src: string, name: string) => compile(src).labels.find((l) => l.name === name)!.addr;
+
+  tryIt('on raster: procedures run once a frame on their lines', () => {
+    const src = `
+      on raster 60 call top
+      on raster 200 call bottom
+      wait frames 50
+      stop raster
+      wait frames 10
+      print "DONE"
+      forever
+      end forever
+      procedure top
+        shared ta, aline
+        ta = ta + 1
+        aline = raster
+        border C_RED
+      end procedure
+      procedure bottom
+        shared tb
+        tb = tb + 1
+        border C_BLUE
+      end procedure`;
+    const c = runEach(src, 80);
+    const ta = peekw(c, varAt(src, 'ta')), tb = peekw(c, varAt(src, 'tb')), line = peekw(c, varAt(src, 'aline'));
+    check('on raster: procedures run once a frame on their lines', screen(c).includes('DONE') && ta >= 48 && ta <= 53 && tb >= 48 && tb <= 53 && line >= 60 && line < 70,
+      `ta ${ta} tb ${tb} line ${line}\n${screen(c)}`);
+  });
+
+  tryIt('a split: the border colour changes part way down', () => {
+    const src = `
+      on raster 150 call lower
+      on raster 30 call upper
+      forever
+      end forever
+      procedure upper
+        border C_RED
+      end procedure
+      procedure lower
+        border C_CYAN
+      end procedure`;
+    // the border register at a few lines of one frame (beam position from the VIC)
+    const r = compile(src);
+    const c = new C64(); c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    attachMedia(c, 't.prg', r.prg, true);
+    frames(c, 200);
+    const seen = new Map<number, number>();
+    for (let n = 0; n < 200000 && seen.size < 3; n++) {
+      c.runCycles(63);
+      const y = c.vic.raster;
+      if ((y === 100 || y === 220 || y === 10) && !seen.has(y)) seen.set(y, c.vic.regs[0x20] & 15);
+    }
+    check('a split: the border colour changes part way down', seen.get(100) === 2 && seen.get(220) === 3 && seen.get(10) === 3, JSON.stringify([...seen]));
+  });
+
+  tryIt('on raster inside a raster procedure moves its line', () => {
+    const src = `
+      y = 60
+      on raster y call bar
+      wait frames 40
+      print "Y"; y
+      forever
+      end forever
+      procedure bar
+        shared y, seen
+        seen = raster
+        y = y + 2
+        if y > 220 then y = 60
+        on raster y call bar
+      end procedure`;
+    const c = runEach(src, 60);
+    const seen = peekw(c, varAt(src, 'seen'));
+    check('on raster inside a raster procedure moves its line', /Y1\d\d/.test(screen(c)) && seen >= 60 && seen <= 230, `seen ${seen}\n${screen(c)}`);
+  });
+
+  tryIt('a raster procedure can start another just below its own line', () => {
+    const src = `
+      on raster 90 call first
+      wait frames 50
+      print "DONE"
+      forever
+      end forever
+      procedure first
+        shared x
+        for i = 1 to 20
+          x = x + i * 3
+        next
+        on raster 92 call second
+      end procedure
+      procedure second
+        shared n2
+        n2 = n2 + 1
+      end procedure`;
+    const c = runEach(src, 70);
+    const n2 = peekw(c, varAt(src, 'n2'));
+    check('a raster procedure can start another just below its own line', screen(c).includes('DONE') && n2 >= 48, `second ran ${n2} times\n${screen(c)}`);
+  });
+
+  tryIt('sprites and raster procedures together', () => {
+    const src = `
+      sprite on(0)
+      move sprite 0 to 200, 100 speed 2
+      on raster 100 call flash
+      wait sprite 0
+      print "ARRIVED"; sprite x(0)
+      forever
+      end forever
+      procedure flash
+        shared n
+        n = n + 1
+        background n and 15
+      end procedure`;
+    const c = runEach(src, 150);
+    check('sprites and raster procedures together', screen(c).includes('ARRIVED200'), screen(c));
+  });
+
+  tryIt('the mouse follows the 1351', () => {
+    const src = `
+      for i = 1 to 60
+        wait frames 1
+      next
+      print "X"; mouse x; "Y"; mouse y
+      forever
+      end forever`;
+    const c = runEach(src, 90, (c, i) => {
+      c.mousePort = 1;
+      if (i >= 10 && i < 20) { c.mouseX += 5; c.mouseY += 3; }
+    });
+    check('the mouse follows the 1351', screen(c).includes('X210Y70'), screen(c));
+  });
+
+  tryIt('the mouse stays on the screen, port 2', () => {
+    const src = `
+      mouse port 2
+      for i = 1 to 60
+        wait frames 1
+      next
+      print "X"; mouse x; "Y"; mouse y
+      forever
+      end forever`;
+    const c = runEach(src, 90, (c, i) => {
+      c.mousePort = 2;
+      if (i >= 5 && i < 20) { c.mouseX = (c.mouseX + 25) & 0xffff; c.mouseY = (c.mouseY + 20) & 0xffff; }
+    });
+    check('the mouse stays on the screen, port 2', screen(c).includes('X319Y0'), screen(c));
+  });
+
+  tryIt('mouse buttons', () => {
+    const src = `
+      repeat
+      until mouse left button
+      print "LEFT"
+      repeat
+      until mouse right button
+      print "RIGHT"
+      forever
+      end forever`;
+    const c = runEach(src, 60, (c, i) => { c.mousePort = 1; c.joy1 = i >= 10 && i < 20 ? 16 : i >= 30 && i < 40 ? 1 : 0; });
+    check('mouse buttons', screen(c).includes('LEFT') && screen(c).includes('RIGHT'), screen(c));
+  });
+
+  tryIt('paddles and their buttons', () => {
+    const src = `
+      wait frames 40
+      print "A"; paddle(1); "B"; paddle(2)
+      repeat
+      until paddle fire(2)
+      print "FIRE"
+      print "C"; paddle(3)
+      forever
+      end forever`;
+    const c = runEach(src, 100, (c, i) => { c.paddlePort = 1; c.paddleA = 77; c.paddleB = 200; c.joy1 = i >= 60 && i < 70 ? 8 : 0; });
+    const sc = screen(c);
+    check('paddles and their buttons', sc.includes('A77B200') && sc.includes('FIRE') && sc.includes('C255'), sc);
+  });
+
+  const err = (name: string, src: string, want: RegExp) => compileError(name, src, want);
+  const proc = (body: string) => `on raster 100 call r\nforever\nend forever\nprocedure r\n${body}\nend procedure`;
+  err('a raster procedure can\'t print', proc('print "HI"'), /can't print/);
+  err('a raster procedure can\'t wait', proc('wait frames 1'), /can't wait/);
+  err('a raster procedure can\'t use text', proc('a$ = "X"'), /can't use text/);
+  err('a raster procedure can\'t draw', proc('plot 1, 1'), /can't draw/);
+  err('a raster procedure can\'t make sounds', proc('sound pickup'), /can't make sounds/);
+  err('on raster needs a procedure', 'on raster 100 call f\nfunction f()\nreturn 1\nend function', /is a function/);
+  err('on raster: no parameters', 'on raster 100 call p\nprocedure p(a)\nborder a\nend procedure', /has parameters/);
+  err('on raster: a procedure that isn\'t there', 'on raster 100 call nope', /no procedure called "nope"/);
+  err('on raster: lines up to 250', 'on raster 251 call p\nprocedure p\nborder 1\nend procedure', /0 to 250/);
+  err('a raster procedure can\'t be called by the program too', 'on raster 100 call p\ncall p\nprocedure p\nborder 1\nend procedure', /can't call it too/);
+  err('what a raster procedure calls can\'t be called by the program too', 'on raster 100 call p\ncall q\nprocedure p\ncall q\nend procedure\nprocedure q\nborder 1\nend procedure', /from a raster procedure and from the rest/);
+  err('up to 8 raster procedures', Array.from({ length: 9 }, (_, i) => `on raster ${i * 10} call p${i}`).join('\n') + '\n' + Array.from({ length: 9 }, (_, i) => `procedure p${i}\nborder ${i}\nend procedure`).join('\n'), /Up to 8/);
+  err('stop raster: only raster procedures', 'stop raster p\nprocedure p\nborder 1\nend procedure', /never runs on a raster line/);
+  err('paddles are 1 to 4', 'x = paddle(5)', /Paddles are 1 to 4/);
+  err('the mouse port is 1 or 2', 'mouse port 3', /mouse port is 1 or 2/);
+}
+
 if (process.argv.includes('--prg')) writeFileSync('ubasic-test.prg', compile('border C_RED').prg);
 console.log(failures ? `${failures} Ultimate BASIC test(s) failed` : 'all Ultimate BASIC tests passed');
 process.exit(failures ? 1 : 0);

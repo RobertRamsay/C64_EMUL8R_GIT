@@ -17,6 +17,7 @@ import { foldConst, parse, UBError, type CmdOp, type Expr, type Pos, type Progra
 import { LIB_FOR, LIB_NAMES, libRoutines } from './lib';
 import { TEXT_MAX, TEXT_SIZE } from './text-rt';
 import { TEXT_BUILTINS, type Target } from './parser';
+import { FRAME_LINE, RASTER_MAX } from './input-rt';
 
 export interface CompileResult {
   /** the .prg file: load address then bytes */
@@ -123,6 +124,8 @@ interface Include {
 interface RInfo { r: Routine; label: string; params: string[]; locals: Set<string>; shared: Set<string>; calls: { name: string; at: Pos }[] }
 
 const COMPARES = new Set(['=', '<>', '<', '>', '<=', '>=']);
+/** zero page the compiled code works in: kept safe around a tune's player and raster procedures */
+const WORK_ZP = [T0, T0 + 1, T1, T1 + 1, T2, T2 + 1, 0x24, 0x25, T4, T4 + 1, PTR, PTR + 1];
 
 class Gen {
   private a: Asm;
@@ -161,6 +164,16 @@ class Gen {
   /** included files at fixed addresses (tunes, character sets) */
   private blobs: { from: number; bytes: Uint8Array; what: string }[] = [];
   private usesTune = false;
+  /** on raster: the procedures that run on raster lines */
+  private rasterProcs = new Set<string>();
+  /** everything that runs in raster interrupts (raster procedures and what they call) */
+  private irqRoutines = new Set<string>();
+  /** what their code touches: work zero page, the argument slots, runtime routines (anything) */
+  private irqZp = new Set<number>();
+  private irqAv = false;
+  private irqAll = false;
+  private usesRaster = false;
+  private usesMouse = false;
   /** note tables for play, emitted with the text */
   private tunes: { label: string; bytes: number[] }[] = [];
 
@@ -194,9 +207,14 @@ class Gen {
     this.startup();
     this.block(this.prog.main);
     a.op('JMP', 'abs', '__end');
-    for (const info of this.routines.values()) this.routine(info);
+    for (const info of this.routines.values()) {
+      // raster procedures: note what they touch, so the interrupt keeps just that safe
+      a.tap = this.irqRoutines.has(info.r.name) ? (name, mode, arg) => this.irqTap(name, mode, arg) : undefined;
+      this.routine(info);
+    }
+    a.tap = undefined;
     a.label('__end');
-    if (this.usesSprites || this.usesSound || this.usesTune) a.op('JSR', 'abs', this.use('irqoff'));
+    if (this.usesIrq) a.op('JSR', 'abs', this.use('irqoff'));
     if (this.usesTune) this.tuneOff();
     if (this.usesBitmap || this.usesDisplay) { this.use('textreset'); a.bss('rt_wasbm', 1); a.op('JSR', 'abs', 'rt_textreset'); }
     if (this.usesSound) {
@@ -204,16 +222,18 @@ class Gen {
       for (let v = 0; v < 3; v++) { a.op('LDA', 'abs', { l: 'rt_vctl', off: v }); a.op('AND', 'imm', 0xfe); a.op('STA', 'abs', 0xd404 + v * 7); }
     }
     a.op('LDX', 'abs', '__sp'); a.op('TXS'); a.op('RTS');
-    if (this.usesSprites || this.usesSound || this.usesTune) {
+    if (this.usesIrq) {
       // the once-a-frame interrupt: only what this program uses, then the KERNAL's own work
       a.label('rt_irq');
       a.op('LDA', 'abs', 0xd019); a.op('STA', 'abs', 0xd019);
+      if (this.usesRaster) this.rasterIrq();
+      if (this.usesMouse) a.op('JSR', 'abs', this.use('mframe'));
       if (this.usesSprites) a.op('JSR', 'abs', this.use('sprframe'));
       if (this.usesSound) a.op('JSR', 'abs', this.use('sndframe'));
       if (this.usesTune) {
         // a tune's player may use the same zero page as the program: keep the program's safe
         const skip = a.fresh();
-        const zp = [T0, T0 + 1, T1, T1 + 1, T2, T2 + 1, 0x24, 0x25, T4, T4 + 1, PTR, PTR + 1];
+        const zp = WORK_ZP;
         a.bss('rt_tuneon', 1);
         a.op('LDA', 'abs', 'rt_tuneon'); a.op('BEQ', 'rel', skip);
         for (const z of zp) { a.op('LDA', 'zp', z); a.op('PHA'); }
@@ -546,6 +566,14 @@ class Gen {
     });
     look(this.prog.main);
     this.prog.routines.forEach((r) => look(r.body));
+    const rasterUse = (body: Stmt[]) => walk(body, (s) => {
+      if (s.k === 'onRaster') { this.usesRaster = true; this.rasterProcs.add(s.name); }
+      if (s.k === 'stopRaster') this.usesRaster = true;
+      walkExprs(s, (e) => { if (e.k === 'call' && e.name.startsWith('$mouse')) this.usesMouse = true; });
+      if (s.k === 'cmd' && s.op === 'mousePort') this.usesMouse = true;
+    });
+    rasterUse(this.prog.main);
+    this.prog.routines.forEach((r) => rasterUse(r.body));
     this.readIncludes();
     scan(this.prog.main, null);
     for (const info of this.routines.values()) {
@@ -568,6 +596,93 @@ class Gen {
       state.set(name, 2);
     };
     for (const name of this.routines.keys()) visit(name, [name]);
+    this.checkRaster();
+  }
+
+  /**
+   * Raster procedures run in the middle of whatever the program is doing, so they must be quick
+   * and leave the rest alone: no printing, waiting, text or sound, and nothing they call may also
+   * be called by the rest of the program (its parameters and locals would get mixed up).
+   */
+  private checkRaster(): void {
+    // stop raster name: it must be a raster procedure
+    const s2 = (body: Stmt[]) => walk(body, (s) => {
+      if (s.k === 'stopRaster' && s.name && !this.rasterProcs.has(s.name)) this.err(`"${s.name}" never runs on a raster line (there's no "on raster … call ${s.name}")`, s);
+    });
+    s2(this.prog.main); this.prog.routines.forEach((r) => s2(r.body));
+    if (!this.rasterProcs.size) return;
+    const where: Pos[] = [];
+    walk(this.prog.main, (s) => { if (s.k === 'onRaster') where.push(s); });
+    for (const r of this.prog.routines) walk(r.body, (s) => { if (s.k === 'onRaster') where.push(s); });
+    const firstAt = (name: string) => {
+      let at: Pos | undefined;
+      const f = (body: Stmt[]) => walk(body, (s) => { if (!at && (s.k === 'onRaster' || s.k === 'stopRaster') && s.name === name) at = s; });
+      f(this.prog.main); this.prog.routines.forEach((r) => f(r.body));
+      return at!;
+    };
+    if (this.rasterProcs.size > 8) this.err(`Up to 8 procedures can run on raster lines; this program has ${this.rasterProcs.size}`, where[8] ?? where[0]);
+    for (const name of this.rasterProcs) {
+      const info = this.routines.get(name);
+      const at = firstAt(name);
+      if (!info) this.err(`There's no procedure called "${name}". Make one: procedure ${name} … end procedure`, at);
+      if (info.r.isFunction) this.err(`"${name}" is a function: on raster needs a procedure`, at);
+      if (info.params.length) this.err(`"${name}" has parameters: a raster procedure can't be given values (use variables the program sets)`, at);
+    }
+    // what runs in the interrupt, and what the rest of the program calls
+    const reach = (roots: string[]) => {
+      const seen = new Set<string>();
+      const go = (n: string) => { if (seen.has(n) || !this.routines.has(n)) return; seen.add(n); this.routines.get(n)!.calls.forEach((c) => go(c.name)); };
+      roots.forEach(go);
+      return seen;
+    };
+    const inIrq = reach([...this.rasterProcs]);
+    this.irqRoutines = inIrq;
+    const mainCalls: string[] = [];
+    walk(this.prog.main, (s) => {
+      if (s.k === 'call') mainCalls.push(s.name);
+      walkExprs(s, (e) => { if (e.k === 'call' && this.routines.has(e.name)) mainCalls.push(e.name); });
+    });
+    const inMain = reach(mainCalls);
+    for (const n of inIrq) {
+      if (inMain.has(n)) {
+        const info = this.routines.get(n)!;
+        this.err(this.rasterProcs.has(n)
+          ? `"${n}" runs on a raster line, so the rest of the program can't call it too (both could be in it at once). Put what they share in another procedure for each`
+          : `"${n}" is called from a raster procedure and from the rest of the program: both could be in it at once. Give the raster procedure its own copy`, info.r);
+      }
+    }
+    // what a raster procedure may do
+    const okCmd = new Set<CmdOp>(['setchar', 'setcolour', 'fill', 'screen', 'charset', 'mode', 'scrollx', 'scrolly', 'columns', 'rows', 'copy', 'fillmem', 'sys', 'resetTimer']);
+    const why = (s: Stmt): string | null => {
+      switch (s.k) {
+        case 'print': case 'cls': case 'input': return 'print or clear the screen (printing takes far too long and gets mixed up with the program\'s own)';
+        case 'waitFrames': case 'waitSeconds': case 'waitKey': case 'waitSprite': case 'waitFire': case 'waitMusic': return 'wait';
+        case 'forever': return 'loop forever';
+        case 'end': return 'end the program';
+        case 'gosub': return 'use gosub';
+        case 'volume': case 'voiceGate': case 'voiceSet': case 'play': case 'stopMusic': case 'sound': case 'filter': case 'playTune': return 'make sounds (the frame work plays them)';
+        case 'move': case 'animate': case 'stopSprite': return 'move, glide or animate sprites (sprite x(n) = … works)';
+        case 'showPicture': return 'show a picture';
+        case 'cmd': return okCmd.has(s.op) ? null : s.op === 'reverse' ? 'print' : 'draw on the bitmap';
+        case 'spriteSet': return s.prop === 'speedx' || s.prop === 'speedy' ? 'set a sprite\'s speed' : null;
+        case 'assign': return s.target.name.endsWith('$') ? 'use text' : null;
+      }
+      return null;
+    };
+    for (const n of inIrq) {
+      const info = this.routines.get(n)!;
+      walk(info.r.body, (s) => {
+        const no = why(s);
+        if (no) this.err(`"${n}" runs on a raster line, so it can't ${no}. Keep raster procedures short: colours, scrolling, sprite places, pokes`, s);
+        walkExprs(s, (e) => {
+          const bad = e.k === 'str' || (e.k === 'var' && e.name.endsWith('$')) ? 'use text'
+            : e.k === 'key' ? 'read the keyboard (key)'
+            : e.k === 'call' && (TEXT_BUILTINS.has(e.name) || ['len', 'val', 'asc', 'instr'].includes(e.name)) ? 'use text'
+            : e.k === 'call' && e.name === 'point' ? 'read the bitmap' : null;
+          if (bad) this.err(`"${n}" runs on a raster line, so it can't ${bad}`, e);
+        });
+      });
+    }
   }
 
   private startup(): void {
@@ -608,7 +723,78 @@ class Gen {
     const font = [...this.includes.values()].find((i) => i.kind === 'charset');
     if (font) { a.op('LDA', 'abs', 0xd018); a.op('AND', 'imm', 0xf1); a.op('ORA', 'imm', (font.fixed! >> 10) & 0x0e); a.op('STA', 'abs', 0xd018); }
     if (this.usesTune) { a.bss('rt_tuneon', 1); }
-    if (this.usesSprites || this.usesSound || this.usesTune) a.op('JSR', 'abs', this.use('irqon'));
+    if (this.usesRaster) {
+      // the raster table starts with just the frame entry
+      this.use('rsync');
+      a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_rn');
+      a.op('LDA', 'imm', FRAME_LINE); a.op('STA', 'abs', 'rt_rll');
+    }
+    if (this.usesMouse) {
+      // the pointer starts in the middle; the mouse is in port 1 unless the program says
+      this.use('mframe');
+      a.op('LDA', 'imm', 160); a.op('STA', 'abs', 'rt_mx'); a.op('LDA', 'imm', 100); a.op('STA', 'abs', 'rt_my');
+      a.op('LDA', 'imm', 0x40); a.op('STA', 'abs', 'rt_msel');
+    }
+    if (this.usesIrq) a.op('JSR', 'abs', this.use('irqon'));
+  }
+
+  private get usesIrq(): boolean { return this.usesSprites || this.usesSound || this.usesTune || this.usesRaster || this.usesMouse; }
+
+  /**
+   * Raster interrupts: each interrupt is for one entry of the table (rt_ri). Set up the next one,
+   * then run this one: a procedure (with the program's work space kept safe around it), or the
+   * frame entry, which goes on to the frame work below. A procedure that took long enough for the
+   * next entry's line to go by runs that one straight away rather than missing it.
+   */
+  private irqTap(name: string, mode: string, arg?: Operand): void {
+    const label = typeof arg === 'string' ? arg : typeof arg === 'object' ? arg.l : undefined;
+    if (name === 'JSR') {
+      // the raster table routines touch only their own bytes; user routines here are tapped too
+      if (label && (label.startsWith('r_') || ['rt_rsplit', 'rt_rstop', 'rt_rstopall'].includes(label))) return;
+      this.irqAll = true;
+      return;
+    }
+    if (typeof arg === 'number' && ['zp', 'zpx', 'zpy', 'izx', 'izy'].includes(mode)) {
+      this.irqZp.add(arg);
+      if (mode === 'izx' || mode === 'izy') this.irqZp.add(arg + 1);
+    }
+    if (label === 'rt_av') this.irqAv = true;
+  }
+
+  private rasterIrq(): void {
+    const a = this.a;
+    a.bss('rt_rin', 1); a.bss('rt_rcur', 1);
+    const k = a.fresh(), user = a.fresh(), again = a.fresh(), out = a.fresh();
+    a.label('rt_rdisp');
+    a.op('LDX', 'abs', 'rt_ri');
+    a.op('LDA', 'abx', 'rt_rll'); a.op('STA', 'abs', 'rt_rcur');
+    a.op('LDA', 'abx', 'rt_rpl'); a.op('STA', 'abs', { l: 'rt_rjsr', off: 1 });
+    a.op('LDA', 'abx', 'rt_rph'); a.op('STA', 'abs', { l: 'rt_rjsr', off: 2 });
+    a.op('INX'); a.op('CPX', 'abs', 'rt_rn'); a.op('BCC', 'rel', k); a.op('LDX', 'imm', 0);
+    a.label(k); a.op('STX', 'abs', 'rt_ri');
+    a.op('LDA', 'abx', 'rt_rll'); a.op('STA', 'abs', 0xd012);
+    a.op('LDA', 'abs', { l: 'rt_rjsr', off: 2 }); a.op('BNE', 'rel', user); a.op('JMP', 'abs', 'rt_rframe');
+    a.label(user);
+    // keep safe what the raster procedures touch (all the work space when they use runtime routines)
+    const zps = WORK_ZP.filter((z) => this.irqAll || this.irqZp.has(z));
+    if (this.irqAll || this.irqAv) a.bss('rt_av', 12);
+    const keep: [Operand, boolean][] = [...zps.map((z) => [z, true] as [Operand, boolean]),
+      ...(this.irqAll || this.irqAv ? Array.from({ length: 12 }, (_, i) => [{ l: 'rt_av', off: i }, false] as [Operand, boolean]) : [])];
+    for (const [m, zp] of keep) { a.op('LDA', zp ? 'zp' : 'abs', m); a.op('PHA'); }
+    a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_rin');
+    a.label('rt_rjsr'); a.op('JSR', 'abs', 0);
+    a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_rin');
+    for (const [m, zp] of [...keep].reverse()) { a.op('PLA'); a.op('STA', zp ? 'zp' : 'abs', m); }
+    // has the beam already gone past the next entry's line?
+    a.op('LDX', 'abs', 'rt_ri'); a.op('BEQ', 'rel', out);
+    a.op('LDA', 'abs', 0xd011); a.op('BMI', 'rel', again);
+    a.op('LDA', 'abx', 'rt_rll'); a.op('CMP', 'abs', 0xd012); a.op('BEQ', 'rel', again); a.op('BCS', 'rel', out);
+    a.label(again); a.op('LDA', 'imm', 1); a.op('STA', 'abs', 0xd019); a.op('JMP', 'abs', 'rt_rdisp');
+    a.label(out); a.op('JMP', 'abs', 0xea81);
+    a.label('rt_rframe');
+    this.names.set('rt_rdisp', 'raster interrupt: which entry');
+    this.names.set('rt_rjsr', 'run the raster procedure');
+    this.names.set('rt_rframe', 'frame work');
   }
 
   // ------------------------------------------------------------ names
@@ -1066,12 +1252,27 @@ class Gen {
         this.release(Number(x.temp) + Number(y.temp));
         return;
       }
+      case '$mousex': case '$mousey': {
+        const v = e.name === '$mousex' ? 'rt_mx' : 'rt_my';
+        a.op('PHP'); a.op('SEI'); a.op('LDA', 'abs', v); a.op('LDX', 'abs', { l: v, off: 1 }); a.op('PLP');
+        return;
+      }
+      case '$mousel': case '$mouser':
+        a.op('LDA', 'imm', e.name === '$mousel' ? 16 : 1); this.jsr('mbutton'); this.boolZ(true);
+        return;
+      case 'paddle': case '$pfire': {
+        const n = foldConst(args[0]);
+        if (n !== undefined && (n < 1 || n > 4)) this.err('Paddles are 1 to 4: 1 and 2 in port 1, 3 and 4 in port 2', args[0]);
+        this.ev(args[0]);
+        if (e.name === 'paddle') this.jsr('paddle'); else { this.jsr('pfire'); this.boolZ(true); }
+        return;
+      }
       case 'keydown': {
         const k = foldConst(args[0]);
         const m = k === undefined ? undefined : keyMatrix(k);
         if (!m) this.err('keydown needs a key name, like keydown(K_SPACE), keydown(K_A) or keydown(K_F1)', args[0]);
-        a.op('SEI'); a.op('LDA', 'imm', ~(1 << m[0]) & 0xff); a.op('STA', 'abs', 0xdc00);
-        a.op('LDA', 'abs', 0xdc01); a.op('LDY', 'imm', 0xff); a.op('STY', 'abs', 0xdc00); a.op('CLI');
+        a.op('PHP'); a.op('SEI'); a.op('LDA', 'imm', ~(1 << m[0]) & 0xff); a.op('STA', 'abs', 0xdc00);
+        a.op('LDA', 'abs', 0xdc01); a.op('LDY', 'imm', 0xff); a.op('STY', 'abs', 0xdc00); a.op('PLP');
         a.op('AND', 'imm', 1 << m[1]);
         this.boolZ(true);
         return;
@@ -1120,7 +1321,7 @@ class Gen {
       case 'charcolour': case 'charcolor': this.toArgs(args); this.jsr('getcolour'); return;
       case 'point': this.toArgs(args); a.bss('rt_pmode', 1); a.op('LDA', 'imm', 2); a.op('STA', 'abs', 'rt_pmode'); this.jsr('plot'); return;
       case 'raster': a.op('LDA', 'abs', 0xd011); a.op('ROL', 'acc'); a.op('LDA', 'imm', 0); a.op('ROL', 'acc'); a.op('TAX'); a.op('LDA', 'abs', 0xd012); return;
-      case 'timer': a.op('SEI'); a.op('LDA', 'zp', 0xa2); a.op('LDX', 'zp', 0xa1); a.op('CLI'); return;
+      case 'timer': a.op('PHP'); a.op('SEI'); a.op('LDA', 'zp', 0xa2); a.op('LDX', 'zp', 0xa1); a.op('PLP'); return;
       case 'random': // a + rnd(b - a + 1)
         this.ev(bin('+', rnd(bin('+', bin('-', args[1], args[0]), num(1))), args[0]));
         return;
@@ -1451,6 +1652,22 @@ class Gen {
         return this.soundStmt(s);
       case 'cmd': return this.cmdStmt(s);
       case 'includeFile': return;
+      case 'onRaster': {
+        const v = foldConst(s.at);
+        if (v !== undefined && (v < 0 || v > RASTER_MAX)) this.err(`Raster lines for "on raster" go from 0 to ${RASTER_MAX} (the text area is lines 51 to 250; the program's frame work has line ${FRAME_LINE})`, s.at);
+        const info = this.routines.get(s.name)!;
+        this.ev(s.at);
+        a.op('LDX', 'imm', { l: info.label, part: 'lo' }); a.op('LDY', 'imm', { l: info.label, part: 'hi' });
+        this.jsr('rsplit');
+        return;
+      }
+      case 'stopRaster': {
+        if (!s.name) { this.jsr('rstopall'); return; }
+        const info = this.routines.get(s.name)!;
+        a.op('LDX', 'imm', { l: info.label, part: 'lo' }); a.op('LDY', 'imm', { l: info.label, part: 'hi' });
+        this.jsr('rstop');
+        return;
+      }
       case 'charsetUse': {
         const inc = this.inc(s.name, s, 'charset');
         a.op('LDA', 'abs', 0xd018); a.op('AND', 'imm', 0xf1); a.op('ORA', 'imm', (inc.fixed! >> 10) & 0x0e); a.op('STA', 'abs', 0xd018);
@@ -1585,9 +1802,10 @@ class Gen {
         a.op('LDA', 'abs', 0xd011); a.op('AND', 'imm', 0x77); if (c(0) === 25) a.op('ORA', 'imm', 8); a.op('STA', 'abs', 0xd011);
         return;
       case 'resetTimer':
-        a.op('SEI'); a.op('LDA', 'imm', 0); a.op('STA', 'zp', 0xa0); a.op('STA', 'zp', 0xa1); a.op('STA', 'zp', 0xa2); a.op('CLI');
+        a.op('PHP'); a.op('SEI'); a.op('LDA', 'imm', 0); a.op('STA', 'zp', 0xa0); a.op('STA', 'zp', 0xa1); a.op('STA', 'zp', 0xa2); a.op('PLP');
         return;
       case 'copy': case 'fillmem': this.toArgs(s.args); this.jsr(s.op); return;
+      case 'mousePort': a.op('LDA', 'imm', c(0) === 2 ? 0x80 : 0x40); a.op('STA', 'abs', 'rt_msel'); return;
       case 'sys': {
         const at = c(0);
         if (at !== undefined) { a.op('JSR', 'abs', at & 0xffff); return; }
@@ -1663,12 +1881,12 @@ class Gen {
           case 'x': case 'y': {
             const [lo, hi, fr] = s.prop === 'x' ? ['sxl', 'sxh', 'sfx'] : ['syl', 'syh', 'sfy'];
             const keep = a.fresh();
-            a.op('SEI');
+            a.op('PHP'); a.op('SEI');
             a.op('LDA', 'zp', T2); this.ix('STA', t(lo), k); a.op('LDA', 'zp', T2 + 1); this.ix('STA', t(hi), k);
             a.op('LDA', 'imm', 0); this.ix('STA', t(fr), k);
             // placing a gliding sprite ends the glide
             this.ix('LDA', t('smode'), k); a.op('CMP', 'imm', 2); a.op('BNE', 'rel', keep); a.op('LDA', 'imm', 0); this.ix('STA', t('smode'), k);
-            a.label(keep); a.op('CLI');
+            a.label(keep); a.op('PLP');
             return;
           }
           case 'colour': a.op('LDA', 'zp', T2); this.ix('STA', 0xd027, k); return;
@@ -1693,11 +1911,11 @@ class Gen {
           }
           case 'speedx': case 'speedy': {
             const [vl, vh] = s.prop === 'speedx' ? ['svxl', 'svxh'] : ['svyl', 'svyh'];
-            a.op('SEI');
+            a.op('PHP'); a.op('SEI');
             a.op('LDA', 'zp', T2); this.ix('STA', t(vl), k); a.op('LDA', 'zp', T2 + 1); this.ix('STA', t(vh), k);
             if (k !== null) a.op('LDX', 'imm', k);
             a.op('JSR', 'abs', this.use('sdrift'));
-            a.op('CLI');
+            a.op('PLP');
             return;
           }
         }
@@ -1717,21 +1935,21 @@ class Gen {
         }
         this.loadX(s.n, k);
         const keep = a.fresh();
-        a.op('SEI');
+        a.op('PHP'); a.op('SEI');
         for (const [src, lo, hi] of [['rt_gtx', 'sxl', 'sxh'], ['rt_gty', 'syl', 'syh']]) {
           a.op('LDA', 'abs', src); this.ix('STA', t(lo), k); a.op('LDA', 'abs', { l: src, off: 1 }); this.ix('STA', t(hi), k);
         }
         a.op('LDA', 'imm', 0); this.ix('STA', t('sfx'), k); this.ix('STA', t('sfy'), k);
         this.ix('LDA', t('smode'), k); a.op('CMP', 'imm', 2); a.op('BNE', 'rel', keep); a.op('LDA', 'imm', 0); this.ix('STA', t('smode'), k);
-        a.label(keep); a.op('CLI');
+        a.label(keep); a.op('PLP');
         return;
       }
       case 'stopSprite': {
         const k = this.spriteNo(s.n);
         this.loadX(s.n, k);
-        a.op('SEI'); a.op('LDA', 'imm', 0);
+        a.op('PHP'); a.op('SEI'); a.op('LDA', 'imm', 0);
         for (const n of ['smode', 'svxl', 'svxh', 'svyl', 'svyh', 'sfx', 'sfy']) this.ix('STA', t(n), k);
-        a.op('CLI');
+        a.op('PLP');
         return;
       }
       case 'waitSprite': {
@@ -1760,12 +1978,12 @@ class Gen {
         this.ev(s.last!); a.op('STA', 'abs', 'rt_anl');
         if (s.speed) { this.ev(s.speed); a.op('STA', 'abs', 'rt_ans'); } else { a.op('LDA', 'imm', 4); a.op('STA', 'abs', 'rt_ans'); }
         this.loadX(s.n, k);
-        a.op('SEI');
+        a.op('PHP'); a.op('SEI');
         a.op('LDA', 'abs', 'rt_anf'); this.ix('STA', t('afirst'), k); this.ix('STA', t('acur'), k);
         a.op('TAY'); a.op('LDA', 'aby', 'rt_frames'); this.ix('STA', 0x07f8, k);
         a.op('LDA', 'abs', 'rt_anl'); this.ix('STA', t('alast'), k);
         a.op('LDA', 'abs', 'rt_ans'); this.ix('STA', t('atim'), k); this.ix('STA', t('aspd'), k);
-        a.op('CLI');
+        a.op('PLP');
         return;
       }
     }
@@ -1840,18 +2058,18 @@ class Gen {
         this.tunes.push({ label, bytes });
         this.names.set(label, 'tune');
         this.use('sndframe');
-        a.op('SEI');
+        a.op('PHP'); a.op('SEI');
         a.op('LDA', 'imm', { l: label, part: 'lo' }); a.op('STA', 'abs', { l: 'rt_mrd', off: 1 });
         a.op('LDA', 'imm', { l: label, part: 'hi' }); a.op('STA', 'abs', { l: 'rt_mrd', off: 2 });
         a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_mtim'); a.op('STA', 'abs', 'rt_mon');
-        a.op('CLI');
+        a.op('PLP');
         return;
       }
       case 'stopMusic':
         if (this.usesTune) this.tuneOff();
         if (!this.usesSound) return;
-        a.op('SEI'); a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_mon');
-        a.op('LDA', 'abs', 'rt_vctl'); a.op('AND', 'imm', 0xfe); a.op('STA', 'abs', 0xd404); a.op('CLI');
+        a.op('PHP'); a.op('SEI'); a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_mon');
+        a.op('LDA', 'abs', 'rt_vctl'); a.op('AND', 'imm', 0xfe); a.op('STA', 'abs', 0xd404); a.op('PLP');
         return;
       case 'waitMusic': { const l = a.fresh(); a.label(l); a.op('LDA', 'abs', 'rt_mon'); a.op('BNE', 'rel', l); return; }
       case 'sound': a.op('LDX', 'imm', EFFECT_NAMES.indexOf(s.effect)); a.op('JSR', 'abs', this.use('effect')); return;
@@ -1923,7 +2141,7 @@ class Gen {
         switch (prop) {
           case 'x': case 'y': {
             const [lo, hi] = prop === 'x' ? ['sxl', 'sxh'] : ['syl', 'syh'];
-            a.op('SEI'); ld('LDA', t(hi)); a.op('TAX'); ld('LDA', t(lo)); a.op('CLI');
+            a.op('PHP'); a.op('SEI'); ld('LDA', t(hi)); a.op('TAX'); ld('LDA', t(lo)); a.op('PLP');
             return;
           }
           case 'colour': ld('LDA', 0xd027); a.op('AND', 'imm', 15); a.op('LDX', 'imm', 0); return;
@@ -1998,6 +2216,7 @@ function exprsOf(s: Stmt): Expr[] {
     case 'filter': return [s.e, ...(s.v ? [s.v] : [])];
     case 'cmd': return s.args;
     case 'input': return s.target.idx ?? [];
+    case 'onRaster': return [s.at];
   }
   return [];
 }

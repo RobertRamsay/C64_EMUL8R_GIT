@@ -163,13 +163,17 @@ export type Stmt = Pos & (
   | { k: 'input'; prompt?: string; target: Target }
   /** screen, graphics, raster and memory commands: what they do is in codegen (CMD_ARGS says how many values) */
   | { k: 'cmd'; op: CmdOp; args: Expr[] }
+  /** on raster line call name: the procedure runs each time the beam reaches the line */
+  | { k: 'onRaster'; at: Expr; name: string }
+  /** stop raster [name]: one procedure, or all of them */
+  | { k: 'stopRaster'; name?: string }
 );
 
 export type IncludeKind = 'data' | 'map' | 'charset' | 'picture' | 'music';
 
 export type CmdOp = 'setchar' | 'setcolour' | 'fill' | 'reverse' | 'screen' | 'charset' | 'mode' | 'pen' | 'plot' | 'unplot'
   | 'line' | 'box' | 'fbox' | 'circle' | 'bclear' | 'waitRaster' | 'scrollx' | 'scrolly' | 'columns' | 'rows' | 'resetTimer'
-  | 'copy' | 'fillmem' | 'sys';
+  | 'copy' | 'fillmem' | 'sys' | 'mousePort';
 
 export interface Param { name: string; def?: Expr }
 /** lib: part of the built-in library (written in Ultimate BASIC), not the user's program */
@@ -189,7 +193,7 @@ export const COLOURS: Record<string, number> = {
 export const BUILTINS: Record<string, [number, number]> = {
   abs: [1, 1], sgn: [1, 1], min: [2, 2], max: [2, 2], hi: [1, 1], lo: [1, 1], peek: [1, 1], peekw: [1, 1],
   rnd: [1, 1], random: [2, 2], chance: [1, 1], choose: [1, 255], keydown: [1, 1],
-  char: [2, 2], charcolour: [2, 2], charcolor: [2, 2], point: [2, 2],
+  char: [2, 2], charcolour: [2, 2], charcolor: [2, 2], point: [2, 2], paddle: [1, 1],
   // text
   len: [1, 1], val: [1, 1], asc: [1, 1], instr: [2, 2], 'left$': [2, 2], 'right$': [2, 2], 'mid$': [2, 3], 'str$': [1, 1], 'chr$': [1, 1],
 };
@@ -227,7 +231,7 @@ export const RESERVED = new Set([
 
 /** Command words that still work as variable names (a command when not followed by = or "("). */
 export const COMMAND_WORDS = new Set(['fill', 'reverse', 'screen', 'charset', 'mode', 'pen', 'plot', 'unplot', 'line', 'box', 'filled', 'circle',
-  'bitmap', 'scroll', 'columns', 'rows', 'reset', 'copy', 'sys']);
+  'bitmap', 'scroll', 'columns', 'rows', 'reset', 'copy', 'sys', 'mouse']);
 
 // ------------------------------------------------------------------ parser
 
@@ -532,12 +536,25 @@ class Parser {
         return { ...at, k: 'call', name: n.v, args };
       }
       case 'end': this.p++; return { ...at, k: 'end' };
+      case 'on':
+        if (this.isId('raster', this.peek())) {
+          this.p += 2;
+          const line = this.expr();
+          this.expectId('call');
+          return { ...at, k: 'onRaster', at: line, name: this.name('the procedure to run').v };
+        }
+        break;
       case 'show':
         if (this.isId('picture', this.peek())) { this.p += 2; return { ...at, k: 'showPicture', name: this.name('the picture\'s name').v }; }
         break;
       case 'stop':
         if (this.isId('sprite', this.peek())) { this.p += 2; return { ...at, k: 'stopSprite', n: this.expr() }; }
         if (this.isId('music', this.peek())) { this.p += 2; return { ...at, k: 'stopMusic' }; }
+        if (this.isId('raster', this.peek())) {
+          this.p += 2;
+          if (this.atEol()) return { ...at, k: 'stopRaster' };
+          return { ...at, k: 'stopRaster', name: this.name('the raster procedure to stop').v };
+        }
         this.err('"stop" on its own comes in a later version; use "end" to finish the program');
       // eslint-disable-next-line no-fallthrough
       case 'sprite': this.p++; return { ...at, ...this.spriteStmt(t) };
@@ -906,6 +923,7 @@ class Parser {
       case 'columns': this.acceptOp('='); return cmd('columns', [fixed('The screen width', [38, 40])]);
       case 'rows': this.acceptOp('='); return cmd('rows', [fixed('The screen height', [24, 25])]);
       case 'reset': this.expectId('timer'); return cmd('resetTimer', []);
+      case 'mouse': this.expectId('port'); this.acceptOp('='); return cmd('mousePort', [fixed('The mouse port', [1, 2])]);
       case 'copy': {
         const from = this.expr();
         this.expectId('to');
@@ -1069,6 +1087,16 @@ class Parser {
       this.p += 2;
       const n = this.name('the name of an included file');
       return { ...at, k: 'call', name: w === 'address' ? '$address' : '$size', args: [{ line: n.line, col: n.col, k: 'var', name: n.v }] };
+    }
+    if (w === 'mouse' && this.peek().t === 'id' && ['x', 'y', 'left', 'right', 'button'].includes(String(this.peek().v))) {
+      this.p += 2;
+      const d = String(this.toks[this.p - 1].v);
+      if (d === 'left' || d === 'right') this.expectId('button');
+      return { ...at, k: 'call', name: d === 'x' ? '$mousex' : d === 'y' ? '$mousey' : d === 'right' ? '$mouser' : '$mousel', args: [] };
+    }
+    if (w === 'paddle' && this.isId('fire', this.peek())) {
+      this.p += 2;
+      return { ...at, k: 'call', name: '$pfire', args: [this.bracketed('a paddle number (1-4)')] };
     }
     if (w === 'joy') {
       this.p++;

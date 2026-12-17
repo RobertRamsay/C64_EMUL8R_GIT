@@ -143,7 +143,8 @@ A small 16-bit generator, a few cycles per number.
 | `shift screen left/right/up/down` | move the screen one cell (later; `copy` does it now) |
 | `wait frame` / `wait frames n` | sync to the refresh (50/s PAL, 60/s NTSC) |
 | `wait raster n`, `raster` | wait for / read the beam line |
-| `on raster n call proc` | raster interrupt (splits, more than 8 sprites) |
+| `on raster n call proc` | raster interrupt: the procedure runs at line n (0-250) every frame, up to 8 |
+| `stop raster [proc]` | stop one raster procedure, or all |
 
 ### Including graphics, sound and data files
 
@@ -192,8 +193,9 @@ Fractions use a whole part plus a hidden 1/256 part per sprite. At 50 frames/s,
 | `wait fire(p)` | wait for fire (also stirs the random seed) |
 | `key`, `wait key`, `keydown(K_SPACE)` | keyboard |
 | `input "prompt"; v` | type a value |
-| `mouse x`, `mouse y`, `mouse left`, `mouse right` | 1351 mouse |
-| `paddle(n)` | paddles |
+| `mouse x`, `mouse y`, `mouse left button` (or `mouse button`), `mouse right button` | 1351 mouse (x 0-319, y 0-199) |
+| `mouse port 1/2` | where the mouse is (port 1 unless said) |
+| `paddle(n)`, `paddle fire(n)` | paddles 1-4 (1, 2 in port 1; 3, 4 in port 2), 0-255 |
 
 ### Sound
 | Command | Meaning |
@@ -416,7 +418,7 @@ interrupts, disk, Ultimate commands, source-level debugging.
     register, example, "Try it" (runs just the example) and "Put in my program", see also.
 - Stage 5, projects and scripts: done (section 6).
 - Stage 6 is in parts: 6a screen and graphics, 6b text variables, 6c includes (charset, picture,
-  map, data, SID), 6d raster interrupts, mouse, paddles, 6e disk, Ultimate features, debugging.
+  map, data, SID), 6d raster interrupts, mouse, paddles (done), 6e disk, Ultimate features, debugging.
 - Stage 6a, screen and graphics: done.
   - Text screen: `char(x, y)`, `charcolour(x, y)` (set and read), `fill x, y, w, h, char, colour`,
     `reverse on/off`, `screen on/off`, `charset upper/lower`.
@@ -469,6 +471,29 @@ interrupts, disk, Ultimate commands, source-level debugging.
     program works in ($FB-$FE, $22-$27, $57-$58) around it.
   - The memory bar shows the fixed files. Example 26 (a maze from a map file, with maze.bin and
     colours.bin made for it).
+- Stage 6d, raster interrupts, mouse and paddles: done.
+  - `on raster line call proc` (lines 0-250, up to 8 procedures, no parameters) and `stop raster
+    [proc]`. A sorted table of lines (rt_rll/rt_rpl/rt_rph) with the frame work as its own entry
+    at line 251, so sprites, sound, tunes and the KERNAL's keys and clock still run once a frame.
+    `on raster` again moves a procedure, also from inside itself (moving bars). Each interrupt
+    sets up the next line first; a procedure that ran past the next entry's line runs that one
+    straight away instead of losing a frame.
+  - Around a raster procedure the interrupt saves the program's zero page work space and the
+    argument slots (rt_av). Compiled `SEI ... CLI` pairs became `PHP SEI ... PLP`, so nothing
+    turns interrupts back on inside one.
+  - Checked when compiling: a raster procedure (and what it calls) can't print, wait, use text,
+    draw, make sounds, glide or animate sprites, loop forever or end; and nothing it calls may
+    also be called by the rest of the program (fixed places for parameters and locals).
+  - Lines above 250 are refused: the frame work starts at 251 and would make later lines miss.
+    $D011 writes keep bit 7 (the raster compare's top bit) at 0, so lines are 0-255.
+  - Mouse: the frame interrupt reads the SID's POTX/POTY with the 1351's movement rule (the
+    change in bits 1-6), adds it up and keeps the pointer on the screen. `mouse port 2` switches
+    CIA 1 $DC00 bits 6/7; a change waits ~1100 cycles for the SID to measure again.
+  - Paddles: read when asked (choose the port, wait if it changed, read, put $DC00 back).
+  - The emulator got paddles: Settings > Input > "Paddles (PC mouse)" in port 1 or 2; the PC
+    mouse turns them (across: first paddle, up and down: second), buttons are their fire buttons.
+  - Machine code in `input-rt.ts`. Examples 27 (moving colour bars with `on raster`) and 28
+    (paint with the mouse).
 
 ## 14. Where the code goes (`code at`)
 

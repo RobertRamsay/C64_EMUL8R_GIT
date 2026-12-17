@@ -1,0 +1,66 @@
+// 27 RASTER PROCEDURES: COLOUR BARS THAT LOOK AFTER THEMSELVES
+//
+// "on raster 100 call bar" makes the procedure bar run every time the
+// screen beam reaches line 100, 50 times a second, all by itself: the
+// rest of the program carries on and never has to wait for the beam
+// (example 24 did it with "wait raster", which keeps the program busy).
+//
+// The picture is lines 51 to 250; raster procedures can use lines 0-250.
+// Up to 8 of them. Running "on raster" again with a new line moves one,
+// even from inside itself: that's how the yellow bar below slides.
+//
+// Raster procedures must be quick: colours, scrolling, sprite places and
+// pokes are fine; print, wait, text and sounds are not, and the rest of
+// the program can't call them. "stop raster" stops them all.
+
+background C_BLACK
+border C_BLACK
+ink C_WHITE
+cls
+print at 6, 2, "ON RASTER: BARS BY THEMSELVES"
+print at 10, 22, "PRESS A KEY TO STOP"
+
+bar = 90
+dir = 2
+on raster 10 call sky
+on raster bar call bar_top
+on raster 215 call ground
+
+// the program itself is free: it just counts, and the bars never stop
+n = 0
+while key = 0
+  n = n + 1
+  print at 12, 12, "COUNTING "; n; "   ";
+end while
+
+stop raster
+border C_LIGHT_BLUE
+background C_BLUE
+cls
+print "STOPPED AT "; n
+
+procedure sky
+  border C_BLUE
+end procedure
+
+// the bar: yellow from its line, black again 8 lines later
+procedure bar_top
+  shared bar
+  border C_YELLOW
+  background C_YELLOW
+  on raster bar + 8 call bar_end
+end procedure
+
+procedure bar_end
+  shared bar, dir
+  border C_BLACK
+  background C_BLACK
+  // move it for next time, bouncing between lines 60 and 200
+  bar = bar + dir
+  if bar > 200 or bar < 60 then dir = -dir
+  on raster bar call bar_top
+end procedure
+
+procedure ground
+  border C_GREEN
+end procedure

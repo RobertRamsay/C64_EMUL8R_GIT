@@ -19,6 +19,9 @@ export class Asm {
   private bssNames = new Set<string>();
   private n = 0;
 
+  /** sees every instruction as it's emitted (the compiler uses it to learn what a raster procedure touches) */
+  tap?: (name: string, mode: Mode, arg?: Operand) => void;
+
   constructor(readonly org: number) {}
 
   get pc(): number { return this.org + this.out.length; }
@@ -41,6 +44,7 @@ export class Asm {
   op(name: string, mode: Mode = 'imp', arg?: Operand): void {
     const code = opcodeFor(name, mode);
     if (code === undefined) throw new Error(`internal: no ${name} ${mode}`);
+    this.tap?.(name, mode, arg);
     this.out.push(code);
     if (mode === 'imp' || mode === 'acc') return;
     if (arg === undefined) throw new Error(`internal: ${name} ${mode} needs an operand`);

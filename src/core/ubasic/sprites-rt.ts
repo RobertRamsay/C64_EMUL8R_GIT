@@ -81,11 +81,12 @@ function step(a: Asm, p: Axis): void {
 
 function collisionTest(a: Asm, shadow: string): void {
   const z = a.fresh();
-  a.op('SEI');
+  // PHP/PLP, not CLI: this may run inside a raster procedure, where interrupts must stay off
+  a.op('PHP'); a.op('SEI');
   a.op('LDA', 'aby', t('bit')); a.op('AND', 'abs', t(shadow)); a.op('BEQ', 'rel', z);
   a.op('LDA', 'aby', t('bit')); a.op('EOR', 'imm', 0xff); a.op('AND', 'abs', t(shadow)); a.op('STA', 'abs', t(shadow));
-  a.op('CLI'); a.op('LDA', 'imm', 0xff); a.op('TAX'); a.op('RTS');
-  a.label(z); a.op('CLI'); a.op('LDA', 'imm', 0); a.op('TAX'); a.op('RTS');
+  a.op('PLP'); a.op('LDA', 'imm', 0xff); a.op('TAX'); a.op('RTS');
+  a.label(z); a.op('PLP'); a.op('LDA', 'imm', 0); a.op('TAX'); a.op('RTS');
 }
 
 export interface RoutineDef { deps: string[]; emit: (a: Asm) => void }
