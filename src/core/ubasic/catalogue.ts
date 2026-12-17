@@ -12,10 +12,10 @@ import { EFFECTS } from './sound-rt';
 
 export type Category =
   | 'Program' | 'Variables and maths' | 'Random numbers' | 'Decisions and loops' | 'Screen and text'
-  | 'Sprites' | 'Sprite movement' | 'Collisions' | 'Input' | 'Sound' | 'Time and memory' | 'Named values';
+  | 'Graphics' | 'Raster and scrolling' | 'Sprites' | 'Sprite movement' | 'Collisions' | 'Input' | 'Sound' | 'Time and memory' | 'Named values';
 
 export const CATEGORIES: Category[] = ['Program', 'Variables and maths', 'Random numbers', 'Decisions and loops', 'Screen and text',
-  'Sprites', 'Sprite movement', 'Collisions', 'Input', 'Sound', 'Time and memory', 'Named values'];
+  'Graphics', 'Raster and scrolling', 'Sprites', 'Sprite movement', 'Collisions', 'Input', 'Sound', 'Time and memory', 'Named values'];
 
 export interface Entry {
   name: string;
@@ -162,12 +162,45 @@ export const CATALOGUE: Entry[] = [
   cmd('Time and memory', 'poke', 'poke address, value', 'Puts a byte (0-255) into memory.', { range: 'address 0-65535, value 0-255', example: 'poke 53280, 2', snip: 'poke ${1:address}, ${2:value}' }),
   fn('Time and memory', 'peek', 'peek(address)', 'Reads a byte from memory.', { example: 'print peek(53280) and 15', snip: 'peek(${1:address})' }),
   fn('Time and memory', 'peekw', 'peekw(address)', 'Reads two bytes as one number (low byte first).', { example: 'print peekw(43)', snip: 'peekw(${1:address})' }),
+  fn('Time and memory', 'timer', 'timer', 'A clock that counts 60 a second (on PAL and NTSC) since the C64 was switched on or since reset timer. It goes round after 65535 (about 18 minutes).', { reg: '$A1-$A2 (the KERNAL clock)', example: 'reset timer\nwait key\nprint "YOU TOOK "; timer / 60; " SECONDS"' }),
+  cmd('Time and memory', 'reset timer', 'reset timer', 'Starts timer again from 0.', { example: 'reset timer' }),
+  cmd('Time and memory', 'copy', 'copy from to to length n', 'Copies n bytes of memory from one address to another (overlapping is fine).', { range: 'addresses 0-65535, n 0-65535', example: "' copy the top line of the screen to the line below\ncopy 1024 to 1064 length 40", snip: 'copy ${1:from} to ${2:to} length ${3:n}' }),
+  cmd('Time and memory', 'fill memory', 'fill memory at address length n with value', 'Fills n bytes of memory with one value.', { range: 'value 0-255', example: 'fill memory at 1024 length 40 with 81', snip: 'fill memory at ${1:address} length ${2:n} with ${3:value}' }),
+  cmd('Time and memory', 'sys', 'sys address', 'Runs machine code at an address (it must end with RTS, $60, to come back).', { example: "poke 49152, 96   ' 96 is RTS: machine code that does nothing\nsys 49152", snip: 'sys ${1:address}' }),
+
+  // ---------------------------------------------------------------- screen extras
+  cmd('Screen and text', 'char', 'char(x, y) = code  /  char(x, y)', 'A character on the text screen at column x (0-39), row y (0-24): put one there, or read which one is there (a screen code: 1 is A, 81 is a ball, 160 a solid block). Off the screen, reading gives -1.', { range: 'x 0-39, y 0-24, code 0-255', reg: '$0400-$07E7 (screen memory)', example: 'cls\nchar(20, 12) = 81', snip: 'char(${1:x}, ${2:y}) = ${3:81}' }),
+  cmd('Screen and text', 'charcolour', 'charcolour(x, y) = colour  /  charcolour(x, y)', 'The colour of one screen cell (also charcolor).', { range: 'x 0-39, y 0-24, colour 0-15', reg: '$D800-$DBE7 (colour memory)', example: 'cls\nchar(20, 12) = 81\ncharcolour(20, 12) = C_YELLOW', snip: 'charcolour(${1:x}, ${2:y}) = ${3:C_YELLOW}' }),
+  cmd('Screen and text', 'fill', 'fill x, y, width, height, character, colour', 'Fills a block of the text screen with one character in one colour.', { example: 'cls\nfill 5, 5, 10, 3, 160, C_RED', snip: 'fill ${1:x}, ${2:y}, ${3:width}, ${4:height}, ${5:160}, ${6:C_RED}' }),
+  cmd('Screen and text', 'reverse', 'reverse on/off', 'Prints in reverse (the colours swapped) until reverse off or the end of the line.', { example: 'reverse on\nprint "IMPORTANT"\nreverse off', snip: 'reverse ${1:on}' }),
+  cmd('Screen and text', 'screen', 'screen on/off', 'Blanks the screen (just the border colour) or shows it again. Drawing while it\'s off is a little faster.', { reg: '$D011 bit 4', example: 'screen off\nwait 1 seconds\nscreen on', snip: 'screen ${1:off}' }),
+  cmd('Screen and text', 'charset', 'charset upper/lower', 'Which letters show: upper = capitals and graphics (the C64 starts like this), lower = small and capital letters.', { reg: '$D018 bit 1', example: 'charset lower\nprint "Hello"', snip: 'charset ${1:lower}' }),
+
+  // ---------------------------------------------------------------- graphics
+  cmd('Graphics', 'mode', 'mode M_TEXT / M_MULTICOLOUR_TEXT / M_EXTENDED / M_BITMAP / M_MULTICOLOUR_BITMAP', 'The screen mode. The bitmap modes draw pixels (plot, line, circle...): M_BITMAP is 320 x 200 with one pen colour per 8 x 8 block, M_MULTICOLOUR_BITMAP is 160 x 200 wide pixels with up to 3 colours per 4 x 8 block. Switching to a bitmap clears it; at the end of the program the text screen comes back.', { reg: '$D011, $D016, $D018; bitmap $2000-$3FFF', example: 'mode M_BITMAP\ncircle 160, 100, 50\nwait key', snip: 'mode ${1:M_BITMAP}' }),
+  cmd('Graphics', 'pen', 'pen colour', 'The colour plot, line, box and circle draw in.', { range: '0-15 or a C_ colour', example: 'mode M_BITMAP\npen C_YELLOW\nline 0, 0 to 319, 199\nwait key', snip: 'pen ${1:C_YELLOW}' }),
+  cmd('Graphics', 'plot', 'plot x, y', 'Sets one pixel in the pen colour. In M_BITMAP, the pen colours the pixel\'s whole 8 x 8 block (the C64 has one pen colour per block). Off the picture: nothing happens.', { range: 'x 0-319 (0-159 in multicolour), y 0-199', example: 'mode M_BITMAP\nfor x = 0 to 319\n  plot x, 100 + x / 4\nnext\nwait key', snip: 'plot ${1:x}, ${2:y}' }),
+  cmd('Graphics', 'unplot', 'unplot x, y', 'Clears one pixel.', { example: 'mode M_BITMAP\nplot 10, 10\nunplot 10, 10', snip: 'unplot ${1:x}, ${2:y}' }),
+  fn('Graphics', 'point', 'point(x, y)', 'Is this pixel set? 1 = yes, 0 = no (or off the picture).', { example: 'mode M_BITMAP\nplot 5, 5\nif point(5, 5) then border C_GREEN\nwait key', snip: 'point(${1:x}, ${2:y})' }),
+  cmd('Graphics', 'line', 'line x1, y1 to x2, y2', 'Draws a straight line in the pen colour.', { example: 'mode M_BITMAP\nline 0, 0 to 319, 199\nline 319, 0 to 0, 199\nwait key', snip: 'line ${1:x1}, ${2:y1} to ${3:x2}, ${4:y2}' }),
+  cmd('Graphics', 'box', 'box x1, y1 to x2, y2', 'Draws the outline of a box from one corner to the other.', { example: 'mode M_BITMAP\nbox 50, 50 to 270, 150\nwait key', snip: 'box ${1:x1}, ${2:y1} to ${3:x2}, ${4:y2}' }),
+  cmd('Graphics', 'filled box', 'filled box x1, y1 to x2, y2', 'Draws a solid box.', { example: 'mode M_BITMAP\nfilled box 100, 60 to 220, 140\nwait key', snip: 'filled box ${1:x1}, ${2:y1} to ${3:x2}, ${4:y2}' }),
+  cmd('Graphics', 'circle', 'circle x, y, radius', 'Draws a circle around x, y. (In multicolour the pixels are twice as wide, so it looks wider.)', { example: 'mode M_BITMAP\nfor r = 10 to 90 step 20\n  circle 160, 100, r\nnext\nwait key', snip: 'circle ${1:160}, ${2:100}, ${3:50}' }),
+  cmd('Graphics', 'bitmap clear', 'bitmap clear', 'Clears the bitmap (mode M_BITMAP already does).', { reg: '$2000-$3FFF, colours in $0400-$07E7', example: 'mode M_BITMAP\nplot 10, 10\nbitmap clear' }),
+
+  // ---------------------------------------------------------------- raster and scrolling
+  cmd('Raster and scrolling', 'wait raster', 'wait raster line', 'Waits until the screen beam reaches a line (0-311 on PAL, 0-262 NTSC; the picture is lines 51-250). Change colours right after it for a colour bar.', { reg: '$D012 and $D011 bit 7', example: "' a split screen: blue at the top, red from line 150\nforever\n  wait raster 50\n  border C_BLUE\n  wait raster 150\n  border C_RED\nend forever", snip: 'wait raster ${1:100}' }),
+  fn('Raster and scrolling', 'raster', 'raster', 'The line the screen beam is drawing now.', { reg: '$D012, $D011 bit 7', example: 'print raster' }),
+  cmd('Raster and scrolling', 'scroll x', 'scroll x n', 'Moves the whole screen 0-7 pixels to the right: smooth sideways scrolling, one pixel at a time (then move the characters a whole column).', { range: '0-7', reg: '$D016 bits 0-2', example: 'columns 38\nfor s = 7 to 0 step -1\n  scroll x s\n  wait frames 5\nnext', snip: 'scroll x ${1:0}' }),
+  cmd('Raster and scrolling', 'scroll y', 'scroll y n', 'Moves the whole screen 0-7 pixels down (3 is normal).', { range: '0-7', reg: '$D011 bits 0-2', example: 'rows 24\nscroll y 7\nwait 1 seconds\nscroll y 3', snip: 'scroll y ${1:3}' }),
+  cmd('Raster and scrolling', 'columns', 'columns 38/40', 'Narrows the screen to 38 columns, hiding the edges while scrolling sideways.', { reg: '$D016 bit 3', example: 'columns 38', snip: 'columns ${1:38}' }),
+  cmd('Raster and scrolling', 'rows', 'rows 24/25', 'Shortens the screen to 24 rows, hiding the edge while scrolling up or down.', { reg: '$D011 bit 3', example: 'rows 24', snip: 'rows ${1:24}' }),
 ];
 
 // ---------------------------------------------------------------- named values
 const colourEntries: Entry[] = Object.entries(COLOURS).map(([n, v]) => e('value', 'Named values', 'C_' + n.toUpperCase(), 'C_' + n.toUpperCase(), `Colour ${v}.`, { swatch: v, range: String(v), example: `border C_${n.toUpperCase()}` }));
-const NAMED_DESC: Record<string, string> = { w_: 'waveform', f_: 'filter type', e_: 'sprite edge rule', k_: 'key' };
-const namedEntries: Entry[] = Object.entries(NAMED).filter(([n]) => n !== 'w_sawtooth').map(([n, v]) => {
+const NAMED_DESC: Record<string, string> = { w_: 'waveform', f_: 'filter type', e_: 'sprite edge rule', k_: 'key', m_: 'screen mode, for mode' };
+const namedEntries: Entry[] = Object.entries(NAMED).filter(([n]) => n !== 'w_sawtooth' && !n.includes('multicolor')).map(([n, v]) => {
   const kind = NAMED_DESC[n.slice(0, 2)] ?? '';
   return e('value', 'Named values', n.toUpperCase(), n.toUpperCase(), kind === 'key' ? `The ${n.slice(2).replace('_', ' ')} key (code ${v}), for key and keydown.` : `A ${kind} (${v}).`, { range: String(v) });
 });

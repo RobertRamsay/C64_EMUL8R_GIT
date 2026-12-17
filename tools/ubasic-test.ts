@@ -723,6 +723,88 @@ compileError('procedure used as value', 'procedure p\nend procedure\nx = p(1)', 
   } catch (e) { check('example project compiles and runs', false, e instanceof UBError ? `${ex.scripts[e.script ?? 0]?.name} line ${e.line}: ${e.message}` : String(e)); }
 }
 
+// ---------------------------------------------------------------- screen, graphics, raster, memory (stage 6a)
+{
+  const hold = '\nforever\nend forever';
+  const bmByte = (x: number, y: number) => 0x2000 + (y >> 3) * 320 + (x & ~7) + (y & 7);
+  const pix = (c: C64, x: number, y: number) => (c.ram[bmByte(x, y)] & (0x80 >> (x & 7))) !== 0;
+  const tryRun = (name: string, src: string, n = 60): C64 | null => {
+    try { return run(src, n); } catch (e) { check(name, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); return null; }
+  };
+
+  let c = tryRun('screen cells', 'cls\nchar(3, 2) = 1\ncharcolour(3, 2) = C_RED\nchar(50, 2) = 1\nfill 10, 5, 3, 2, 81, C_GREEN\npoke $C000, char(3, 2)\npoke $C001, charcolour(3, 2)\npoke $C002, char(99, 99) and 255\npoke $C003, char(11, 6)' + hold);
+  if (c) {
+    const cell = (x: number, y: number) => c!.ram[0x400 + y * 40 + x];
+    const col = (x: number, y: number) => c!.colorRam[y * 40 + x] & 15;
+    check('char(x, y) = and charcolour(x, y) = set a screen cell; reading them back; off the screen gives -1', cell(3, 2) === 1 && c.ram[0xc000] === 1 && c.ram[0xc001] === 2 && c.ram[0xc002] === 255, `${cell(3, 2)} ${c.ram[0xc000]} ${c.ram[0xc001]} ${c.ram[0xc002]}`);
+    check('fill x, y, w, h, char, colour fills a block (and only it)', cell(10, 5) === 81 && cell(12, 6) === 81 && cell(13, 5) !== 81 && cell(10, 7) !== 81 && c.ram[0xc003] === 81, `${cell(10, 5)} ${cell(12, 6)} ${cell(13, 5)}`);
+    check("charcolour(x, y) = colours the cell", col(3, 2) === 2 && col(11, 6) === 5, `${col(3, 2)} ${col(11, 6)}`);
+  }
+
+  c = tryRun('bitmap plot', 'mode M_BITMAP\npen C_YELLOW\nplot 0, 0\nplot 319, 199\nplot 100, 50\nplot 101, 50\nunplot 101, 50\nplot 400, 10\nplot -1, 5\npoke $C000, point(100, 50)\npoke $C001, point(101, 50)\npoke $C002, point(5, 5)' + hold);
+  if (c) {
+    const r = c.vic.regs;
+    check('mode M_BITMAP: bitmap on ($D011 bit 5), bitmap at $2000 ($D018 = $18)', (r[0x11] & 0x20) !== 0 && r[0x18] === 0x18, `${r[0x11].toString(16)} ${r[0x18].toString(16)}`);
+    check('plot sets pixels (corners too), unplot clears one, off the bitmap is ignored', pix(c, 0, 0) && pix(c, 319, 199) && pix(c, 100, 50) && !pix(c, 101, 50) && !pix(c, 5, 5));
+    check('the pen colour goes in the pixel\'s cell', (c.ram[0x400 + 6 * 40 + 12] >> 4) === 7, c.ram[0x400 + 6 * 40 + 12].toString(16));
+    check('point(x, y) tells whether a pixel is set', c.ram[0xc000] === 1 && c.ram[0xc001] === 0 && c.ram[0xc002] === 0, `${c.ram[0xc000]} ${c.ram[0xc001]} ${c.ram[0xc002]}`);
+  }
+
+  c = tryRun('lines and shapes', 'mode M_BITMAP\nline 10, 10 to 50, 30\nline 60, 40 to 20, 40\nbox 100, 100 to 120, 110\nfilled box 200, 100 to 210, 105\ncircle 160, 60, 20' + hold, 150);
+  if (c) {
+    check('line: both ends and the middle', pix(c, 10, 10) && pix(c, 50, 30) && pix(c, 30, 20) && pix(c, 20, 40) && pix(c, 40, 40) && pix(c, 60, 40));
+    check('box: the edges, not the inside', pix(c, 100, 100) && pix(c, 120, 110) && pix(c, 110, 100) && pix(c, 100, 105) && !pix(c, 110, 105));
+    check('filled box: inside too', pix(c, 200, 100) && pix(c, 205, 103) && pix(c, 210, 105) && !pix(c, 211, 103));
+    check('circle: the four outer points, not the middle', pix(c, 180, 60) && pix(c, 140, 60) && pix(c, 160, 40) && pix(c, 160, 80) && !pix(c, 160, 60));
+  }
+
+  c = tryRun('multicolour bitmap', 'background C_BLACK\nmode M_MULTICOLOUR_BITMAP\npen C_RED\nplot 0, 0\npen C_GREEN\nplot 1, 0\npen C_BLUE\nplot 2, 0\npen C_WHITE\nplot 3, 0\npen C_BLACK\nplot 2, 1' + hold);
+  if (c) {
+    const b = c.ram[0x2000];
+    check('multicolour: $D016 bit 4, each colour gets its own bit pair in the cell (the 4th takes the colour RAM one), the background is 00', (c.vic.regs[0x16] & 0x10) !== 0 && b === 0x6f && c.ram[0x2001] === 0 && (c.ram[0x400] >> 4) === 2 && (c.ram[0x400] & 15) === 5,
+      `byte ${b.toString(16)} screen ${c.ram[0x400].toString(16)}`);
+  }
+
+  c = tryRun('the screen comes back', 'mode M_BITMAP\nplot 1, 1\nscroll x 3\ncolumns 38');
+  if (c) check('at the end the text screen comes back ($D011 $1B, $D016 $C8, $D018 $15)', c.vic.regs[0x11] === 0x1b && c.vic.regs[0x16] === 0xc8 && (c.vic.regs[0x18] & 0xfd) === 0x15, `${c.vic.regs[0x11].toString(16)} ${c.vic.regs[0x16].toString(16)} ${c.vic.regs[0x18].toString(16)}`);
+
+  c = tryRun('raster and scrolling', 'scroll x 5\nscroll y 2\ncolumns 38\nrows 24\nwait raster 100\npoke $C000, raster\nmode M_EXTENDED\nscreen off' + hold);
+  if (c) {
+    const r = c.vic.regs;
+    check('scroll x/y, columns 38, rows 24, M_EXTENDED, screen off set the VIC-II', (r[0x16] & 7) === 5 && (r[0x11] & 7) === 2 && (r[0x16] & 8) === 0 && (r[0x11] & 8) === 0 && (r[0x11] & 0x40) !== 0 && (r[0x11] & 0x10) === 0,
+      `${r[0x11].toString(16)} ${r[0x16].toString(16)}`);
+    check('wait raster n waits for that line (raster reads it)', c.ram[0xc000] >= 100 && c.ram[0xc000] <= 102, String(c.ram[0xc000]));
+  }
+
+  c = tryRun('timer', 'reset timer\nwait frames 50\npoke $C000, timer\nreset timer\npoke $C001, timer' + hold, 120);
+  if (c) check('timer counts 60 a second; reset timer starts it again', c.ram[0xc000] >= 58 && c.ram[0xc000] <= 62 && c.ram[0xc001] <= 1, `${c.ram[0xc000]} ${c.ram[0xc001]}`);
+
+  c = tryRun('memory', 'fill memory at $C100 length 300 with 7\ncopy $C100 to $C102 length 10\npoke $C100, 1\npoke $C101, 2\ncopy $C100 to $C200 length 4\npoke $C300, $60\nsys $C300\nx = $C300\nsys x\npoke $C000, 1' + hold);
+  if (c) {
+    check('fill memory, copy (also overlapping) and sys', c.ram[0xc100 + 299] === 7 && c.ram[0xc100 + 300] !== 7 && c.ram[0xc200] === 1 && c.ram[0xc201] === 2 && c.ram[0xc202] === 7 && c.ram[0xc000] === 1,
+      `${c.ram[0xc100 + 299]} ${c.ram[0xc200]} ${c.ram[0xc201]} ${c.ram[0xc000]}`);
+  }
+
+  screenHas('command words still work as variable names', 'line = 5\nmode = 2\nbox = line + mode\nprint box\ndim rows(3)\nrows(1) = 9\nprint rows(1)', ['7', '9']);
+
+  // a program too big to fit below the bitmap moves to $4000 by itself
+  const big = 'mode M_BITMAP\nplot 5, 5\n' + Array.from({ length: 400 }, (_, i) => `v${i % 50} = ${i} * 3 + v${(i + 1) % 50}`).join('\n') + '\npoke $C000, point(5, 5)' + hold;
+  try {
+    const r = compile(big);
+    c = run(big, 120);
+    check('a big program with a bitmap: its code moves to $4000 and still draws', r.start === 0x4000 && r.bitmap === true && pix(c, 5, 5) && c.ram[0xc000] === 1, `start ${r.start.toString(16)}`);
+  } catch (e) { check('a big program with a bitmap moves to $4000', false, String(e)); }
+  try {
+    const src = 'sprite define 1\n' + '#'.repeat(24) + '\nend define\nsprite shape(0) = 1\nsprite on(0)\nmode M_BITMAP\n' + Array.from({ length: 900 }, (_, i) => `v${i % 50} = ${i} * 3`).join('\n') + hold;
+    const r = compile(src);
+    check('...with sprites, the pictures stay below $1000 where the VIC-II sees them', r.start === 0x4000 && !!r.sprites && r.sprites.to <= 0x1000, JSON.stringify(r.sprites));
+  } catch (e) { check('a big program with a bitmap and sprites', false, String(e)); }
+  compileError('code at inside the bitmap is refused', 'code at $2000\nmode M_BITMAP', /bitmap uses \$2000-\$3FFF/);
+  compileError('an unknown mode', 'mode 7', /M_TEXT/);
+  compileError('fine scrolling is 0-7', 'scroll x 9', /0 to 7/);
+  compileError('columns are 38 or 40', 'columns 39', /38 or 40/);
+}
+
 if (process.argv.includes('--prg')) writeFileSync('ubasic-test.prg', compile('border C_RED').prg);
 console.log(failures ? `${failures} Ultimate BASIC test(s) failed` : 'all Ultimate BASIC tests passed');
 process.exit(failures ? 1 : 0);

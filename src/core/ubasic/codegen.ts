@@ -12,7 +12,8 @@ import { emitRuntime, T0, T1, T2, T4, PTR, CHROUT, PLOT, GETIN } from './runtime
 import { keyMatrix } from './sprites-rt';
 import { EFFECT_NAMES, noteFreq } from './sound-rt';
 import { readSpriteFile } from '../sprites';
-import { foldConst, parse, UBError, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
+import { foldConst, parse, UBError, type CmdOp, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
+import { LIB_FOR, LIB_NAMES, libRoutines } from './lib';
 
 export interface CompileResult {
   /** the .prg file: load address then bytes */
@@ -37,6 +38,10 @@ export interface CompileResult {
   labels: { addr: number; name: string }[];
   /** things that are allowed but probably mistakes */
   warnings: UBError[];
+  /** the program draws on the bitmap ($2000-$3FFF) */
+  bitmap?: boolean;
+  /** internal: the code reaches the bitmap, so it must be built again at $4000 */
+  needsMove?: boolean;
 }
 
 const ORG = 0x0801;
@@ -60,9 +65,32 @@ export function compile(src: string, opts: CompileOptions = {}): CompileResult {
 
 /** Compile a program that's already been read (a project checks it first). */
 export function compileProgram(prog: Program, opts: CompileOptions = {}): CompileResult {
-  const first = new Gen(prog, false, opts).run();
+  prog = withLibrary(prog);
+  let first = new Gen(prog, false, opts).run();
+  // too big to fit below a bitmap at $2000: the code goes at $4000 (a loader moves it there)
+  if (first.needsMove) {
+    prog = { ...prog, codeAt: { addr: 0x4000, line: 1, col: 1 } };
+    first = new Gen(prog, false, opts).run();
+  }
   // reaching under the BASIC ROM: build again with BASIC switched off while running
   return first.end > 0xa000 && first.start < 0xc000 ? new Gen(prog, true, opts).run() : first;
+}
+
+/** Add the library procedures (line, circle, fill...) the program needs. */
+function withLibrary(prog: Program): Program {
+  const lib = libRoutines();
+  const need = new Set<string>();
+  const look = (body: Stmt[]) => walk(body, (s) => {
+    const name = s.k === 'cmd' ? LIB_FOR[s.op] : s.k === 'call' && s.name.startsWith('ub_') ? s.name : undefined;
+    if (!name || need.has(name)) return;
+    need.add(name);
+    const r = lib.find((x) => x.name === name);
+    if (r) look(r.body);
+  });
+  look(prog.main);
+  prog.routines.forEach((r) => look(r.body));
+  const add = lib.filter((r) => need.has(r.name) && !prog.routines.some((u) => u.name === r.name));
+  return add.length ? { ...prog, routines: [...prog.routines, ...add] } : prog;
 }
 
 /** A value that needs no work to reach: a fixed number or a variable's address. */
@@ -96,6 +124,10 @@ class Gen {
   /** the frames were placed at $0840, before the code */
   private early = false;
   private usesSound = false;
+  /** draws on the bitmap; changes the screen (put back at the end) */
+  private usesBitmap = false;
+  private needsMove = false;
+  private usesDisplay = false;
   /** note tables for play, emitted with the text */
   private tunes: { label: string; bytes: number[] }[] = [];
 
@@ -128,6 +160,7 @@ class Gen {
     for (const info of this.routines.values()) this.routine(info);
     a.label('__end');
     if (this.usesSprites || this.usesSound) a.op('JSR', 'abs', this.use('irqoff'));
+    if (this.usesBitmap || this.usesDisplay) { this.use('textreset'); a.bss('rt_wasbm', 1); a.op('JSR', 'abs', 'rt_textreset'); }
     if (this.usesSound) {
       // let every voice go (release) so nothing hangs on after the program
       for (let v = 0; v < 3; v++) { a.op('LDA', 'abs', { l: 'rt_vctl', off: v }); a.op('AND', 'imm', 0xfe); a.op('STA', 'abs', 0xd404 + v * 7); }
@@ -149,6 +182,15 @@ class Gen {
     const spr = this.usesSprites ? this.placeFrames() : undefined;
     const end = a.link();
     const at: Pos = this.prog.codeAt ?? { line: 1, col: 1 };
+    if (this.usesBitmap) {
+      // the bitmap is at $2000-$3FFF: too big to fit below it, the code moves to $4000
+      if (!this.prog.codeAt && (end > 0x2000 || this.needsMove)) {
+        return { prg: new Uint8Array(0), start: this.org, codeEnd, end, image: new Uint8Array(0), loaderEnd: 0, basicOff: this.basicOff, lineMap: [], labels: [], warnings: [], needsMove: true };
+      }
+      if (this.org < 0x4000 && end > 0x2000) {
+        this.err(`The bitmap uses $2000-$3FFF, but the program reaches ${hex4(Math.max(this.org, 0x2000))}. Use "code at $4000" (or leave "code at" out: then it moves by itself)`, at);
+      }
+    }
     if (end > 0xd000) {
       this.err(`The program is too big: with its variables it reaches ${hex4(end)}, past $CFFF where the I/O chips start. ` +
         (this.prog.codeAt ? 'Put it lower with "code at", or make it smaller' : 'Make it smaller'), at);
@@ -164,10 +206,10 @@ class Gen {
     let loaderEnd = 0;
     if (!this.prog.codeAt) file = a.out;
     else {
-      const m = this.loader(image.length);
+      const m = this.loader(image.length, spr?.before ? (l) => { while (l.pc < spr.from) l.bytes(0); this.frameBytes(l); } : undefined);
       loaderEnd = m.pc;
       m.bytes(...image);
-      if (spr?.inLoader) { while (m.pc < spr.from) m.bytes(0); this.frameBytes(m); }
+      if (spr?.inLoader && !spr.before) { while (m.pc < spr.from) m.bytes(0); this.frameBytes(m); }
       m.link();
       file = m.out;
     }
@@ -180,7 +222,7 @@ class Gen {
       if (n) labels.push({ addr, name: n });
     }
     return {
-      prg, start: this.org, codeEnd, end, image, loaderEnd, basicOff: this.basicOff, lineMap: this.lineMap, labels, warnings: this.warnings,
+      prg, start: this.org, codeEnd, end, image, loaderEnd, basicOff: this.basicOff, lineMap: this.lineMap, labels, warnings: this.warnings, bitmap: this.usesBitmap,
       sprites: spr && spr.to > spr.from ? { from: spr.from, to: spr.to } : undefined,
     };
   }
@@ -190,12 +232,29 @@ class Gen {
    * VIC-II sees the character ROM there). Normally right after the code; with code at $4000 or
    * higher, after the loader in low memory. Also emits the frame number -> pointer table.
    */
-  private placeFrames(): { from: number; to: number; inLoader: boolean } {
+  private placeFrames(): { from: number; to: number; inLoader: boolean; before?: boolean } {
     const a = this.a;
     const list = [...this.frames.keys()].sort((x, y) => x - y);
     const count = (list.length ? list[list.length - 1] : 0) + 1;
     const size = list.length * 64;
     const inLoader = !!this.prog.codeAt && this.org >= 0x4000;
+    const table = (base: number) => {
+      a.label('rt_frames');
+      for (let f = 0; f < count; f++) { const i = list.indexOf(f); a.bytes(i < 0 ? (list.length ? (base >> 6) : 0) : (base >> 6) + i); }
+      this.names.set('rt_frames', 'frame table');
+    };
+    if (this.usesBitmap && !this.early && size) {
+      // the bitmap has $2000-$3FFF: the pictures go between the loader and the code it moves
+      if (!this.prog.codeAt) { this.needsMove = true; table(EARLY_FRAMES); return { from: 0, to: 0, inLoader: false }; }
+      if (inLoader) {
+        const base = (this.loader(0).pc + 63) & ~63;
+        if (base + size > 0x1000) {
+          this.err(`With a bitmap, sprite pictures must fit in $${base.toString(16).toUpperCase()}-$0FFF (${(0x1000 - base) >> 6} frames); this program has ${list.length}`, this.prog.codeAt);
+        }
+        table(base);
+        return { from: base, to: base + size, inLoader: true, before: true };
+      }
+    }
     if (this.early) {
       a.label('rt_frames');
       for (let f = 0; f < count; f++) { const i = list.indexOf(f); a.bytes((EARLY_FRAMES >> 6) + Math.max(0, i)); }
@@ -223,7 +282,7 @@ class Gen {
   }
 
   /** "code at": BASIC line + a loader that copies the code (placed after it) to its address and starts it. */
-  private loader(len: number): Asm {
+  private loader(len: number, before?: (m: Asm) => void): Asm {
     const m = new Asm(ORG);
     m.bytes(...STUB);
     if (this.basicOff) { m.op('LDA', 'imm', 0x36); m.op('STA', 'zp', 0x01); }
@@ -245,6 +304,7 @@ class Gen {
     m.op('JSR', 'abs', this.org);
     if (this.basicOff) { m.op('LDA', 'imm', 0x37); m.op('STA', 'zp', 0x01); }
     m.op('RTS');
+    before?.(m);
     m.label('payload');
     return m;
   }
@@ -258,7 +318,7 @@ class Gen {
       const params = r.params.map((p) => p.name);
       if (new Set(params).size !== params.length) this.err(`"${r.name}" has two parameters with the same name`, r);
       const info: RInfo = { r, label: 'r_' + r.name, params, locals: new Set(), shared: new Set(), calls: [] };
-      this.names.set(info.label, r.name);
+      this.names.set(info.label, LIB_NAMES[r.name] ?? r.name);
       this.routines.set(r.name, info);
     }
     const scan = (body: Stmt[], info: RInfo | null) => walk(body, (s) => {
@@ -290,7 +350,15 @@ class Gen {
     };
     const spriteKinds = new Set(['spriteOnOff', 'spriteSet', 'spriteDefine', 'includeSprites', 'move', 'stopSprite', 'waitSprite', 'animate']);
     const soundKinds = new Set(['volume', 'voiceGate', 'voiceSet', 'play', 'stopMusic', 'waitMusic', 'sound', 'filter']);
+    const bitmapOps = new Set<CmdOp>(['plot', 'unplot', 'line', 'box', 'fbox', 'circle', 'bclear']);
+    const displayOps = new Set<CmdOp>(['mode', 'scrollx', 'scrolly', 'columns', 'rows', 'screen']);
     const look = (body: Stmt[]) => walk(body, (s) => {
+      if (s.k === 'cmd') {
+        if (bitmapOps.has(s.op)) this.usesBitmap = true;
+        if (s.op === 'mode') { const m = foldConst(s.args[0]); if (m === undefined || m >= 3) this.usesBitmap = true; }
+        if (displayOps.has(s.op)) this.usesDisplay = true;
+      }
+      walkExprs(s, (e) => { if (e.k === 'call' && e.name === 'point') this.usesBitmap = true; });
       if (spriteKinds.has(s.k)) this.usesSprites = true;
       if (soundKinds.has(s.k)) this.usesSound = true;
       walkExprs(s, (e) => { if (e.k === 'sprite' || e.k === 'hits' || e.k === 'bghit') this.usesSprites = true; });
@@ -354,6 +422,7 @@ class Gen {
     a.label(d);
     a.op('TSX'); a.op('STX', 'abs', '__sp');
     if (usesRandom(this.prog)) { this.used.add('randomize'); a.op('JSR', 'abs', 'rt_randomize'); }
+    if (this.usesBitmap) { a.bss('rt_pen', 1); a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_pen'); }
     if (this.usesSprites) {
       // every sprite starts showing the first frame
       this.use('sprframe');
@@ -625,6 +694,11 @@ class Gen {
         return;
       }
       case 'rnd': this.ev(args[0]); this.jsr('rnd'); return;
+      case 'char': this.toArgs(args); this.jsr('getchar'); return;
+      case 'charcolour': case 'charcolor': this.toArgs(args); this.jsr('getcolour'); return;
+      case 'point': this.toArgs(args); a.bss('rt_pmode', 1); a.op('LDA', 'imm', 2); a.op('STA', 'abs', 'rt_pmode'); this.jsr('plot'); return;
+      case 'raster': a.op('LDA', 'abs', 0xd011); a.op('ROL', 'acc'); a.op('LDA', 'imm', 0); a.op('ROL', 'acc'); a.op('TAX'); a.op('LDA', 'abs', 0xd012); return;
+      case 'timer': a.op('SEI'); a.op('LDA', 'zp', 0xa2); a.op('LDX', 'zp', 0xa1); a.op('CLI'); return;
       case 'random': // a + rnd(b - a + 1)
         this.ev(bin('+', rnd(bin('+', bin('-', args[1], args[0]), num(1))), args[0]));
         return;
@@ -713,7 +787,7 @@ class Gen {
 
   private stmt(s: Stmt): void {
     const a = this.a;
-    this.lineMap.push({ line: s.line, addr: a.pc });
+    if (!this.cur?.r.lib) this.lineMap.push({ line: s.line, addr: a.pc });
     switch (s.k) {
       case 'assign': {
         if (s.target.idx) {
@@ -927,11 +1001,92 @@ class Gen {
         return this.spriteStmt(s);
       case 'volume': case 'voiceGate': case 'voiceSet': case 'play': case 'stopMusic': case 'waitMusic': case 'sound': case 'filter':
         return this.soundStmt(s);
+      case 'cmd': return this.cmdStmt(s);
+    }
+  }
+
+  // ------------------------------------------------------------ screen, graphics, raster, memory
+  /** Values into the argument slots rt_av (through the stack when working one out could use the slots). */
+  private toArgs(args: Expr[]): void {
+    const a = this.a;
+    a.bss('rt_av', 12);
+    let calls = false;
+    for (const x of args) walkExpr(x, (e) => { if (e.k === 'call') calls = true; });
+    if (!calls) {
+      args.forEach((x, i) => { this.ev(x); a.op('STA', 'abs', { l: 'rt_av', off: i * 2 }); a.op('STX', 'abs', { l: 'rt_av', off: i * 2 + 1 }); });
+      return;
+    }
+    for (const x of args) { this.ev(x); a.op('PHA'); a.op('TXA'); a.op('PHA'); }
+    for (let i = args.length - 1; i >= 0; i--) {
+      a.op('PLA'); a.op('STA', 'abs', { l: 'rt_av', off: i * 2 + 1 }); a.op('PLA'); a.op('STA', 'abs', { l: 'rt_av', off: i * 2 });
+    }
+  }
+
+  private cmdStmt(s: Stmt & { k: 'cmd' }): void {
+    const a = this.a;
+    const c = (i: number) => foldConst(s.args[i]);
+    const lib = LIB_FOR[s.op];
+    if (lib) { this.callRoutine(this.routines.get(lib)!, s.args, s); return; }
+    switch (s.op) {
+      case 'setchar': case 'setcolour': this.toArgs(s.args); this.jsr(s.op); return;
+      case 'reverse': a.op('LDA', 'imm', c(0) ? 18 : 146); a.op('JSR', 'abs', CHROUT); return;
+      case 'screen':
+        a.op('LDA', 'abs', 0xd011); a.op('AND', 'imm', 0x6f); if (c(0)) a.op('ORA', 'imm', 0x10); a.op('STA', 'abs', 0xd011);
+        return;
+      case 'charset':
+        a.op('LDA', 'abs', 0xd018); a.op('AND', 'imm', 0xfd); if (c(0)) a.op('ORA', 'imm', 2); a.op('STA', 'abs', 0xd018);
+        return;
+      case 'mode': {
+        const m = c(0);
+        if (m !== undefined && (m < 0 || m > 4)) this.err('The modes are M_TEXT, M_MULTICOLOUR_TEXT, M_EXTENDED, M_BITMAP and M_MULTICOLOUR_BITMAP', s.args[0]);
+        this.ev(s.args[0]); this.jsr('mode');
+        return;
+      }
+      case 'pen': {
+        const v = c(0);
+        if (v !== undefined && (v < 0 || v > 15)) this.err('Colours go from 0 to 15', s.args[0]);
+        a.bss('rt_pen', 1); this.ev(s.args[0]); a.op('AND', 'imm', 15); a.op('STA', 'abs', 'rt_pen');
+        return;
+      }
+      case 'plot': case 'unplot':
+        this.toArgs(s.args); a.bss('rt_pmode', 1); a.op('LDA', 'imm', s.op === 'plot' ? 0 : 1); a.op('STA', 'abs', 'rt_pmode'); this.jsr('plot');
+        return;
+      case 'bclear': this.jsr('bclear'); return;
+      case 'waitRaster': {
+        const v = c(0);
+        if (v !== undefined && (v < 0 || v > 311)) this.err('Raster lines go from 0 to 311 (0 to 262 on an NTSC C64)', s.args[0]);
+        this.ev(s.args[0]); this.jsr('wraster');
+        return;
+      }
+      case 'scrollx': case 'scrolly': {
+        const v = c(0);
+        if (v !== undefined && (v < 0 || v > 7)) this.err('Fine scrolling goes from 0 to 7 pixels', s.args[0]);
+        const reg = s.op === 'scrollx' ? 0xd016 : 0xd011;
+        this.ev(s.args[0]); a.op('AND', 'imm', 7); a.op('STA', 'zp', T4);
+        a.op('LDA', 'abs', reg); a.op('AND', 'imm', s.op === 'scrollx' ? 0xf8 : 0x78); a.op('ORA', 'zp', T4); a.op('STA', 'abs', reg);
+        return;
+      }
+      case 'columns':
+        a.op('LDA', 'abs', 0xd016); a.op('AND', 'imm', 0xf7); if (c(0) === 40) a.op('ORA', 'imm', 8); a.op('STA', 'abs', 0xd016);
+        return;
+      case 'rows':
+        a.op('LDA', 'abs', 0xd011); a.op('AND', 'imm', 0x77); if (c(0) === 25) a.op('ORA', 'imm', 8); a.op('STA', 'abs', 0xd011);
+        return;
+      case 'resetTimer':
+        a.op('SEI'); a.op('LDA', 'imm', 0); a.op('STA', 'zp', 0xa0); a.op('STA', 'zp', 0xa1); a.op('STA', 'zp', 0xa2); a.op('CLI');
+        return;
+      case 'copy': case 'fillmem': this.toArgs(s.args); this.jsr(s.op); return;
+      case 'sys': {
+        const at = c(0);
+        if (at !== undefined) { a.op('JSR', 'abs', at & 0xffff); return; }
+        this.ev(s.args[0]); a.op('STA', 'abs', { l: this.use('sys'), off: 1 }); a.op('STX', 'abs', { l: 'rt_sys', off: 2 }); a.op('JSR', 'abs', 'rt_sys');
+        return;
+      }
     }
   }
 
   /** the code after a block's body (loop counting, jumping back) belongs to its closing line */
-  private endOf(s: Pos): void { if (s.endLine) this.lineMap.push({ line: s.endLine, addr: this.a.pc }); }
+  private endOf(s: Pos): void { if (s.endLine && !this.cur?.r.lib) this.lineMap.push({ line: s.endLine, addr: this.a.pc }); }
 
   // ------------------------------------------------------------ sprites and input
   /** A fixed sprite number (0-7), or null when it's worked out while running. */
@@ -1270,7 +1425,7 @@ class Gen {
     const a = this.a;
     this.cur = info;
     a.label(info.label);
-    this.lineMap.push({ line: info.r.line, addr: a.pc });
+    if (!info.r.lib) this.lineMap.push({ line: info.r.line, addr: a.pc });
     // locals start at 0 on every call
     for (const n of info.locals) { const l = this.slot(`l_${info.r.name}_${n}`, `${info.r.name}.${n}`); a.op('LDA', 'imm', 0); a.op('STA', 'abs', l); a.op('STA', 'abs', { l, off: 1 }); }
     this.block(info.r.body);
@@ -1320,6 +1475,7 @@ function exprsOf(s: Stmt): Expr[] {
     case 'voiceGate': return [s.v];
     case 'voiceSet': return [s.v, ...s.e];
     case 'filter': return [s.e, ...(s.v ? [s.v] : [])];
+    case 'cmd': return s.args;
   }
   return [];
 }

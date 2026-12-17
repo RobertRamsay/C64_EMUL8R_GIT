@@ -1,0 +1,50 @@
+// 24 RASTER AND SCROLLING
+//
+// The picture is drawn line by line, 50 times a second, by a beam going
+// down the screen. "raster" is the line it's on now (0-311 on PAL; the
+// text area is lines 51 to 250). "wait raster n" waits for line n.
+// Change a colour right after it and the change starts halfway down
+// the screen: that's how C64 games and demos get colour bars.
+//
+// scroll x n (0-7) moves the whole screen n pixels right: step it 7..0
+// and then move the text one column, and it glides smoothly.
+// columns 38 hides the edges so the moving text doesn't flicker there.
+
+background C_BLACK
+border C_BLACK
+ink C_WHITE
+cls
+print at 8, 2, "RASTER BARS AND SCROLLING"
+print at 10, 4, "PRESS A KEY TO STOP"
+
+// letters come in on the right of row 12 and glide left
+columns 38
+fine = 7
+pos = 0
+
+forever
+  // colour bars: change the border on these lines
+  wait raster 100
+  border C_BLUE
+  wait raster 110
+  border C_LIGHT_BLUE
+  wait raster 120
+  border C_CYAN
+  wait raster 130
+  border C_BLACK
+
+  // smooth scroll: 7, 6, ... 0 pixels, then shift the row one column left
+  scroll x fine
+  fine = fine - 1
+  if fine < 0 then
+    fine = 7
+    // the characters (screen memory at 1024) and their colours (colour memory at 55296)
+    copy 1024 + 12 * 40 + 1 to 1024 + 12 * 40 length 39
+    copy 55296 + 12 * 40 + 1 to 55296 + 12 * 40 length 39
+    char(39, 12) = 1 + pos mod 26
+    charcolour(39, 12) = 1 + pos mod 15
+    pos = pos + 1
+  end if
+
+  if key then exit
+end forever

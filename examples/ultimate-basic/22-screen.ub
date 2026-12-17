@@ -1,0 +1,48 @@
+// 22 THE TEXT SCREEN: CHARACTERS, COLOURS, BLOCKS, TIMING
+//
+// The text screen is 40 columns (x 0-39) by 25 rows (y 0-24).
+// Each place holds a character (a screen code) and a colour.
+//   char(x, y) = code        puts a character there; char(x, y) reads it
+//   charcolour(x, y) = c     colours it; charcolour(x, y) reads the colour
+//   fill x, y, w, h, code, colour   fills a block
+// Screen codes: 1-26 are A-Z, 81 is a ball, 160 is a solid block.
+
+background C_BLACK
+border C_DARK_GREY
+cls
+
+// a frame of solid blocks round a box
+fill 4, 3, 32, 12, 160, C_BLUE
+fill 5, 4, 30, 10, 32, C_WHITE
+
+// one ball, then read back what's there
+char(20, 8) = 81
+charcolour(20, 8) = C_YELLOW
+print at 6, 5, "THE BALL IS CODE "; char(20, 8)
+print at 6, 6, "ITS COLOUR IS "; charcolour(20, 8)
+
+// reverse prints with the colours swapped
+print at 6, 11, "";
+reverse on
+print " PRESS A KEY ";
+reverse off
+
+// timer counts 60 a second: how long until a key?
+reset timer
+wait key
+print at 6, 12, "THAT TOOK "; timer / 60; " SECONDS"
+
+// copy: the whole box moves down 8 rows in one go (40 bytes a row)
+copy 1024 + 3 * 40 to 1024 + 15 * 40 length 6 * 40
+
+// charset lower shows small letters as well as capitals
+charset lower
+print at 0, 23, "Charset lower: small letters too"
+wait 2 seconds
+charset upper
+
+// screen off blanks the picture: only the border shows
+screen off
+wait 1 seconds
+screen on
+print at 0, 24, "THE END";

@@ -155,10 +155,17 @@ export type Stmt = Pos & (
   | { k: 'waitMusic' }
   | { k: 'sound'; effect: string }
   | { k: 'filter'; prop: 'cutoff' | 'resonance' | 'type' | 'voice'; v?: Expr; e: Expr }
+  /** screen, graphics, raster and memory commands: what they do is in codegen (CMD_ARGS says how many values) */
+  | { k: 'cmd'; op: CmdOp; args: Expr[] }
 );
 
+export type CmdOp = 'setchar' | 'setcolour' | 'fill' | 'reverse' | 'screen' | 'charset' | 'mode' | 'pen' | 'plot' | 'unplot'
+  | 'line' | 'box' | 'fbox' | 'circle' | 'bclear' | 'waitRaster' | 'scrollx' | 'scrolly' | 'columns' | 'rows' | 'resetTimer'
+  | 'copy' | 'fillmem' | 'sys';
+
 export interface Param { name: string; def?: Expr }
-export interface Routine extends Pos { name: string; isFunction: boolean; params: Param[]; body: Stmt[] }
+/** lib: part of the built-in library (written in Ultimate BASIC), not the user's program */
+export interface Routine extends Pos { name: string; isFunction: boolean; params: Param[]; body: Stmt[]; lib?: boolean }
 export interface Program { main: Stmt[]; routines: Routine[]; /** where the machine code goes (code at $C000) */ codeAt?: { addr: number } & Pos }
 
 import { EFFECT_NAMES, parseNote } from './sound-rt';
@@ -174,7 +181,11 @@ export const COLOURS: Record<string, number> = {
 export const BUILTINS: Record<string, [number, number]> = {
   abs: [1, 1], sgn: [1, 1], min: [2, 2], max: [2, 2], hi: [1, 1], lo: [1, 1], peek: [1, 1], peekw: [1, 1],
   rnd: [1, 1], random: [2, 2], chance: [1, 1], choose: [1, 255], keydown: [1, 1],
+  char: [2, 2], charcolour: [2, 2], charcolor: [2, 2], point: [2, 2],
 };
+
+/** Values read without brackets. */
+export const READINGS = ['raster', 'timer'];
 
 /** Named values with a prefix: W_ waveforms, F_ filter types, E_ sprite edge rules, K_ keys (their PETSCII code). */
 export const NAMED: Record<string, number> = {
@@ -184,6 +195,7 @@ export const NAMED: Record<string, number> = {
   k_space: 32, k_return: 13, k_f1: 133, k_f3: 134, k_f5: 135, k_f7: 136, k_f2: 137, k_f4: 138, k_f6: 139, k_f8: 140,
   k_up: 145, k_down: 17, k_left: 157, k_right: 29, k_delete: 20, k_home: 19, k_stop: 3,
   k_plus: 43, k_minus: 45, k_comma: 44, k_period: 46, k_colon: 58, k_semicolon: 59, k_equals: 61, k_at: 64,
+  m_text: 0, m_multicolour_text: 1, m_multicolor_text: 1, m_extended: 2, m_bitmap: 3, m_multicolour_bitmap: 4, m_multicolor_bitmap: 4,
   k_star: 42, k_slash: 47, k_pound: 92, k_arrow_left: 95, k_arrow_up: 94,
   // only for keydown(): keys that never arrive as a character
   k_shift: 256, k_ctrl: 257, k_commodore: 258,
@@ -197,8 +209,12 @@ export const RESERVED = new Set([
   'exit', 'continue', 'select', 'case', 'goto', 'gosub', 'return', 'label', 'procedure', 'function', 'call', 'print',
   'cls', 'border', 'background', 'ink', 'poke', 'pokew', 'wait', 'randomize', 'dim', 'const', 'shared',
   'and', 'or', 'xor', 'not', 'mod', 'rem', 'sprite', 'move', 'animate', 'joy', 'key', 'include',
-  'volume', 'voice', 'play', 'sound', 'filter', ...Object.keys(BUILTINS),
+  'volume', 'voice', 'play', 'sound', 'filter', ...Object.keys(BUILTINS), ...READINGS,
 ]);
+
+/** Command words that still work as variable names (a command when not followed by = or "("). */
+export const COMMAND_WORDS = new Set(['fill', 'reverse', 'screen', 'charset', 'mode', 'pen', 'plot', 'unplot', 'line', 'box', 'filled', 'circle',
+  'bitmap', 'scroll', 'columns', 'rows', 'reset', 'copy', 'sys']);
 
 // ------------------------------------------------------------------ parser
 
@@ -605,6 +621,7 @@ class Parser {
         if (this.acceptId('fire')) return { ...at, k: 'waitFire', port: this.bracketed('a joystick port (1 or 2)') };
         if (this.acceptId('sprite')) return { ...at, k: 'waitSprite', n: this.expr() };
         if (this.acceptId('music')) return { ...at, k: 'waitMusic' };
+        if (this.acceptId('raster')) return { ...at, k: 'cmd', op: 'waitRaster', args: [this.expr()] };
         const n = this.expr();
         if (this.acceptId('seconds') || this.acceptId('second')) return { ...at, k: 'waitSeconds', n };
         if (this.acceptId('frames') || this.acceptId('frame')) return { ...at, k: 'waitFrames', n };
@@ -687,6 +704,10 @@ class Parser {
       }
       // eslint-disable-next-line no-fallthrough
       case 'asm': this.err('"asm" blocks come in a later version');
+    }
+    if ((COMMAND_WORDS.has(w) && !this.isOp('=', this.peek()) && !this.isOp('(', this.peek())) || ((w === 'char' || w === 'charcolour' || w === 'charcolor') && this.isOp('(', this.peek()))) {
+      const c = this.command(w);
+      if (c) return { ...at, ...c };
     }
     if (w === 'else' || w === 'next' || w === 'until' || w === 'case') this.err(`"${w}" without a matching start`);
     if (RESERVED.has(w) && !BUILTINS[w]) this.err(`"${w}" can't start a line`);
@@ -774,6 +795,80 @@ class Parser {
   }
 
   /** "(value)" */
+  /** Screen, graphics, raster and memory commands. */
+  private command(w: string): { k: 'cmd'; op: CmdOp; args: Expr[] } | null {
+    const cmd = (op: CmdOp, args: Expr[]) => ({ k: 'cmd' as const, op, args });
+    const num = (v: number): Expr => ({ line: this.tok.line, col: this.tok.col, k: 'num', v });
+    const onOff = (what: string): Expr => {
+      if (this.acceptId('on')) return num(1);
+      if (this.acceptId('off')) return num(0);
+      return this.err(`Expected ${what} on or ${what} off`);
+    };
+    const pair = (): Expr[] => { const x = this.expr(); this.expectOp(',', '"," between x and y'); return [x, this.expr()]; };
+    const fixed = (what: string, ok: number[]): Expr => {
+      const t = this.tok;
+      const e = this.expr();
+      const v = foldConst(e);
+      if (v === undefined || !ok.includes(v)) this.err(`${what} is ${ok.join(' or ')}`, t);
+      return e;
+    };
+    this.p++;
+    switch (w) {
+      case 'char': case 'charcolour': case 'charcolor': {
+        this.expectOp('(');
+        const xy = pair();
+        this.expectOp(')');
+        this.expectOp('=', `"=" and the ${w === 'char' ? 'character code' : 'colour'}`);
+        return cmd(w === 'char' ? 'setchar' : 'setcolour', [...xy, this.expr()]);
+      }
+      case 'fill': {
+        if (this.acceptId('memory')) {
+          this.acceptId('at');
+          const addr = this.expr();
+          this.expectId('length');
+          const n = this.expr();
+          this.expectId('with');
+          return cmd('fillmem', [addr, n, this.expr()]);
+        }
+        const args = [this.expr()];
+        for (let i = 0; i < 5; i++) { this.expectOp(',', 'fill x, y, width, height, character, colour'); args.push(this.expr()); }
+        return cmd('fill', args);
+      }
+      case 'reverse': return cmd('reverse', [onOff('reverse')]);
+      case 'screen': return cmd('screen', [onOff('screen')]);
+      case 'charset':
+        if (this.acceptId('upper')) return cmd('charset', [num(0)]);
+        if (this.acceptId('lower')) return cmd('charset', [num(1)]);
+        return this.err('Expected charset upper (capitals and graphics) or charset lower (small and capital letters)');
+      case 'mode': this.acceptOp('='); return cmd('mode', [this.expr()]);
+      case 'pen': this.acceptOp('='); return cmd('pen', [this.expr()]);
+      case 'plot': return cmd('plot', pair());
+      case 'unplot': return cmd('unplot', pair());
+      case 'line': case 'box': { const a = pair(); this.expectId('to'); return cmd(w, [...a, ...pair()]); }
+      case 'filled': { this.expectId('box'); const a = pair(); this.expectId('to'); return cmd('fbox', [...a, ...pair()]); }
+      case 'circle': { const a = pair(); this.expectOp(',', '"," and the radius'); return cmd('circle', [...a, this.expr()]); }
+      case 'bitmap': this.expectId('clear'); return cmd('bclear', []);
+      case 'scroll': {
+        const d = this.acceptId('x') ? 'scrollx' : this.acceptId('y') ? 'scrolly' : this.err('Expected scroll x n or scroll y n (n from 0 to 7)');
+        this.acceptOp('=');
+        return cmd(d, [this.expr()]);
+      }
+      case 'columns': this.acceptOp('='); return cmd('columns', [fixed('The screen width', [38, 40])]);
+      case 'rows': this.acceptOp('='); return cmd('rows', [fixed('The screen height', [24, 25])]);
+      case 'reset': this.expectId('timer'); return cmd('resetTimer', []);
+      case 'copy': {
+        const from = this.expr();
+        this.expectId('to');
+        const to = this.expr();
+        this.expectId('length');
+        return cmd('copy', [from, to, this.expr()]);
+      }
+      case 'sys': return cmd('sys', [this.expr()]);
+    }
+    this.p--;
+    return null;
+  }
+
   private bracketed(what: string): Expr {
     this.expectOp('(', `"(" and ${what}`);
     const e = this.expr();
@@ -919,6 +1014,7 @@ class Parser {
     if (NAMED[w] !== undefined) { this.p++; return { ...at, k: 'num', v: NAMED[w] }; }
     if (w === 'random' && this.isId('seed', this.peek())) { this.p += 2; return { ...at, k: 'seed' }; }
     if (w === 'key') { this.p++; return { ...at, k: 'key' }; }
+    if (READINGS.includes(w)) { this.p++; return { ...at, k: 'call', name: w, args: [] }; }
     if (w === 'joy') {
       this.p++;
       const d = this.tok.t === 'id' ? this.tok.v : '';

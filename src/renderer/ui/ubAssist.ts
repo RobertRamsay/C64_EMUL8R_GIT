@@ -162,7 +162,8 @@ export class UBAssist {
     };
     // what fits here?
     const head = HEADS.has(last2) ? last2 : HEADS.has(last) ? last : '';
-    if (/(border|background|ink|colour[12]?|color[12]?)\s*(\([^)]*\))?\s*=?\s*$/i.test(before) || p.startsWith('c_')) named('c_');
+    if (/(border|background|ink|pen|colour[12]?|color[12]?|charcolou?r\s*\([^)]*\))\s*(\([^)]*\))?\s*=?\s*$/i.test(before) || p.startsWith('c_')) named('c_');
+    else if (/(^|\s)mode\s*=?\s*$/i.test(before) || p.startsWith('m_')) named('m_');
     else if (/wave\s*\([^)]*\)\s*=?\s*$/i.test(before) || p.startsWith('w_')) named('w_');
     else if (/edge\s*\([^)]*\)\s*=?\s*$/i.test(before) || p.startsWith('e_')) named('e_');
     else if (/filter\s+type\s*=?\s*$/i.test(before) || p.startsWith('f_')) named('f_');

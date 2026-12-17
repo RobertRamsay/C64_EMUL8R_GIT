@@ -122,10 +122,10 @@ A small 16-bit generator, a few cycles per number.
 | `print …` / `print at x, y, …` | text |
 | `ink n` | text colour |
 | `reverse on/off` | reversed text |
-| `char(x, y)` / `charcolour(x, y)` | read/write a screen cell / its colour |
+| `char(x, y) = code` / `charcolour(x, y) = c`, `char(x, y)` / `charcolour(x, y)` | write/read a screen cell / its colour (-1 off the screen) |
 | `fill x, y, w, h, char, colour` | fill an area |
-| `charset upper/lower/at addr` | character set |
-| `screen at addr`, `screen on/off` | screen memory, blanking |
+| `charset upper/lower` | character set (`charset at addr`: with `include charset`, 6c) |
+| `screen on/off` | blanking (`screen at addr` later) |
 
 ### Graphics
 | Command | Meaning |
@@ -133,14 +133,14 @@ A small 16-bit generator, a few cycles per number.
 | `mode M_TEXT / M_MULTICOLOUR_TEXT / M_EXTENDED / M_BITMAP / M_MULTICOLOUR_BITMAP` | screen mode |
 | `plot`, `unplot`, `line x1, y1 to x2, y2` | pixels, lines |
 | `box`, `filled box`, `circle x, y, r`, `pen n` | shapes, drawing colour |
-| `bitmap clear`, `load picture "x.koa"` | bitmap helpers |
+| `bitmap clear`, `point(x, y)`, `unplot x, y`, `filled box` | bitmap helpers (pictures: `include picture`, 6c) |
 
 ### Scrolling and raster
 | Command | Meaning |
 |---|---|
-| `scroll x(0..7)` / `scroll y(0..7)` | fine scroll |
+| `scroll x n` / `scroll y n` (0-7) | fine scroll |
 | `columns 38/40`, `rows 24/25` | narrow screen for scrolling |
-| `shift screen left/right/up/down` | move the screen one cell |
+| `shift screen left/right/up/down` | move the screen one cell (later; `copy` does it now) |
 | `wait frame` / `wait frames n` | sync to the refresh (50/s PAL, 60/s NTSC) |
 | `wait raster n`, `raster` | wait for / read the beam line |
 | `on raster n call proc` | raster interrupt (splits, more than 8 sprites) |
@@ -213,7 +213,7 @@ Fractions use a whole part plus a hidden 1/256 part per sprite. At 50 frames/s,
 |---|---|
 | `wait 0.5 seconds`, `timer`, `reset timer` | timing |
 | `peek`, `poke`, `peekw`, `pokew` | raw memory |
-| `copy a to b length n`, `fill memory` | block moves |
+| `copy a to b length n`, `fill memory at a length n with v` | block moves |
 | `vic bank n`, `sys addr`, `memory free` | misc |
 
 ### Disk
@@ -415,6 +415,31 @@ interrupts, disk, Ultimate commands, source-level debugging.
   - Reference window (`ubReference.ts`, Reference button): search, categories, range, chip
     register, example, "Try it" (runs just the example) and "Put in my program", see also.
 - Stage 5, projects and scripts: done (section 6).
+- Stage 6 is in parts: 6a screen and graphics, 6b text variables, 6c includes (charset, picture,
+  map, data, SID), 6d raster interrupts, mouse, paddles, 6e disk, Ultimate features, debugging.
+- Stage 6a, screen and graphics: done.
+  - Text screen: `char(x, y)`, `charcolour(x, y)` (set and read), `fill x, y, w, h, char, colour`,
+    `reverse on/off`, `screen on/off`, `charset upper/lower`.
+  - Graphics: `mode M_TEXT / M_MULTICOLOUR_TEXT / M_EXTENDED / M_BITMAP / M_MULTICOLOUR_BITMAP`,
+    `pen`, `plot`, `unplot`, `point(x, y)`, `line … to …`, `box … to …`, `filled box`,
+    `circle x, y, r`, `bitmap clear`. The bitmap is at $2000-$3FFF with its colours in the
+    screen at $0400 (and colour RAM for multicolour). Hires: the pen colours the pixel's 8x8
+    cell. Multicolour: a pen the cell already has keeps its bit pair, otherwise a free one
+    (still the background colour), otherwise the colour RAM one is replaced.
+    Plot and the screen cells are machine code (`gfx-rt.ts`); line, box, filled box, circle and
+    fill are a small library written in Ultimate BASIC (`lib.ts`), compiled in only when used
+    (`ub_` names, kept out of the line map). Speed: plot about 300 cycles, a line about 600
+    cycles a pixel (a machine-code line would be a later speed-up).
+  - Layout: a program that would reach $2000 is built again with its code at $4000 (the
+    loader moves it), and its sprite pictures go between the loader and the moved code
+    (up to 30); `code at` inside $2000-$3FFF with a bitmap is refused. The memory bar shows
+    the bitmap. At the end of a program that changed the screen, the text screen comes back.
+  - Raster and scrolling: `wait raster n`, `raster`, `scroll x n`, `scroll y n`, `columns 38/40`,
+    `rows 24/25`. Time and memory: `timer` (60 a second), `reset timer`, `copy a to b length n`,
+    `fill memory at a length n with v`, `sys addr`.
+  - The new command words stay usable as variable names (a command only when not followed by
+    `=` or `(`); `raster`, `timer`, `char`, `charcolour` and `point` are reserved.
+  - Examples 22 (text screen), 23 (bitmap), 24 (raster bars and smooth scrolling).
 
 ## 14. Where the code goes (`code at`)
 

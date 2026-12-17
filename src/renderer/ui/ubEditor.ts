@@ -5,7 +5,7 @@
 import type { App } from '../app';
 import { compile } from '../../core/ubasic/codegen';
 import { badScriptName, compileProject, readProject, writeProject, PROJECT_EXT, type Project, type ProjectResult } from '../../core/ubasic/project';
-import { BUILTINS, COLOURS, NAMED, RESERVED, UBError, includedFiles } from '../../core/ubasic/parser';
+import { BUILTINS, COLOURS, COMMAND_WORDS, NAMED, RESERVED, UBError, includedFiles } from '../../core/ubasic/parser';
 import { KERNAL_NAMES, RUNTIME_NOTES } from '../../core/ubasic/runtime';
 import { disassemble } from '../../core/disasm';
 import { btn, dropdown, h, menuItem, toast } from './dom';
@@ -33,6 +33,9 @@ import ex19 from '../../../examples/ultimate-basic/19-music.ub';
 import ex20 from '../../../examples/ultimate-basic/20-game-catch.ub';
 import diceExample from '../../../examples/ultimate-basic/dice.ub';
 import ex21 from '../../../examples/ultimate-basic/21-project-catch.ubp';
+import ex22 from '../../../examples/ultimate-basic/22-screen.ub';
+import ex23 from '../../../examples/ultimate-basic/23-bitmap.ub';
+import ex24 from '../../../examples/ultimate-basic/24-raster-scrolling.ub';
 import rocketBin from '../../../examples/ultimate-basic/rocket.bin';
 
 /** files the bundled examples include (found by name while the program isn't saved) */
@@ -95,6 +98,9 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '20 Game: catch the stars', text: ex20 },
   { name: 'Game: dice roller', text: diceExample },
   { name: '21 Project: the game in scripts', text: ex21, project: true },
+  { name: '22 Text screen: char, fill, timer, copy', text: ex22 },
+  { name: '23 Bitmap graphics: plot, line, box, circle', text: ex23 },
+  { name: '24 Raster bars and smooth scrolling', text: ex24 },
 ];
 
 /** what well-known addresses are, for the machine code view */
@@ -119,7 +125,7 @@ const SWATCH = ['#3a3a3a', '#ffffff', '#68372b', '#70a4b2', '#6f3d86', '#588d43'
 const KEYWORDS = new Set([...RESERVED, 'at', 'times', 'frame', 'frames', 'key', 'seconds', 'second', 'seed', 'stop', 'byref', 'recursive', 'include', 'asm', 'endif', 'wend', 'elseif',
   'speed', 'define', 'sprites', 'music', 'fire', 'edge', 'hit', 'hits', 'moving', 'on', 'off', 'wave', 'envelope', 'pulse', 'note', 'frequency', 'cutoff', 'resonance', 'type',
   'colour1', 'colour2', 'shape', 'multicolour', 'wide', 'tall', 'behind', 'up', 'down', 'left', 'right', 'code',
-  'beep', 'zap', 'explosion', 'pickup', 'jump']);
+  'beep', 'zap', 'explosion', 'pickup', 'jump', ...COMMAND_WORDS, 'clear', 'memory', 'length', 'with', 'upper', 'lower', 'raster', 'timer']);
 
 /** Does this line open a block (so the next line is indented one step further)? One-line forms with ":" don't. */
 function opensBlock(line: string): boolean {
@@ -670,6 +676,7 @@ export class UBEditor {
       { from: r.start, to: r.codeEnd, cls: 'code', what: `your program: ${r.codeEnd - r.start} bytes of machine code` },
       { from: Math.max(r.codeEnd, r.sprites && r.sprites.from >= r.codeEnd ? r.sprites.to : 0), to: r.end, cls: 'vars', what: 'variables' },
       ...(r.sprites ? [{ from: r.sprites.from, to: r.sprites.to, cls: 'spr', what: `sprite pictures: ${(r.sprites.to - r.sprites.from) / 64} frames (the VIC-II reads them here)` }] : []),
+      ...(r.bitmap ? [{ from: 0x2000, to: 0x4000, cls: 'bmp', what: 'the bitmap (8000 bytes of pixels; its colours are in the screen memory)' }] : []),
     ].filter((x) => x.to > x.from);
     // cut the map at every edge and colour each piece by the top-most thing there
     const edges = [...new Set([...fixed, ...used].flatMap((x) => [x.from, x.to]))].sort((a, b) => a - b);

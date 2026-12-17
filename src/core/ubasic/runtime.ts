@@ -5,6 +5,7 @@
 import type { Asm } from './asm';
 import { SPRITE_ROUTINES } from './sprites-rt';
 import { SOUND_ROUTINES } from './sound-rt';
+import { GFX_NOTES, GFX_ROUTINES } from './gfx-rt';
 
 // zero page: BASIC's work areas, free while a compiled program runs
 export const T0 = 0xfb, T1 = 0xfd, T2 = 0x22, T3 = 0x24, T4 = 0x26, PTR = 0x57;
@@ -224,7 +225,7 @@ const ROUTINES: Record<string, Routine> = {
 /** Emit the used routines and everything they need. */
 export function emitRuntime(a: Asm, used: Set<string>): void {
   const all = new Set<string>();
-  const lib: Record<string, Routine> = { ...ROUTINES, ...SPRITE_ROUTINES, ...SOUND_ROUTINES };
+  const lib: Record<string, Routine> = { ...ROUTINES, ...SPRITE_ROUTINES, ...SOUND_ROUTINES, ...GFX_ROUTINES };
   const add = (n: string) => {
     if (all.has(n)) return;
     const r = lib[n];
@@ -251,6 +252,7 @@ export const RUNTIME_NOTES: Record<string, string> = {
   sdrift: 'starts or stops drifting', shit: 'has the sprite touched another?', sbghit: 'has the sprite touched the background?',
   sedgehit: 'did the sprite reach the edge?', sndinit: 'sets up the SID', sndvol: 'sets volume and filter type', sndframe: 'plays the music and effects',
   effect: 'starts a sound effect', mget: 'reads a note', sprframe: 'moves and animates the sprites', shits: 'are these two sprites touching?', wfire: 'waits for fire', udiv24: 'divides big numbers',
+  ...GFX_NOTES,
 };
 
 /** Names of the KERNAL routines programs call. */

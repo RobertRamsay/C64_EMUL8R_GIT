@@ -619,3 +619,4 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-quick-row.sel { background: rgba(108, 94, 181, .5); }
 .ub-quick-row b { font-family: var(--mono); font-weight: 500; }
 .ub-quick-row span { color: var(--muted); font-size: 12px; }
+.ub-mem-bar .bmp { background: #3f8fbf; }
