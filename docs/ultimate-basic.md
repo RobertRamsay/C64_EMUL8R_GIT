@@ -1,6 +1,6 @@
 # Ultimate BASIC — design proposal
 
-Working name. Status (2026-12-17): stages 1-3 built (compiler, editor, sprites/input/sound); see section 13.
+Working name. Status (2026-12-17): stages 1-4 built (compiler, editor, sprites/input/sound, suggestions and reference); see section 13.
 
 A BASIC for the C64 that reads as close to plain English as possible and
 turns the hardware registers into simple words: `border C_WHITE`,
@@ -380,6 +380,19 @@ interrupts, disk, Ultimate commands, source-level debugging.
     `filter voice(v) on/off`.
   - Examples 13-20, including a complete game (catch the stars).
 - Not yet: mouse and paddles, `play sid`, `sid2`, other kinds of `include`, text variables.
+- Stage 4, suggestions and reference: done. One catalogue (`src/core/ubasic/catalogue.ts`,
+  about 200 entries, every example compiles in the tests) feeds all of it:
+  - Suggestions while typing (`src/renderer/ui/ubAssist.ts`), with the syntax and description
+    beside them; Tab or Enter puts it in, Esc closes, Ctrl+Space asks. They follow the words
+    before the cursor: after `sprite ` the sprite commands, after `border =` the `C_` colours
+    (with swatches), `wave(v) =` gives `W_`, `edge(n) =` `E_`, `keydown(` `K_`, `sound ` the
+    effects. Your own variables, functions and labels are offered too.
+  - Templates with Tab stops: `move sprite ${1:0} to ...` selects each value in turn.
+  - Hint line under the code: the syntax of the command on the cursor's line, with the value
+    being typed in bold inside brackets.
+  - Hover help after half a second; F1 opens the word's page in the reference.
+  - Reference window (`ubReference.ts`, Reference button): search, categories, range, chip
+    register, example, "Try it" (runs just the example) and "Put in my program", see also.
 
 ## 14. Where the code goes (`code at`)
 

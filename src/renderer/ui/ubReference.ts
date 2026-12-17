@@ -1,0 +1,121 @@
+// The Ultimate BASIC command reference: every command, function and named
+// value with what it does, its range, the chip register behind it and an
+// example you can put in your program or try straight away. Searchable,
+// by category. The same catalogue feeds the suggestions while typing.
+
+import { CATALOGUE, CATEGORIES, type Category, type Entry } from '../../core/ubasic/catalogue';
+import { btn, h } from './dom';
+
+const SWATCH = ['#000000', '#ffffff', '#68372b', '#70a4b2', '#6f3d86', '#588d43', '#352879', '#b8c76f',
+  '#6f4f25', '#433900', '#9a6759', '#444444', '#6c6c6c', '#9ad284', '#6c5eb5', '#959595'];
+
+export interface ReferenceActions {
+  /** put text into the program at the cursor */
+  insert(text: string): void;
+  /** compile and run a stand-alone example */
+  tryIt(text: string): void;
+}
+
+let lastCat: Category | 'All' = 'All';
+let lastSearch = '';
+
+/** Open the reference, at `name` if given. */
+export function openReference(actions: ReferenceActions, name?: string): void {
+  document.querySelector('.ub-ref-back')?.remove();
+  let cat: Category | 'All' = name ? 'All' : lastCat;
+  let sel: Entry | undefined = name ? CATALOGUE.find((e) => e.name.toLowerCase() === name.toLowerCase()) : undefined;
+  const search = h('input', { type: 'search', class: 'ub-ref-search', placeholder: 'Search: a word, like "colour", "sprite", "sound" or "random"', spellcheck: 'false' }) as HTMLInputElement;
+  search.value = name ? '' : lastSearch;
+  const nav = h('div', { class: 'modal-nav ub-ref-nav' });
+  const list = h('div', { class: 'ub-ref-list' });
+  const detail = h('div', { class: 'ub-ref-detail' });
+  const count = h('span', { class: 'ub-ref-count' });
+
+  const close = () => { back.remove(); document.removeEventListener('keydown', keys, true); };
+  const matches = (): Entry[] => {
+    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const found = CATALOGUE.filter((e) => (cat === 'All' || e.cat === cat) && words.every((w) => `${e.name} ${e.syntax} ${e.desc} ${e.cat}`.toLowerCase().includes(w)));
+    // names that match come before descriptions that do
+    if (words.length) found.sort((a, b) => Number(!a.name.toLowerCase().includes(words[0])) - Number(!b.name.toLowerCase().includes(words[0])));
+    return found;
+  };
+
+  const drawNav = () => {
+    nav.textContent = '';
+    for (const c of ['All', ...CATEGORIES] as const) {
+      nav.append(h('button', { class: c === cat ? 'active' : '', onClick: () => { cat = c; lastCat = c; drawNav(); drawList(true); } }, c));
+    }
+  };
+
+  let shown: Entry[] = [];
+  const drawList = (pickFirst: boolean) => {
+    shown = matches();
+    list.textContent = '';
+    if (pickFirst || !sel || !shown.includes(sel)) sel = shown[0];
+    let lastCatShown = '';
+    for (const e of shown) {
+      if (cat === 'All' && !search.value.trim() && e.cat !== lastCatShown) { list.append(h('div', { class: 'ub-ref-cat' }, e.cat)); lastCatShown = e.cat; }
+      const row = h('div', { class: 'ub-ref-row' + (e === sel ? ' sel' : ''), onClick: () => { sel = e; drawList(false); } },
+        e.swatch !== undefined ? h('i', { class: 'sw', style: `background:${SWATCH[e.swatch]}` }) : h('i', { class: 'k ' + e.kind }),
+        h('b', {}, e.name));
+      list.append(row);
+      if (e === sel) requestAnimationFrame(() => row.scrollIntoView({ block: 'nearest' }));
+    }
+    count.textContent = `${shown.length} of ${CATALOGUE.length}`;
+    if (!shown.length) list.append(h('div', { class: 'ub-ref-none' }, 'Nothing matches. Try a shorter word.'));
+    drawDetail();
+  };
+
+  const drawDetail = () => {
+    detail.textContent = '';
+    const e = sel;
+    if (!e) return;
+    detail.append(
+      h('div', { class: 'ub-ref-kind' }, `${e.kind === 'command' ? 'Command' : e.kind === 'function' ? 'Function (gives a value)' : 'Named value'} · ${e.cat}`),
+      h('h3', {}, e.name),
+      h('code', { class: 'ub-ref-syntax' }, e.syntax),
+      h('p', {}, e.desc));
+    const facts: [string, string][] = [];
+    if (e.range) facts.push(['Range', e.range]);
+    if (e.reg) facts.push(['Chip', e.reg]);
+    if (facts.length) detail.append(h('dl', {}, ...facts.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])));
+    if (e.example) {
+      const ex = e.example;
+      detail.append(h('div', { class: 'ub-ref-exhead' }, 'Example'), h('pre', { class: 'ub-ref-example' }, ex),
+        h('div', { class: 'ub-ref-actions' },
+          btn('Try it', { icon: 'play', cls: 'small primary', title: 'Run just this example (your program stays as it is)', onClick: () => { close(); actions.tryIt(ex); } }),
+          btn('Put in my program', { cls: 'small', title: 'Add the example at the cursor', onClick: () => { close(); actions.insert(ex.endsWith('\n') ? ex : ex + '\n'); } })));
+    }
+    // others in the same family ("sprite x" -> the other sprite commands)
+    const head = e.name.split(' ')[0];
+    const related = CATALOGUE.filter((o) => o !== e && o.kind !== 'value' && (o.cat === e.cat || o.name.split(' ')[0] === head)).slice(0, 14);
+    if (related.length && e.kind !== 'value') {
+      detail.append(h('div', { class: 'ub-ref-exhead' }, 'See also'),
+        h('div', { class: 'ub-ref-related' }, ...related.map((o) => h('button', { onClick: () => { sel = o; if (!shown.includes(o)) { cat = 'All'; search.value = ''; drawNav(); } drawList(false); } }, o.name))));
+    }
+  };
+
+  const keys = (ev: KeyboardEvent) => {
+    ev.stopPropagation();
+    if (ev.key === 'Escape') { ev.preventDefault(); close(); return; }
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      const i = sel ? shown.indexOf(sel) : -1;
+      const n = Math.max(0, Math.min(shown.length - 1, i + (ev.key === 'ArrowDown' ? 1 : -1)));
+      sel = shown[n];
+      drawList(false);
+    }
+  };
+
+  search.addEventListener('input', () => { lastSearch = search.value; drawList(true); });
+  const back = h('div', { class: 'modal-back ub-ref-back', onMousedown: (ev: MouseEvent) => { if (ev.target === back) close(); } },
+    h('div', { class: 'modal ub-ref' },
+      h('div', { class: 'modal-head' }, h('h2', {}, 'Ultimate BASIC reference'), count, btn('', { icon: 'close', cls: 'icon small', title: 'Close (Esc)', onClick: close })),
+      h('div', { class: 'ub-ref-top' }, search),
+      h('div', { class: 'modal-body' }, nav, list, detail)));
+  document.addEventListener('keydown', keys, true);
+  document.body.append(back);
+  drawNav();
+  drawList(!sel);
+  search.focus();
+}

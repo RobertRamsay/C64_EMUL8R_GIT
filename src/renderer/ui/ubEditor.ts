@@ -8,6 +8,8 @@ import { BUILTINS, COLOURS, NAMED, RESERVED, UBError, includedFiles } from '../.
 import { KERNAL_NAMES, RUNTIME_NOTES } from '../../core/ubasic/runtime';
 import { disassemble } from '../../core/disasm';
 import { btn, dropdown, h, menuItem, toast } from './dom';
+import { UBAssist } from './ubAssist';
+import { openReference } from './ubReference';
 import ex01 from '../../../examples/ultimate-basic/01-hello.ub';
 import ex02 from '../../../examples/ultimate-basic/02-colours.ub';
 import ex03 from '../../../examples/ultimate-basic/03-numbers.ub';
@@ -166,6 +168,7 @@ export class UBEditor {
   private mcEl: HTMLElement;
   private memEl: HTMLElement;
   private mcBtn: HTMLButtonElement;
+  private assist: UBAssist;
   readonly button: HTMLButtonElement;
 
   constructor(private app: App) {
@@ -186,6 +189,8 @@ export class UBEditor {
     // dropdown() wraps the button: put the wrapper in the bar, not the bare button
     const examplesMenu = dropdown(examples, () => EXAMPLES.map((ex) => menuItem(ex.name, () => void this.replace(ex.text, '', ex.name))));
     const resize = h('div', { class: 'ub-resize', title: 'Drag to resize' });
+    const code = h('div', { class: 'ub-code' }, this.pre, this.ta);
+    this.assist = new UBAssist(this.ta, code, () => this.changed(), (name) => this.reference(name));
 
     this.pane.append(
       h('div', { class: 'ub-bar' },
@@ -196,11 +201,13 @@ export class UBEditor {
         btn('Save', { icon: 'save', cls: 'small', title: 'Save (Ctrl+S while typing; Ctrl+Shift+S saves as)', onClick: () => void this.save(false) }),
         btn('Build .prg…', { icon: 'disk', cls: 'small', title: 'Save the compiled program as a .prg that runs on any C64', onClick: () => void this.buildPrg() }),
         examplesMenu,
+        btn('Reference', { icon: 'help', cls: 'small', title: 'Every command, with examples (F1 on a word opens its page)', onClick: () => this.reference() }),
         this.mcBtn,
         this.fileEl,
         h('span', { class: 'tb-spacer' }),
         btn('', { icon: 'close', cls: 'icon small', title: 'Close the editor (Ctrl+E)', onClick: () => this.toggle(false) })),
-      h('div', { class: 'ub-body' }, this.gutter, h('div', { class: 'ub-code' }, this.pre, this.ta)),
+      h('div', { class: 'ub-body' }, this.gutter, code),
+      this.assist.hint,
       this.mcEl,
       this.memEl,
       this.problemsEl,
@@ -467,6 +474,29 @@ export class UBEditor {
     document.getElementById('screen-wrap')?.focus();
   }
 
+  /** The command reference, at a command's page if named. */
+  reference(name?: string): void {
+    openReference({
+      insert: (text) => {
+        this.ta.focus();
+        const v = this.ta.value, pos = this.ta.selectionStart;
+        // at the start of the cursor's line, keeping its indent
+        const ls = v.lastIndexOf('\n', pos - 1) + 1;
+        const indent = /^[ \t]*/.exec(v.slice(ls))![0];
+        this.ta.setSelectionRange(ls, ls);
+        this.insert(text.split('\n').map((l) => (l ? indent + l : l)).join('\n'));
+      },
+      tryIt: (text) => {
+        try {
+          const r = compile(text, { files: new Map(Object.entries(EXAMPLE_FILES)) });
+          this.app.attach('example.prg', r.prg, true);
+          toast('Running the example: your program is unchanged (Ctrl+Enter runs yours again)', false, 3500);
+          document.getElementById('screen-wrap')?.focus();
+        } catch (e) { toast('The example did not compile: ' + (e as Error).message, true, 5000); }
+      },
+    }, name);
+  }
+
   private baseName(): string {
     const p = this.app.settings.ub.path;
     return p ? p.split(/[\\/]/).pop()!.replace(/\.[^.]*$/, '') : 'program';
@@ -558,6 +588,7 @@ export class UBEditor {
   // ------------------------------------------------------------ keys
   private onKey(e: KeyboardEvent): void {
     // F-keys (pause, step, debugger) stay global; everything else belongs to the editor
+    if (this.assist.onKey(e)) { e.stopPropagation(); return; }
     if (/^F\d+$/.test(e.key) && e.key !== 'F5') return;
     e.stopPropagation();
     const ctrl = e.ctrlKey || e.metaKey;

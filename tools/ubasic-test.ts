@@ -8,6 +8,7 @@ import { attachMedia } from '../src/core/loaders';
 import { compile } from '../src/core/ubasic/codegen';
 import { UBError, includedFiles } from '../src/core/ubasic/parser';
 import { noteFreq } from '../src/core/ubasic/sound-rt';
+import { CATALOGUE, entryFor, expandSnippet } from '../src/core/ubasic/catalogue';
 
 const candidates = [process.env.C64_ROMS, 'C:/Program Files (x86)/C64 Dev Machine/vice', 'C:/Program Files/GTK3VICE/', 'C:/Program Files/VICE'].filter(Boolean) as string[];
 const romDir = candidates.find((d) => existsSync(join(d, 'C64', 'kernal')));
@@ -628,6 +629,19 @@ compileError('include needs the file', 'include sprites "nope.spd" at 1', /Can't
 compileError('keydown needs a key name', 'x = keydown(1000)', /key name/);
 compileError('sprite rows too wide', 'sprite define 1\n  .........................\nend define', /at most 24 wide/);
 compileError('unknown sprite setting', 'sprite size(0) = 2', /Unknown sprite setting/);
+
+// ---------------------------------------------------------------- stage 4: the command catalogue
+{
+  const bad: string[] = [];
+  for (const en of CATALOGUE) {
+    if (!en.example) continue;
+    try { compile(en.example); } catch (e) { bad.push(`${en.name}: ${e instanceof UBError ? e.message : String(e)}`); }
+  }
+  check(`every example in the command catalogue compiles (${CATALOGUE.filter((x) => x.example).length} examples)`, bad.length === 0, bad.join('\n'));
+  const sn = expandSnippet('move sprite ${1:0} to ${2:160}, ${3:100}');
+  check('snippets: text and Tab stops', sn.text === 'move sprite 0 to 160, 100' && JSON.stringify(sn.stops) === '[[12,13],[17,20],[22,25]]', JSON.stringify(sn));
+  check('lookup with the word before: "sprite" + "x"', entryFor('x', 'sprite')?.name === 'sprite x' && entryFor('print')?.name === 'print' && entryFor('at', 'print')?.name === 'print at', '');
+}
 
 // ---------------------------------------------------------------- errors
 compileError('unknown colour lists the colours', 'border C_PINK', /no colour called C_PINK.*C_LIGHT_RED/);

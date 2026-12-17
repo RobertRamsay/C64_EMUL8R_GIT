@@ -1,0 +1,202 @@
+// Ultimate BASIC command catalogue: one list that feeds autocomplete, hover
+// help, parameter hints and the command reference, so they never disagree.
+// A test compiles every example in here.
+//
+// name     the words that identify it ("sprite x", "print at"); used for lookup and matching
+// syntax   how it's written, with placeholder names
+// desc     what it does, in plain English
+// snip     what autocomplete inserts: ${1:text} are places Tab jumps through (default: the name)
+
+import { COLOURS, NAMED } from './parser';
+import { EFFECTS } from './sound-rt';
+
+export type Category =
+  | 'Program' | 'Variables and maths' | 'Random numbers' | 'Decisions and loops' | 'Screen and text'
+  | 'Sprites' | 'Sprite movement' | 'Collisions' | 'Input' | 'Sound' | 'Time and memory' | 'Named values';
+
+export const CATEGORIES: Category[] = ['Program', 'Variables and maths', 'Random numbers', 'Decisions and loops', 'Screen and text',
+  'Sprites', 'Sprite movement', 'Collisions', 'Input', 'Sound', 'Time and memory', 'Named values'];
+
+export interface Entry {
+  name: string;
+  syntax: string;
+  desc: string;
+  cat: Category;
+  kind: 'command' | 'function' | 'value';
+  range?: string;
+  reg?: string;
+  example?: string;
+  snip?: string;
+  /** for named values: the colour to show next to it */
+  swatch?: number;
+}
+
+const e = (kind: Entry['kind'], cat: Category, name: string, syntax: string, desc: string, more: Partial<Entry> = {}): Entry =>
+  ({ kind, cat, name, syntax, desc, ...more });
+const cmd = (cat: Category, name: string, syntax: string, desc: string, more: Partial<Entry> = {}) => e('command', cat, name, syntax, desc, more);
+const fn = (cat: Category, name: string, syntax: string, desc: string, more: Partial<Entry> = {}) => e('function', cat, name, syntax, desc, more);
+
+export const CATALOGUE: Entry[] = [
+  // ---------------------------------------------------------------- program
+  cmd('Program', "'", "' comment", 'A comment: notes for people, ignored by the C64. Also // anywhere, ; at the start of a line, or rem.', { example: "' this is a note\nprint \"HI\" // so is this", snip: "' " }),
+  cmd('Program', 'rem', 'rem comment', 'A comment line, as in classic C64 BASIC.', { example: 'rem my first program' }),
+  cmd('Program', 'end', 'end', 'Stops the program; the C64 goes back to READY.', { example: 'print "BYE"\nend' }),
+  cmd('Program', 'procedure', 'procedure name(a, b = 1) … end procedure', 'Gives a piece of code a name, to run it from anywhere with: name 1, 2. Parameters can have a default value. Variables set inside belong to it.', { example: 'procedure hello(n)\n  print "HELLO "; n\nend procedure\nhello 3', snip: 'procedure ${1:name}(${2:a})\n  ${3}\nend procedure' }),
+  cmd('Program', 'function', 'function name(a, b) … return value … end function', 'Like a procedure, but works out a value and gives it back with "return", to use in sums: x = name(1, 2).', { example: 'function double(n)\n  return n * 2\nend function\nprint double(21)', snip: 'function ${1:name}(${2:a})\n  return ${3:a}\nend function' }),
+  cmd('Program', 'return', 'return [value]', 'Leaves a function (giving back the value) or procedure, or comes back from a gosub.', { example: 'function three()\n  return 3\nend function\nprint three()' }),
+  cmd('Program', 'call', 'call name(a, b)', 'Runs a procedure. Writing just: name a, b does the same.', { example: 'procedure beep2()\n  sound beep\nend procedure\ncall beep2()' }),
+  cmd('Program', 'shared', 'shared name, name', 'Inside a function or procedure: use the program\'s own variables with these names instead of new ones.', { example: 'score = 5\nprocedure add()\n  shared score\n  score = score + 1\nend procedure\nadd\nprint score' }),
+  cmd('Program', 'label', 'label name', 'Marks a place in the program for goto and gosub.', { example: 'label top\nprint "ONCE"', snip: 'label ${1:name}' }),
+  cmd('Program', 'goto', 'goto name', 'Jumps to a label.', { example: 'goto skip\nprint "NOT SHOWN"\nlabel skip\nprint "SHOWN"', snip: 'goto ${1:name}' }),
+  cmd('Program', 'gosub', 'gosub name', 'Jumps to a label; "return" comes back to the line after the gosub.', { example: 'gosub greet\nend\nlabel greet\nprint "HI"\nreturn', snip: 'gosub ${1:name}' }),
+  cmd('Program', 'code at', 'code at $C000', 'First line only: where the machine code goes. $0900-$9FFF and $C000-$CFFF are fine; under the BASIC ROM ($A000-$BFFF) is allowed with a warning; lower, I/O ($D000) and KERNAL ($E000) addresses are refused.', { range: '$0900-$CFFF', example: 'code at $C000\nprint "RUNNING AT $C000"', snip: 'code at ${1:$C000}' }),
+  cmd('Program', 'include sprites', 'include sprites "file" at frame', 'Reads sprite pictures from a file (SpritePad .spd, raw 64-byte frames, or a .prg of them) as frames from this number on. The file sits next to the program.', { range: 'frame: 0-255', snip: 'include sprites "${1:ship.spd}" at ${2:20}' }),
+
+  // ---------------------------------------------------------------- variables
+  cmd('Variables and maths', '=', 'name = value', 'Sets a variable: a named box holding a whole number from -32768 to 32767. It exists as soon as it is set (starting at 0).', { range: '-32768 to 32767', example: 'score = 100\nscore = score + 50\nprint score' }),
+  cmd('Variables and maths', 'const', 'const name = value', 'A fixed value with a name. It can\'t change while the program runs.', { example: 'const lives = 3\nprint lives', snip: 'const ${1:name} = ${2:0}' }),
+  cmd('Variables and maths', 'dim', 'dim name(size) / dim name(width, height)', 'Makes an array: many numbers under one name. dim a(10) holds a(0) to a(10).', { range: 'sizes up to 8000', example: 'dim a(10)\na(3) = 7\nprint a(3)', snip: 'dim ${1:name}(${2:10})' }),
+  fn('Variables and maths', 'abs', 'abs(n)', 'The number without its minus sign.', { example: 'print abs(-7)', snip: 'abs(${1:n})' }),
+  fn('Variables and maths', 'sgn', 'sgn(n)', '-1 for a negative number, 0 for 0, 1 for a positive one.', { example: 'print sgn(-7)', snip: 'sgn(${1:n})' }),
+  fn('Variables and maths', 'min', 'min(a, b)', 'The smaller of two numbers.', { example: 'print min(4, 9)', snip: 'min(${1:a}, ${2:b})' }),
+  fn('Variables and maths', 'max', 'max(a, b)', 'The bigger of two numbers.', { example: 'print max(4, 9)', snip: 'max(${1:a}, ${2:b})' }),
+  fn('Variables and maths', 'hi', 'hi(n)', 'The high byte of a number (n / 256).', { example: 'print hi($1234)', snip: 'hi(${1:n})' }),
+  fn('Variables and maths', 'lo', 'lo(n)', 'The low byte of a number (n and 255).', { example: 'print lo($1234)', snip: 'lo(${1:n})' }),
+  e('value', 'Variables and maths', 'mod', 'a mod b', 'The remainder after dividing: 17 mod 5 is 2.', { example: 'print 17 mod 5' }),
+  e('value', 'Variables and maths', 'and', 'a and b', 'Both true (or the bits both numbers have).', { example: 'if 1 < 2 and 3 < 4 then print "BOTH"' }),
+  e('value', 'Variables and maths', 'or', 'a or b', 'Either true (or the bits either number has).', { example: 'if 1 > 2 or 3 < 4 then print "ONE OF THEM"' }),
+  e('value', 'Variables and maths', 'xor', 'a xor b', 'One or the other but not both (bits that differ).', { example: 'print 12 xor 10' }),
+  e('value', 'Variables and maths', 'not', 'not value', 'The opposite: true becomes false and false true.', { example: 'if not 0 then print "TRUE"' }),
+
+  // ---------------------------------------------------------------- random
+  fn('Random numbers', 'rnd', 'rnd(n)', 'A random whole number from 0 to n - 1.', { example: 'print rnd(10)', snip: 'rnd(${1:10})' }),
+  fn('Random numbers', 'random', 'random(a, b)', 'A random whole number from a to b, both included: random(1, 6) is a dice roll.', { example: 'print random(1, 6)', snip: 'random(${1:1}, ${2:6})' }),
+  fn('Random numbers', 'choose', 'choose(a, b, c …)', 'Picks one of the values at random. Numbers, colours or variables.', { example: 'border choose(C_RED, C_GREEN, C_BLUE)', snip: 'choose(${1:a}, ${2:b})' }),
+  fn('Random numbers', 'chance', 'chance(percent)', 'True this many times in a hundred: chance(25) is true about a quarter of the time.', { range: '0-100', example: 'if chance(50) then print "HEADS" else print "TAILS"', snip: 'chance(${1:25})' }),
+  cmd('Random numbers', 'random seed', 'random seed n', 'Starts the random numbers from n: the same seed always gives the same numbers. "random seed" on its own in a sum reads the seed.', { example: 'random seed 1234\nprint rnd(100)', snip: 'random seed ${1:1234}' }),
+  cmd('Random numbers', 'randomize', 'randomize', 'An unpredictable seed. Wait for a key or fire first: people never press it at the same moment twice.', { example: 'wait key\nrandomize\nprint rnd(1000)' }),
+
+  // ---------------------------------------------------------------- decisions and loops
+  cmd('Decisions and loops', 'if', 'if condition then … [else …] / if … else if … else … end if', 'Does something only when the condition is true. On one line everything after "then" is done; or use a block up to "end if".', { example: 'x = 5\nif x > 3 then print "BIG" else print "SMALL"', snip: 'if ${1:x > 0} then\n  ${2}\nend if' }),
+  cmd('Decisions and loops', 'else', 'else / else if condition', 'Inside an if block: what to do otherwise, or another test.', { example: 'x = 2\nif x = 1 then\n  print "ONE"\nelse if x = 2\n  print "TWO"\nelse\n  print "MORE"\nend if' }),
+  cmd('Decisions and loops', 'select', 'select value … case a, b … case else … end select', 'Picks one of many cases by a value.', { example: 'd = 2\nselect d\n  case 1\n    print "ONE"\n  case 2, 3\n    print "TWO OR THREE"\n  case else\n    print "OTHER"\nend select', snip: 'select ${1:x}\n  case ${2:1}\n    ${3}\n  case else\n    \nend select' }),
+  cmd('Decisions and loops', 'for', 'for v = a to b [step s] … next', 'Counts a variable from a to b (in steps of s), doing the lines up to "next" each time.', { example: 'for i = 1 to 5\n  print i\nnext', snip: 'for ${1:i} = ${2:1} to ${3:10}\n  ${4}\nnext' }),
+  cmd('Decisions and loops', 'repeat', 'repeat n … end repeat / repeat … until condition', 'Does the lines n times; or, without a number, until the condition is true (at least once).', { example: 'repeat 3\n  print "HIP"\nend repeat', snip: 'repeat ${1:3}\n  ${2}\nend repeat' }),
+  cmd('Decisions and loops', 'while', 'while condition … end while', 'Does the lines as long as the condition is true (maybe not at all).', { example: 'n = 1\nwhile n < 100\n  n = n * 2\nend while\nprint n', snip: 'while ${1:x < 10}\n  ${2}\nend while' }),
+  cmd('Decisions and loops', 'forever', 'forever … end forever', 'Does the lines for ever, until "exit" (the usual game loop).', { example: 'n = 0\nforever\n  n = n + 1\n  if n = 10 then exit\nend forever', snip: 'forever\n  ${1}\n  wait frame\nend forever' }),
+  cmd('Decisions and loops', 'exit', 'exit', 'Leaves the loop it is in.', { example: 'for i = 1 to 100\n  if i = 5 then exit\nnext' }),
+  cmd('Decisions and loops', 'continue', 'continue', 'Skips the rest of this round of the loop and starts the next.', { example: 'for i = 1 to 6\n  if i mod 2 = 0 then continue\n  print i\nnext' }),
+
+  // ---------------------------------------------------------------- screen and text
+  cmd('Screen and text', 'print', 'print value; value, value', 'Shows text and numbers. ; joins them, , puts a space between; ; at the end stays on the same line.', { example: 'print "SCORE "; 100', snip: 'print "${1:HELLO}"' }),
+  cmd('Screen and text', 'print at', 'print at column, row, value', 'Prints at a place on the screen: columns 0-39, rows 0-24. It doesn\'t move to a new line.', { range: 'column 0-39, row 0-24', example: 'print at 10, 12, "MIDDLE"', snip: 'print at ${1:0}, ${2:0}, "${3:TEXT}"' }),
+  cmd('Screen and text', 'cls', 'cls', 'Clears the screen.', { example: 'cls' }),
+  cmd('Screen and text', 'border', 'border colour', 'The colour of the frame round the screen. Read it back with: border.', { range: '0-15 or C_ colour', reg: '$D020', example: 'border C_RED', snip: 'border ${1:C_BLACK}' }),
+  cmd('Screen and text', 'background', 'background colour / background(n) = colour', 'The colour behind the text. background(1) to background(3) are the extra colours of the multicolour modes.', { range: 'n 0-3, colour 0-15', reg: '$D021-$D024', example: 'background C_BLUE', snip: 'background ${1:C_BLUE}' }),
+  cmd('Screen and text', 'ink', 'ink colour', 'The colour of text printed from now on.', { range: '0-15', reg: '$0286', example: 'ink C_YELLOW\nprint "YELLOW"', snip: 'ink ${1:C_WHITE}' }),
+
+  // ---------------------------------------------------------------- sprites
+  cmd('Sprites', 'sprite define', 'sprite define frame … end define', 'Draws a sprite picture as rows: . see-through, # a pixel (24 wide, up to 21 rows). Multicolour rows are 12 wide with 1, 2, 3 for the three colours.', { range: 'frame 0-255', example: 'sprite define 1\n  ..####..\n  .######.\n  ..####..\nend define', snip: 'sprite define ${1:1}\n  ........................\n  .........######.........\n  ........################\nend define' }),
+  cmd('Sprites', 'sprite on', 'sprite on(n)', 'Shows sprite n.', { range: 'n 0-7', reg: '$D015', example: 'sprite on(0)', snip: 'sprite on(${1:0})' }),
+  cmd('Sprites', 'sprite off', 'sprite off(n)', 'Hides sprite n.', { range: 'n 0-7', reg: '$D015', example: 'sprite off(0)', snip: 'sprite off(${1:0})' }),
+  cmd('Sprites', 'sprite x', 'sprite x(n) = value', 'Where sprite n is across, in screen pixels: 0 is the left edge of the text area, 296 puts it against the right edge. Read it with sprite x(n).', { range: 'n 0-7, about -24 to 343', reg: '$D000-$D00E, $D010', example: 'sprite x(0) = 160', snip: 'sprite x(${1:0}) = ${2:160}' }),
+  cmd('Sprites', 'sprite y', 'sprite y(n) = value', 'Where sprite n is down: 0 is the top of the text area, 179 the bottom.', { range: 'n 0-7, about -21 to 205', reg: '$D001-$D00F', example: 'sprite y(0) = 100', snip: 'sprite y(${1:0}) = ${2:100}' }),
+  cmd('Sprites', 'sprite colour', 'sprite colour(n) = colour', 'The colour of sprite n (its "2" pixels when multicolour).', { range: '0-15', reg: '$D027-$D02E', example: 'sprite colour(0) = C_YELLOW', snip: 'sprite colour(${1:0}) = ${2:C_YELLOW}' }),
+  cmd('Sprites', 'sprite shape', 'sprite shape(n) = frame', 'Which picture sprite n shows (a frame from sprite define or include sprites).', { range: 'frame 0-255', reg: '$07F8-$07FF', example: 'sprite define 1\n  ##\nend define\nsprite shape(0) = 1', snip: 'sprite shape(${1:0}) = ${2:1}' }),
+  cmd('Sprites', 'sprite multicolour', 'sprite multicolour(n) on/off', 'Multicolour mode: pixels twice as wide, three colours.', { reg: '$D01C', example: 'sprite multicolour(0) on', snip: 'sprite multicolour(${1:0}) on' }),
+  cmd('Sprites', 'sprite wide', 'sprite wide(n) on/off', 'Twice as wide.', { reg: '$D01D', example: 'sprite wide(0) on', snip: 'sprite wide(${1:0}) on' }),
+  cmd('Sprites', 'sprite tall', 'sprite tall(n) on/off', 'Twice as tall.', { reg: '$D017', example: 'sprite tall(0) on', snip: 'sprite tall(${1:0}) on' }),
+  cmd('Sprites', 'sprite behind', 'sprite behind(n) on/off', 'The sprite goes behind the text instead of in front.', { reg: '$D01B', example: 'sprite behind(0) on', snip: 'sprite behind(${1:0}) on' }),
+  cmd('Sprites', 'sprite colour1', 'sprite colour1 = colour', 'The "1" colour shared by all multicolour sprites.', { reg: '$D025', example: 'sprite colour1 = C_WHITE', snip: 'sprite colour1 = ${1:C_WHITE}' }),
+  cmd('Sprites', 'sprite colour2', 'sprite colour2 = colour', 'The "3" colour shared by all multicolour sprites.', { reg: '$D026', example: 'sprite colour2 = C_RED', snip: 'sprite colour2 = ${1:C_RED}' }),
+  cmd('Sprites', 'animate sprite', 'animate sprite n frames a to b [speed s] / animate sprite n off', 'Flips sprite n through pictures a to b, one every s frames (normally 4), round and round, by itself.', { example: 'sprite define 1\n  #\nend define\nsprite define 2\n  ##\nend define\nanimate sprite 0 frames 1 to 2 speed 6', snip: 'animate sprite ${1:0} frames ${2:1} to ${3:2} speed ${4:4}' }),
+
+  // ---------------------------------------------------------------- sprite movement
+  cmd('Sprite movement', 'move sprite', 'move sprite n to x, y [speed s]', 'Puts sprite n at x, y now; with speed, glides there by itself at s pixels a frame, in a straight line. Fractions like 0.5 work.', { range: 'speed -127 to 127', example: 'move sprite 0 to 200, 100 speed 2', snip: 'move sprite ${1:0} to ${2:160}, ${3:100} speed ${4:2}' }),
+  cmd('Sprite movement', 'sprite speed x', 'sprite speed x(n) = s', 'Keeps sprite n drifting across by s pixels a frame (negative = left). Fractions like 0.5 work.', { example: 'sprite speed x(0) = 2', snip: 'sprite speed x(${1:0}) = ${2:2}' }),
+  cmd('Sprite movement', 'sprite speed y', 'sprite speed y(n) = s', 'Keeps sprite n drifting down by s pixels a frame (negative = up).', { example: 'sprite speed y(0) = -1.5', snip: 'sprite speed y(${1:0}) = ${2:1}' }),
+  cmd('Sprite movement', 'sprite edge', 'sprite edge(n) = E_STOP / E_WRAP / E_BOUNCE / E_HIDE', 'What a drifting sprite does at the screen edge: stop, come back on the other side, bounce, or disappear. E_NONE lets it carry on.', { example: 'sprite edge(0) = E_BOUNCE', snip: 'sprite edge(${1:0}) = ${2:E_BOUNCE}' }),
+  cmd('Sprite movement', 'wait sprite', 'wait sprite n', 'Waits until sprite n has finished its glide.', { example: 'move sprite 0 to 100, 100 speed 3\nwait sprite 0', snip: 'wait sprite ${1:0}' }),
+  cmd('Sprite movement', 'stop sprite', 'stop sprite n', 'Stops sprite n where it is (glide or drift).', { example: 'stop sprite 0', snip: 'stop sprite ${1:0}' }),
+  fn('Sprite movement', 'sprite moving', 'sprite moving(n)', 'True while sprite n is gliding or drifting.', { example: 'if sprite moving(0) then print "MOVING"', snip: 'sprite moving(${1:0})' }),
+
+  // ---------------------------------------------------------------- collisions
+  fn('Collisions', 'sprite hits', 'sprite hits(a, b)', 'True while sprites a and b touch (checked pixel by pixel by the VIC-II).', { reg: '$D01E', example: 'if sprite hits(0, 1) then sound hit', snip: 'sprite hits(${1:0}, ${2:1})' }),
+  fn('Collisions', 'sprite hit', 'sprite hit(n)', 'Has sprite n touched any other sprite since you last asked?', { reg: '$D01E', example: 'if sprite hit(0) then print "OUCH"', snip: 'sprite hit(${1:0})' }),
+  fn('Collisions', 'background hit', 'background hit(n)', 'Has sprite n touched text or graphics since you last asked?', { reg: '$D01F', example: 'if background hit(0) then print "WALL"', snip: 'background hit(${1:0})' }),
+  fn('Collisions', 'sprite at edge', 'sprite at edge(n)', 'Did sprite n reach the screen edge (by its edge rule) since you last asked?', { example: 'if sprite at edge(0) then sound beep', snip: 'sprite at edge(${1:0})' }),
+
+  // ---------------------------------------------------------------- input
+  fn('Input', 'joy up', 'joy up(port)', 'True while the joystick in port 1 or 2 is pushed up.', { range: 'port 1 or 2', reg: '$DC00 / $DC01', example: 'if joy up(2) then print "UP"', snip: 'joy up(${1:2})' }),
+  fn('Input', 'joy down', 'joy down(port)', 'True while the joystick is pulled down.', { range: 'port 1 or 2', reg: '$DC00 / $DC01', example: 'if joy down(2) then print "DOWN"', snip: 'joy down(${1:2})' }),
+  fn('Input', 'joy left', 'joy left(port)', 'True while the joystick is pushed left.', { range: 'port 1 or 2', reg: '$DC00 / $DC01', example: 'if joy left(2) then print "LEFT"', snip: 'joy left(${1:2})' }),
+  fn('Input', 'joy right', 'joy right(port)', 'True while the joystick is pushed right.', { range: 'port 1 or 2', reg: '$DC00 / $DC01', example: 'if joy right(2) then print "RIGHT"', snip: 'joy right(${1:2})' }),
+  fn('Input', 'joy fire', 'joy fire(port)', 'True while the fire button is held.', { range: 'port 1 or 2', reg: '$DC00 / $DC01', example: 'if joy fire(2) then sound zap', snip: 'joy fire(${1:2})' }),
+  cmd('Input', 'wait fire', 'wait fire(port)', 'Waits until fire is pressed and let go.', { example: 'print "PRESS FIRE"\nwait fire(2)', snip: 'wait fire(${1:2})' }),
+  fn('Input', 'key', 'key', 'The key just pressed, as a K_ value (0 if none). Compare it: if key = K_SPACE.', { example: 'k = key\nif k = K_Q then end' }),
+  fn('Input', 'keydown', 'keydown(K_key)', 'True while that key is held down: good for game controls.', { reg: '$DC00 / $DC01', example: 'if keydown(K_SPACE) then print "SPACE"', snip: 'keydown(${1:K_SPACE})' }),
+  cmd('Input', 'wait key', 'wait key', 'Waits until a key is pressed.', { example: 'print "PRESS A KEY"\nwait key' }),
+
+  // ---------------------------------------------------------------- sound
+  cmd('Sound', 'volume', 'volume n', 'The loudness of all three voices.', { range: '0-15', reg: '$D418', example: 'volume 15', snip: 'volume ${1:15}' }),
+  cmd('Sound', 'voice wave', 'voice wave(v) = W_TRIANGLE / W_SAW / W_PULSE / W_NOISE', 'The kind of sound voice v makes.', { range: 'v 1-3', reg: '$D404 / $D40B / $D412', example: 'voice wave(1) = W_SAW', snip: 'voice wave(${1:1}) = ${2:W_PULSE}' }),
+  cmd('Sound', 'voice envelope', 'voice envelope(v) = attack, decay, sustain, release', 'How the sound fades in and out: attack and decay times, the sustain level while held, the release time after.', { range: 'each 0-15', reg: '$D405-$D406', example: 'voice envelope(1) = 0, 9, 0, 0', snip: 'voice envelope(${1:1}) = ${2:0}, ${3:9}, ${4:0}, ${5:0}' }),
+  cmd('Sound', 'voice note', 'voice note(v) = "C4" / note number', 'The pitch: a note name (letter, # or b, octave 0-7) or a number (0 = C0, 48 = C4).', { range: '0-95', reg: '$D400-$D401', example: 'voice note(1) = "C4"', snip: 'voice note(${1:1}) = "${2:C4}"' }),
+  cmd('Sound', 'voice frequency', 'voice frequency(v) = n', 'The SID\'s own number for the pitch.', { range: '0-65535', reg: '$D400-$D401', example: 'voice frequency(1) = 4291', snip: 'voice frequency(${1:1}) = ${2:4291}' }),
+  cmd('Sound', 'voice pulse', 'voice pulse(v) = n', 'How square the pulse wave is: 2048 is a square wave.', { range: '0-4095', reg: '$D402-$D403', example: 'voice pulse(1) = 1024', snip: 'voice pulse(${1:1}) = ${2:2048}' }),
+  cmd('Sound', 'voice on', 'voice on(v)', 'Starts the note on voice v.', { range: 'v 1-3', example: 'voice on(1)', snip: 'voice on(${1:1})' }),
+  cmd('Sound', 'voice off', 'voice off(v)', 'Lets the note go: it fades by its release.', { range: 'v 1-3', example: 'voice off(1)', snip: 'voice off(${1:1})' }),
+  cmd('Sound', 'play', 'play "C4 E4:20 R G4"', 'Plays a tune on voice 1 by itself. Notes like C4, F#3, Bb2; :20 = lasts 20 frames (normally 10); R = rest.', { example: 'play "C4 E4 G4 C5:20"', snip: 'play "${1:C4 E4 G4}"' }),
+  cmd('Sound', 'wait music', 'wait music', 'Waits for the tune to finish.', { example: 'play "C4 E4"\nwait music' }),
+  cmd('Sound', 'stop music', 'stop music', 'Stops the tune now.', { example: 'stop music' }),
+  cmd('Sound', 'sound', `sound ${Object.keys(EFFECTS).join(' / ')}`, 'A ready-made sound effect, on voice 3.', { example: 'sound zap', snip: 'sound ${1:zap}' }),
+  cmd('Sound', 'filter cutoff', 'filter cutoff n', 'Where the filter cuts the sound.', { range: '0-2047', reg: '$D415-$D416', example: 'filter cutoff 800', snip: 'filter cutoff ${1:1000}' }),
+  cmd('Sound', 'filter resonance', 'filter resonance n', 'How much the filter rings at the cutoff.', { range: '0-15', reg: '$D417', example: 'filter resonance 10', snip: 'filter resonance ${1:8}' }),
+  cmd('Sound', 'filter type', 'filter type F_LOWPASS / F_BANDPASS / F_HIGHPASS', 'Which sounds the filter lets through.', { reg: '$D418', example: 'filter type F_LOWPASS', snip: 'filter type ${1:F_LOWPASS}' }),
+  cmd('Sound', 'filter voice', 'filter voice(v) on/off', 'Sends voice v through the filter.', { reg: '$D417', example: 'filter voice(1) on', snip: 'filter voice(${1:1}) on' }),
+
+  // ---------------------------------------------------------------- time and memory
+  cmd('Time and memory', 'wait frame', 'wait frame', 'Waits for the next screen refresh: 50 a second on PAL (60 NTSC). Use it once per round of a game loop.', { example: 'wait frame' }),
+  cmd('Time and memory', 'wait frames', 'wait frames n', 'Waits n screen refreshes.', { example: 'wait frames 25', snip: 'wait frames ${1:25}' }),
+  cmd('Time and memory', 'wait seconds', 'wait n seconds', 'Waits whole seconds.', { example: 'wait 2 seconds', snip: 'wait ${1:1} seconds' }),
+  cmd('Time and memory', 'poke', 'poke address, value', 'Puts a byte (0-255) into memory.', { range: 'address 0-65535, value 0-255', example: 'poke 53280, 2', snip: 'poke ${1:address}, ${2:value}' }),
+  fn('Time and memory', 'peek', 'peek(address)', 'Reads a byte from memory.', { example: 'print peek(53280) and 15', snip: 'peek(${1:address})' }),
+  fn('Time and memory', 'peekw', 'peekw(address)', 'Reads two bytes as one number (low byte first).', { example: 'print peekw(43)', snip: 'peekw(${1:address})' }),
+];
+
+// ---------------------------------------------------------------- named values
+const colourEntries: Entry[] = Object.entries(COLOURS).map(([n, v]) => e('value', 'Named values', 'C_' + n.toUpperCase(), 'C_' + n.toUpperCase(), `Colour ${v}.`, { swatch: v, range: String(v), example: `border C_${n.toUpperCase()}` }));
+const NAMED_DESC: Record<string, string> = { w_: 'waveform', f_: 'filter type', e_: 'sprite edge rule', k_: 'key' };
+const namedEntries: Entry[] = Object.entries(NAMED).filter(([n]) => n !== 'w_sawtooth').map(([n, v]) => {
+  const kind = NAMED_DESC[n.slice(0, 2)] ?? '';
+  return e('value', 'Named values', n.toUpperCase(), n.toUpperCase(), kind === 'key' ? `The ${n.slice(2).replace('_', ' ')} key (code ${v}), for key and keydown.` : `A ${kind} (${v}).`, { range: String(v) });
+});
+CATALOGUE.push(...colourEntries, ...namedEntries);
+
+/** Entry by name (case-insensitive) */
+const BY_NAME = new Map(CATALOGUE.map((x) => [x.name.toLowerCase(), x] as const));
+export function lookup(name: string): Entry | undefined { return BY_NAME.get(name.toLowerCase()); }
+
+/** The entry for a word, trying it with the word before it first ("sprite" + "x" -> "sprite x"). */
+export function entryFor(word: string, before = '', before2 = ''): Entry | undefined {
+  const w = word.toLowerCase(), b = before.toLowerCase(), b2 = before2.toLowerCase();
+  return lookup(`${b2} ${b} ${w}`) ?? lookup(`${b} ${w}`) ?? lookup(w) ?? (w === 'seconds' ? lookup('wait seconds') : undefined);
+}
+
+/** Text a snippet inserts and where its Tab stops are (offsets into the text). */
+export function expandSnippet(snip: string): { text: string; stops: [number, number][] } {
+  let text = '';
+  const stops: [number, number, number][] = [];
+  const re = /\$\{(\d+)(?::([^}]*))?\}/g;
+  let last = 0, m: RegExpExecArray | null;
+  while ((m = re.exec(snip))) {
+    text += snip.slice(last, m.index);
+    const start = text.length;
+    text += m[2] ?? '';
+    stops.push([+m[1], start, text.length]);
+    last = re.lastIndex;
+  }
+  text += snip.slice(last);
+  stops.sort((a, b) => a[0] - b[0]);
+  return { text, stops: stops.map(([, s, e2]) => [s, e2]) };
+}
