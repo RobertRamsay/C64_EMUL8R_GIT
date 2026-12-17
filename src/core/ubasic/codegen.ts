@@ -1,35 +1,50 @@
 // Ultimate BASIC code generator: program tree -> 6510 machine code (.prg).
 //
 // Layout: BASIC line "10 SYS2061" at $0801, code from $080D, then the used
-// runtime routines, then text. Variables (2 bytes each) are placed after the
-// program and cleared at start. Values are 16-bit signed, in A (low) / X (high).
-// Functions keep their parameters and locals in fixed places, so a function
-// can't call itself (directly or through others) yet.
+// runtime routines, then text. With "code at $C000" the code is built for that
+// address and a small loader at $080D copies it there and jumps to it.
+// Variables (2 bytes each) are placed after the code and cleared at start.
+// Values are 16-bit signed, in A (low) / X (high). Functions keep their
+// parameters and locals in fixed places, so a function can't call itself yet.
 
 import { Asm, type Operand } from './asm';
-import { emitRuntime, T0, T1, T4, PTR, CHROUT, PLOT } from './runtime';
+import { emitRuntime, T0, T1, T2, T4, PTR, CHROUT, PLOT } from './runtime';
 import { foldConst, parse, UBError, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
 
 export interface CompileResult {
   /** the .prg file: load address then bytes */
   prg: Uint8Array;
-  /** start of the machine code (the SYS address) */
+  /** start of the machine code (where it runs from) */
   start: number;
+  /** first byte after the code and its text */
+  codeEnd: number;
   /** first byte after the variables */
   end: number;
+  /** the machine code as it sits in memory while running (from `start`) */
+  image: Uint8Array;
+  /** the loader that copies the code into place (code at), $080D up to here; 0 when there's none */
+  loaderEnd: number;
+  /** BASIC ROM is switched off while the program runs (it reaches $A000-$BFFF) */
+  basicOff: boolean;
   /** source line -> address of its first instruction, in program order */
   lineMap: { line: number; addr: number }[];
+  /** readable names for addresses: variables, functions, runtime routines, text */
+  labels: { addr: number; name: string }[];
   /** things that are allowed but probably mistakes */
   warnings: UBError[];
 }
 
 const ORG = 0x0801;
 const START = 0x080d; // after "10 SYS2061"
-const TOP = 0xa000; // BASIC ROM
+const STUB = [0x0b, 0x08, 0x0a, 0x00, 0x9e, 0x32, 0x30, 0x36, 0x31, 0x00, 0x00, 0x00];
+const hex4 = (v: number) => '$' + v.toString(16).toUpperCase().padStart(4, '0');
 
 /** Compile Ultimate BASIC source. Throws UBError (with line and column) for mistakes. */
 export function compile(src: string): CompileResult {
-  return new Gen(parse(src)).run();
+  const prog = parse(src);
+  const first = new Gen(prog, false).run();
+  // reaching under the BASIC ROM: build again with BASIC switched off while running
+  return first.end > 0xa000 && first.start < 0xc000 ? new Gen(prog, true).run() : first;
 }
 
 /** A value that needs no work to reach: a fixed number or a variable's address. */
@@ -40,7 +55,8 @@ interface RInfo { r: Routine; label: string; params: string[]; locals: Set<strin
 const COMPARES = new Set(['=', '<>', '<', '>', '<=', '>=']);
 
 class Gen {
-  private a = new Asm(ORG);
+  private a: Asm;
+  private org: number;
   private used = new Set<string>();
   private lineMap: { line: number; addr: number }[] = [];
   private warnings: UBError[] = [];
@@ -53,15 +69,29 @@ class Gen {
   private hidden = 0;
   private globalsSet = new Set<string>();
   private globalsRead = new Map<string, Pos>();
+  /** label -> readable name for the machine code view */
+  private names = new Map<string, string>();
 
-  constructor(private prog: Program) {}
+  constructor(private prog: Program, private basicOff: boolean) {
+    const at = prog.codeAt;
+    if (at) {
+      const v = at.addr;
+      if (v < 0x0900) this.err(`Code can't start at ${hex4(v)}: below $0900 are the C64's own work areas, the screen ($0400-$07FF) and the loader. Use $0900 or higher, or leave "code at" out to start right after the BASIC line`, at);
+      if (v >= 0xd000 && v < 0xe000) this.err(`Code can't go at ${hex4(v)}: $D000-$DFFF is where the VIC-II, SID and CIA chips are. Try $C000 (4 KB of free memory) or anywhere from $0900 to $9FFF`, at);
+      if (v >= 0xe000) this.err(`Code can't go at ${hex4(v)}: that's under the KERNAL ROM, which programs need for printing and the keyboard. Try $C000 or $0900-$9FFF`, at);
+    }
+    this.org = at ? at.addr : START;
+    this.a = new Asm(at ? at.addr : ORG);
+  }
 
   run(): CompileResult {
     this.prepass();
     const a = this.a;
-    // BASIC stub: 10 SYS2061
-    a.bytes(0x0b, 0x08, 0x0a, 0x00, 0x9e, 0x32, 0x30, 0x36, 0x31, 0x00, 0x00, 0x00);
-    if (a.pc !== START) throw new Error('internal: stub size');
+    if (!this.prog.codeAt) {
+      // BASIC stub: 10 SYS2061
+      a.bytes(...STUB);
+      if (a.pc !== START) throw new Error('internal: stub size');
+    }
     this.startup();
     this.block(this.prog.main);
     a.op('JMP', 'abs', '__end');
@@ -70,15 +100,66 @@ class Gen {
     a.op('LDX', 'abs', '__sp'); a.op('TXS'); a.op('RTS');
     emitRuntime(a, this.used);
     for (const [text, label] of this.strings) { a.label(label); a.bytes(...petscii(text), 0); }
+    const codeEnd = a.pc;
     const end = a.link();
-    if (end > TOP) throw new UBError(`The program is too big: it needs memory up to $${end.toString(16).toUpperCase()}, but only up to $9FFF is free`, 1, 1);
-    for (const [name, at] of this.globalsRead) {
-      if (!this.globalsSet.has(name)) this.warnings.push(new UBError(`"${name}" is used but never set, so it's always 0. Is it misspelt?`, at.line, at.col));
+    const at: Pos = this.prog.codeAt ?? { line: 1, col: 1 };
+    if (end > 0xd000) {
+      this.err(`The program is too big: with its variables it reaches ${hex4(end)}, past $CFFF where the I/O chips start. ` +
+        (this.prog.codeAt ? 'Put it lower with "code at", or make it smaller' : 'Make it smaller'), at);
     }
-    const prg = new Uint8Array(2 + a.out.length);
+    if (this.basicOff) {
+      this.warnings.push(new UBError(`The program reaches ${hex4(Math.max(this.org, 0xa000))}-${hex4(Math.min(end, 0xc000) - 1)}, under the BASIC ROM: BASIC is switched off while it runs and back on when it ends`, at.line, at.col));
+    }
+    for (const [name, pos] of this.globalsRead) {
+      if (!this.globalsSet.has(name)) this.warnings.push(new UBError(`"${name}" is used but never set, so it's always 0. Is it misspelt?`, pos.line, pos.col));
+    }
+    const image = Uint8Array.from(this.prog.codeAt ? a.out : a.out.slice(START - ORG));
+    let file: number[];
+    let loaderEnd = 0;
+    if (!this.prog.codeAt) file = a.out;
+    else {
+      const m = this.loader(image.length);
+      loaderEnd = m.pc;
+      m.bytes(...image);
+      m.link();
+      file = m.out;
+    }
+    const prg = new Uint8Array(2 + file.length);
     prg[0] = ORG & 0xff; prg[1] = ORG >> 8;
-    prg.set(a.out, 2);
-    return { prg, start: START, end, lineMap: this.lineMap, warnings: this.warnings };
+    prg.set(file, 2);
+    const labels: { addr: number; name: string }[] = [];
+    for (const [l, addr] of a.labels) {
+      const n = this.names.get(l) ?? (l.startsWith('rt_') ? l.slice(3) : l === '__end' ? 'end of program' : l === '__sp' ? 'saved stack' : null);
+      if (n) labels.push({ addr, name: n });
+    }
+    return { prg, start: this.org, codeEnd, end, image, loaderEnd, basicOff: this.basicOff, lineMap: this.lineMap, labels, warnings: this.warnings };
+  }
+
+  /** "code at": BASIC line + a loader that copies the code (placed after it) to its address and starts it. */
+  private loader(len: number): Asm {
+    const m = new Asm(ORG);
+    m.bytes(...STUB);
+    if (this.basicOff) { m.op('LDA', 'imm', 0x36); m.op('STA', 'zp', 0x01); }
+    // copy from the last byte down: safe when the destination overlaps above the source
+    const src = { l: 'payload', off: len - 1 };
+    m.op('LDA', 'imm', { ...src, part: 'lo' }); m.op('STA', 'zp', T0); m.op('LDA', 'imm', { ...src, part: 'hi' }); m.op('STA', 'zp', T0 + 1);
+    const dst = this.org + len - 1;
+    m.op('LDA', 'imm', dst & 0xff); m.op('STA', 'zp', T1); m.op('LDA', 'imm', (dst >> 8) & 0xff); m.op('STA', 'zp', T1 + 1);
+    m.op('LDA', 'imm', len & 0xff); m.op('STA', 'zp', T2); m.op('LDA', 'imm', (len >> 8) & 0xff); m.op('STA', 'zp', T2 + 1);
+    m.op('LDY', 'imm', 0);
+    m.label('loop');
+    m.op('LDA', 'zp', T2); m.op('ORA', 'zp', T2 + 1); m.op('BEQ', 'rel', 'go');
+    m.op('LDA', 'izy', T0); m.op('STA', 'izy', T1);
+    for (const [zp, l] of [[T0, 's1'], [T1, 's2'], [T2, 's3']] as const) {
+      m.op('LDA', 'zp', zp); m.op('BNE', 'rel', l); m.op('DEC', 'zp', zp + 1); m.label(l); m.op('DEC', 'zp', zp);
+    }
+    m.op('JMP', 'abs', 'loop');
+    m.label('go');
+    m.op('JSR', 'abs', this.org);
+    if (this.basicOff) { m.op('LDA', 'imm', 0x37); m.op('STA', 'zp', 0x01); }
+    m.op('RTS');
+    m.label('payload');
+    return m;
   }
 
   private err(msg: string, at: Pos): never { throw new UBError(msg, at.line, at.col); }
@@ -90,6 +171,7 @@ class Gen {
       const params = r.params.map((p) => p.name);
       if (new Set(params).size !== params.length) this.err(`"${r.name}" has two parameters with the same name`, r);
       const info: RInfo = { r, label: 'r_' + r.name, params, locals: new Set(), shared: new Set(), calls: [] };
+      this.names.set(info.label, r.name);
       this.routines.set(r.name, info);
     }
     const scan = (body: Stmt[], info: RInfo | null) => walk(body, (s) => {
@@ -98,10 +180,12 @@ class Gen {
         if (this.routines.has(s.name)) this.err(`"${s.name}" is already a function or procedure`, s);
         const size = s.dims.reduce((n, d) => n * (d + 1), 1);
         this.arrays.set(s.name, { dims: s.dims, label: 'a_' + s.name, at: s });
+        this.names.set('a_' + s.name, s.name + '()');
         this.a.bss('a_' + s.name, size * 2);
       } else if (s.k === 'label') {
         if (this.userLabels.has(s.name)) this.err(`There are two labels called "${s.name}"`, s);
         this.userLabels.set(s.name, s);
+        this.names.set('u_' + s.name, 'label ' + s.name);
       } else if (info && s.k === 'shared') s.names.forEach((n) => info.shared.add(n));
       else if (info && (s.k === 'assign' && !s.target.idx || s.k === 'for')) {
         const n = s.k === 'assign' ? s.target.name : s.v.name;
@@ -138,6 +222,14 @@ class Gen {
   private startup(): void {
     const a = this.a;
     a.bss('__sp', 1);
+    // under the BASIC ROM: switch BASIC off (KERNAL stays on) while the program runs. The
+    // switch back happens here at $080D (or in the loader), never under the ROM itself.
+    if (this.basicOff && !this.prog.codeAt) {
+      a.op('LDA', 'imm', 0x36); a.op('STA', 'zp', 0x01);
+      a.op('JSR', 'abs', '__main');
+      a.op('LDA', 'imm', 0x37); a.op('STA', 'zp', 0x01); a.op('RTS');
+      a.label('__main');
+    }
     // clear the variables
     const l = a.fresh(), d = a.fresh();
     a.op('LDA', 'imm', { l: '__bss', part: 'lo' }); a.op('STA', 'zp', PTR);
@@ -161,19 +253,23 @@ class Gen {
     if (this.arrays.has(name)) this.err(`"${name}" is an array: use ${name}(number)`, at);
     const r = this.cur;
     if (r) {
-      if (r.params.includes(name)) return this.slot(`p_${r.r.name}_${name}`);
-      if (r.locals.has(name)) return this.slot(`l_${r.r.name}_${name}`);
+      if (r.params.includes(name)) return this.slot(`p_${r.r.name}_${name}`, `${r.r.name}.${name}`);
+      if (r.locals.has(name)) return this.slot(`l_${r.r.name}_${name}`, `${r.r.name}.${name}`);
     }
     if (writing) this.globalsSet.add(name);
     else if (!this.globalsRead.has(name)) this.globalsRead.set(name, at);
-    return this.slot('v_' + name);
+    return this.slot('v_' + name, name);
   }
-  private slot(label: string): string { this.a.bss(label, 2); return label; }
-  private hiddenVar(): string { return this.slot(`t_${this.hidden++}`); }
+  private slot(label: string, name?: string): string {
+    this.a.bss(label, 2);
+    if (name && !this.names.has(label)) this.names.set(label, name);
+    return label;
+  }
+  private hiddenVar(): string { return this.slot(`t_${this.hidden++}`, '(work space)'); }
 
   private str(text: string): string {
     let l = this.strings.get(text);
-    if (!l) { l = `s_${this.strings.size}`; this.strings.set(text, l); }
+    if (!l) { l = `s_${this.strings.size}`; this.strings.set(text, l); this.names.set(l, `"${text.length > 14 ? text.slice(0, 13) + '…' : text}"`); }
     return l;
   }
 
@@ -464,7 +560,7 @@ class Gen {
     }
     for (const x of args) if (x.k === 'str') this.err(`Text can't be passed to a ${kind} yet (text variables come later)`, x);
     const values = params.map((p, i) => args[i] ?? p.def!);
-    const slots = params.map((p) => this.slot(`p_${r.r.name}_${p.name}`));
+    const slots = params.map((p) => this.slot(`p_${r.r.name}_${p.name}`, `${r.r.name}.${p.name}`));
     if (values.length === 1) { this.ev(values[0]); this.store(slots[0]); }
     else if (values.length > 1) {
       // work all values out first: one may call this same routine
@@ -571,6 +667,7 @@ class Gen {
         this.loops.push({ brk, cont });
         this.block(s.body);
         this.loops.pop();
+        this.endOf(s);
         a.label(cont);
         a.op('CLC'); a.op('LDA', 'abs', v); this.opS('ADC', stepS, false); a.op('STA', 'abs', v);
         a.op('LDA', 'abs', { l: v, off: 1 }); this.opS('ADC', stepS, true); a.op('STA', 'abs', { l: v, off: 1 });
@@ -589,6 +686,7 @@ class Gen {
         this.loops.push({ brk, cont });
         this.block(s.body);
         this.loops.pop();
+        this.endOf(s);
         a.label(cont);
         a.op('LDA', 'abs', n); a.op('BNE', 'rel', s1); a.op('DEC', 'abs', { l: n, off: 1 }); a.label(s1); a.op('DEC', 'abs', n);
         a.op('JMP', 'abs', top);
@@ -601,6 +699,7 @@ class Gen {
         this.loops.push({ brk, cont });
         this.block(s.body);
         this.loops.pop();
+        this.endOf(s);
         a.label(cont);
         this.jumpIfFalse(s.cond, top);
         a.label(brk);
@@ -613,6 +712,7 @@ class Gen {
         this.loops.push({ brk, cont: top });
         this.block(s.body);
         this.loops.pop();
+        this.endOf(s);
         a.op('JMP', 'abs', top);
         a.label(brk);
         return;
@@ -623,6 +723,7 @@ class Gen {
         this.loops.push({ brk, cont: top });
         this.block(s.body);
         this.loops.pop();
+        this.endOf(s);
         a.op('JMP', 'abs', top);
         a.label(brk);
         return;
@@ -693,14 +794,18 @@ class Gen {
     }
   }
 
+  /** the code after a block's body (loop counting, jumping back) belongs to its closing line */
+  private endOf(s: Pos): void { if (s.endLine) this.lineMap.push({ line: s.endLine, addr: this.a.pc }); }
+
   private routine(info: RInfo): void {
     const a = this.a;
     this.cur = info;
     a.label(info.label);
     this.lineMap.push({ line: info.r.line, addr: a.pc });
     // locals start at 0 on every call
-    for (const n of info.locals) { const l = this.slot(`l_${info.r.name}_${n}`); a.op('LDA', 'imm', 0); a.op('STA', 'abs', l); a.op('STA', 'abs', { l, off: 1 }); }
+    for (const n of info.locals) { const l = this.slot(`l_${info.r.name}_${n}`, `${info.r.name}.${n}`); a.op('LDA', 'imm', 0); a.op('STA', 'abs', l); a.op('STA', 'abs', { l, off: 1 }); }
     this.block(info.r.body);
+    this.endOf(info.r);
     if (info.r.isFunction) { a.op('LDA', 'imm', 0); a.op('TAX'); }
     a.op('RTS');
     this.cur = null;

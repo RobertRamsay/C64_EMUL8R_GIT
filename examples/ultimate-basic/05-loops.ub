@@ -1,0 +1,53 @@
+// 05 LOOPS: doing things more than once
+
+cls
+
+// for: count from one number to another
+for i = 1 to 5
+  print i; " ";
+next
+print
+
+// step: count in bigger jumps, or backwards
+for i = 10 to 0 step -2
+  print i; " ";
+next
+print
+
+// repeat n: just do it n times
+repeat 3
+  print "HIP ";
+end repeat
+print "HOORAY!"
+
+// one-line repeat
+repeat 10: print "*";
+print
+
+// repeat ... until: keep going until something is true (runs at least once)
+n = 1
+repeat
+  n = n * 2
+until n > 100
+print "FIRST POWER OF 2 OVER 100: "; n
+
+// while: keep going while something is true (may not run at all)
+total = 0
+k = 1
+while total < 50
+  total = total + k
+  k = k + 1
+end while
+print "1 + 2 + ... + "; k - 1; " = "; total
+
+// forever: loops for ever, unless "exit" leaves it
+// "continue" skips the rest of this round and starts the next one
+count = 0
+forever
+  count = count + 1
+  if count mod 2 = 0 then continue     // skip even numbers
+  if count > 9 then exit               // stop after 9
+  print count; " ";
+end forever
+print
+print "ODD NUMBERS DONE"

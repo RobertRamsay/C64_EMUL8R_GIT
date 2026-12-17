@@ -287,6 +287,65 @@ screenHas('the program ends back at READY', `
   print "DONE"
 `, ['DONE', 'READY.']);
 
+screenHas('comments: // anywhere, ; at the start of a line', `
+  ; a comment line
+  // another one
+  cls // clear the screen
+  print "A"; "B" // joined by ;
+    ; indented comment line
+`, ['AB']);
+
+for (const addr of ['$C000', '$4000', '$0900']) {
+  let c: C64 | null = null;
+  const r = compile(`code at ${addr}\ncls\nprint "RUNS AT ${addr}"`);
+  c = screenHas(`code at ${addr}: loader copies it there and runs it`, `code at ${addr}\ncls\nprint "RUNS AT ${addr}"`, [`RUNS AT ${addr}`, 'READY.']);
+  const at = parseInt(addr.slice(1), 16);
+  if (c) check(`code at ${addr}: the code really sits there`, r.start === at && [...r.image.slice(0, 16)].every((b, i) => c!.ram[at + i] === b), `start=${r.start.toString(16)}`);
+}
+
+{
+  const r = compile('code at $A000\ncls\nprint "UNDER BASIC"');
+  check('code at $A000 warns that BASIC is switched off', r.basicOff && r.warnings.some((w) => /BASIC is switched off/.test(w.message)), JSON.stringify(r.warnings.map((w) => w.message)));
+  screenHas('code at $A000 runs with BASIC off and gives BASIC back at the end', 'code at $A000\ncls\nprint "UNDER BASIC"', ['UNDER BASIC', 'READY.']);
+}
+
+{
+  const src = `
+    dim a(8000)
+    dim b(8000)
+    dim c(4000)
+    c(4000) = 1234 : a(8000) = 77
+    cls
+    print "BIG "; c(4000); " "; a(8000)
+  `;
+  const r = compile(src);
+  check('a program reaching past $A000 switches BASIC off by itself', r.basicOff && r.end > 0xa000, `end=${r.end.toString(16)}`);
+  screenHas('...and still runs and returns to READY', src, ['BIG 1234 77', 'READY.']);
+}
+
+// every example compiles without warnings, runs (keys pressed now and then) and ends at READY or keeps running cleanly
+{
+  const { readdirSync } = require('node:fs') as typeof import('node:fs');
+  const dir = 'examples/ultimate-basic';
+  for (const f of readdirSync(dir).filter((n) => n.endsWith('.ub')).sort()) {
+    try {
+      const r = compile(readFileSync(join(dir, f), 'utf8'));
+      const c = new C64();
+      c.loadRoms(roms); c.hardReset(); c.updateTraps();
+      attachMedia(c, f.replace('.ub', '.prg'), r.prg, true);
+      for (let i = 0; i < 1500; i++) {
+        if (i > 200 && i % 120 === 0) c.typeText(' ');
+        const stop = c.runFrame();
+        if (stop) throw new Error('stopped: ' + JSON.stringify(stop));
+      }
+      const s = screen(c);
+      const bad = /\?[A-Z ]+ERROR/.test(s);
+      check(`example ${f}: compiles${r.warnings.length ? '' : ' cleanly'}, runs, ${s.includes('READY.') ? 'ends at READY' : 'still running'}`,
+        !bad && (r.warnings.length === 0 || f === '12-code-at.ub'), `warnings: ${r.warnings.map((w) => w.message).join('; ')}\n${s}`);
+    } catch (e) { check(`example ${f}`, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); }
+  }
+}
+
 // ---------------------------------------------------------------- errors
 compileError('unknown colour lists the colours', 'border C_PINK', /no colour called C_PINK.*C_LIGHT_RED/);
 compileError('colour out of range', 'border 16', /0 to 15/);
@@ -300,6 +359,11 @@ compileError('goto to nowhere', 'goto nowhere', /no label called "nowhere"/);
 compileError('wrong number of values', 'function f(a, b)\nreturn a\nend function\nprint f(1)', /takes 2 values/);
 compileError('array index outside', 'dim a(5)\na(6) = 1', /outside "a"/);
 compileError('fractions come later', 'x = 0.5', /whole numbers/);
+compileError('code at the screen is refused', 'code at $0400\nprint 1', /below \$0900/);
+compileError('code at the I/O chips is refused', 'code at $D000\nprint 1', /VIC-II, SID and CIA/);
+compileError('code at the KERNAL is refused', 'code at $E000\nprint 1', /KERNAL/);
+compileError('code at must come first', 'print 1\ncode at $C000', /first line/);
+compileError('too big for memory', 'dim a(8000)\ndim b(8000)\ndim c(8000)\ndim d(8000)\nprint 1', /too big/);
 compileError('procedure used as value', 'procedure p\nend procedure\nx = p(1)', /procedure/);
 {
   const r = compile('x = y + 1');

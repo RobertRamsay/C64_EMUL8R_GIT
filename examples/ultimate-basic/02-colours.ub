@@ -1,0 +1,38 @@
+// 02 COLOURS: border, background and text colour
+//
+// Colours are numbers 0-15, or names that start with C_:
+//   C_BLACK 0   C_WHITE 1   C_RED 2        C_CYAN 3
+//   C_PURPLE 4  C_GREEN 5   C_BLUE 6       C_YELLOW 7
+//   C_ORANGE 8  C_BROWN 9   C_LIGHT_RED 10 C_DARK_GREY 11
+//   C_GREY 12   C_LIGHT_GREEN 13 C_LIGHT_BLUE 14 C_LIGHT_GREY 15
+
+border C_BLACK          // the frame round the screen ($D020)
+background C_BLUE       // the screen behind the text ($D021)
+ink C_YELLOW            // the colour of new text
+cls
+print "BORDER, BACKGROUND AND INK"
+
+// "=" is optional: these all mean the same
+border = 0
+border C_BLACK
+
+// there are 3 more background colours, used by the multicolour modes:
+// background(0) is the normal one, background(1) to background(3) the extras
+background(1) = C_RED
+background(2) = C_GREEN
+background(3) = C_WHITE
+
+// colours can be read back too
+print "BACKGROUND IS COLOUR "; background
+print "INK IS COLOUR "; ink
+
+// flash the border through all 16 colours, 5 times
+print "WATCH THE BORDER..."
+repeat 5
+  for c = 0 to 15
+    border c
+    wait frames 3          // 3 frames = 3/50 of a second
+  next
+end repeat
+border C_LIGHT_BLUE
+print "DONE"

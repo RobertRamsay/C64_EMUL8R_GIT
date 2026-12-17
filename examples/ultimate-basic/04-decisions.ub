@@ -1,0 +1,38 @@
+// 04 DECISIONS: if, else and select
+//
+// Comparisons: =  <>  <  >  <=  >=   (<> means "not equal")
+// Join them with and / or, turn them round with not.
+
+cls
+age = 12
+
+// one-line if: everything after "then" on this line is done when it's true
+if age >= 18 then print "GROWN UP" else print "YOUNG"
+
+// block if: lines up to "end if"
+if age < 5 then
+  print "TODDLER"
+else if age < 13
+  print "CHILD"
+else if age < 20
+  print "TEENAGER"
+else
+  print "ADULT"
+end if
+
+// and / or
+if age > 10 and age < 15 then print "BETWEEN 11 AND 14"
+if age = 1 or age = 12 then print "1 OR 12"
+if not (age = 5) then print "NOT FIVE"
+
+// select: pick one of many cases
+for day = 1 to 7
+  select day
+    case 1, 7
+      print day; ": WEEKEND"
+    case 5
+      print day; ": NEARLY THE WEEKEND"
+    case else
+      print day; ": SCHOOL DAY"
+  end select
+next

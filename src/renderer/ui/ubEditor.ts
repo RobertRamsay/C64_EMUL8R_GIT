@@ -5,7 +5,21 @@
 import type { App } from '../app';
 import { compile, type CompileResult } from '../../core/ubasic/codegen';
 import { BUILTINS, COLOURS, RESERVED, UBError } from '../../core/ubasic/parser';
+import { KERNAL_NAMES, RUNTIME_NOTES } from '../../core/ubasic/runtime';
+import { disassemble } from '../../core/disasm';
 import { btn, dropdown, h, menuItem, toast } from './dom';
+import ex01 from '../../../examples/ultimate-basic/01-hello.ub';
+import ex02 from '../../../examples/ultimate-basic/02-colours.ub';
+import ex03 from '../../../examples/ultimate-basic/03-numbers.ub';
+import ex04 from '../../../examples/ultimate-basic/04-decisions.ub';
+import ex05 from '../../../examples/ultimate-basic/05-loops.ub';
+import ex06 from '../../../examples/ultimate-basic/06-functions.ub';
+import ex07 from '../../../examples/ultimate-basic/07-arrays.ub';
+import ex08 from '../../../examples/ultimate-basic/08-random.ub';
+import ex09 from '../../../examples/ultimate-basic/09-timing-and-keys.ub';
+import ex10 from '../../../examples/ultimate-basic/10-jumps.ub';
+import ex11 from '../../../examples/ultimate-basic/11-memory.ub';
+import ex12 from '../../../examples/ultimate-basic/12-code-at.ub';
 import diceExample from '../../../examples/ultimate-basic/dice.ub';
 
 const UB_FILTERS = [{ name: 'Ultimate BASIC', extensions: ['ub', 'txt'] }];
@@ -25,8 +39,30 @@ next
 `;
 
 const EXAMPLES: { name: string; text: string }[] = [
-  { name: 'Dice roller', text: diceExample },
+  { name: '01 Hello: printing and comments', text: ex01 },
+  { name: '02 Colours: border, background, ink', text: ex02 },
+  { name: '03 Numbers: variables and maths', text: ex03 },
+  { name: '04 Decisions: if, else, select', text: ex04 },
+  { name: '05 Loops: for, repeat, while, forever', text: ex05 },
+  { name: '06 Functions and procedures', text: ex06 },
+  { name: '07 Arrays', text: ex07 },
+  { name: '08 Random numbers', text: ex08 },
+  { name: '09 Timing and keys', text: ex09 },
+  { name: '10 Jumps: label, goto, gosub', text: ex10 },
+  { name: '11 Memory: peek and poke', text: ex11 },
+  { name: '12 Code at: where the code goes', text: ex12 },
+  { name: 'Game: dice roller', text: diceExample },
 ];
+
+/** what well-known addresses are, for the machine code view */
+const ADDRESS_NOTES: Record<number, string> = {
+  0x01: 'memory switches (ROMs on/off)', 0xd011: 'VIC-II control (raster bit 8)', 0xd012: 'raster line', 0xd020: 'border colour',
+  0xd021: 'background colour', 0xd022: 'background(1)', 0xd023: 'background(2)', 0xd024: 'background(3)', 0x0286: 'ink (text colour)',
+  0x02a6: 'PAL or NTSC', 0xc6: 'keys waiting', 0xdc04: 'CIA timer', 0xa1: 'clock', 0xa2: 'clock',
+  ...KERNAL_NAMES,
+};
+const hex4 = (v: number) => '$' + v.toString(16).toUpperCase().padStart(4, '0');
+const hex2 = (v: number) => v.toString(16).toUpperCase().padStart(2, '0');
 
 // Pepto palette, for the colour marks under C_ names
 const SWATCH = ['#3a3a3a', '#ffffff', '#68372b', '#70a4b2', '#6f3d86', '#588d43', '#352879', '#b8c76f',
@@ -58,7 +94,7 @@ function highlightLine(line: string, errCol?: number): string {
   };
   while (i < line.length) {
     const c = line[i];
-    if (c === "'") { out += mark(i, line.length, 'com'); break; }
+    if (c === "'" || (c === '/' && line[i + 1] === '/') || (c === ';' && !line.slice(0, i).trim())) { out += mark(i, line.length, 'com'); break; }
     if (c === '"') {
       let j = line.indexOf('"', i + 1);
       j = j < 0 ? line.length : j + 1;
@@ -97,6 +133,9 @@ export class UBEditor {
   private problems: Problem[] = [];
   private checkTimer = 0;
   private lastGood: CompileResult | null = null;
+  private mcEl: HTMLElement;
+  private memEl: HTMLElement;
+  private mcBtn: HTMLButtonElement;
   readonly button: HTMLButtonElement;
 
   constructor(private app: App) {
@@ -109,9 +148,13 @@ export class UBEditor {
     this.gutter = h('div', { class: 'ub-gutter', 'aria-hidden': 'true' });
     this.problemsEl = h('div', { class: 'ub-problems' });
     this.fileEl = h('span', { class: 'ub-file' });
+    this.mcEl = h('div', { class: 'ub-mc' });
+    this.memEl = h('div', { class: 'ub-mem' });
+    this.mcBtn = btn('Machine code', { cls: 'small', title: 'Show the 6502 machine code made from the line the cursor is on', onClick: () => this.setMc(!this.app.settings.ub.mc) });
 
     const examples = btn('Examples', { cls: 'small', title: 'Open an example program' });
-    dropdown(examples, () => EXAMPLES.map((ex) => menuItem(ex.name, () => void this.replace(ex.text, '', ex.name))));
+    // dropdown() wraps the button: put the wrapper in the bar, not the bare button
+    const examplesMenu = dropdown(examples, () => EXAMPLES.map((ex) => menuItem(ex.name, () => void this.replace(ex.text, '', ex.name))));
     const resize = h('div', { class: 'ub-resize', title: 'Drag to resize' });
 
     this.pane.append(
@@ -122,11 +165,14 @@ export class UBEditor {
         btn('Open…', { icon: 'open', cls: 'small', title: 'Open a .ub file (Ctrl+O while typing)', onClick: () => void this.open() }),
         btn('Save', { icon: 'save', cls: 'small', title: 'Save (Ctrl+S while typing; Ctrl+Shift+S saves as)', onClick: () => void this.save(false) }),
         btn('Build .prg…', { icon: 'disk', cls: 'small', title: 'Save the compiled program as a .prg that runs on any C64', onClick: () => void this.buildPrg() }),
-        examples,
+        examplesMenu,
+        this.mcBtn,
         this.fileEl,
         h('span', { class: 'tb-spacer' }),
         btn('', { icon: 'close', cls: 'icon small', title: 'Close the editor (Ctrl+E)', onClick: () => this.toggle(false) })),
       h('div', { class: 'ub-body' }, this.gutter, h('div', { class: 'ub-code' }, this.pre, this.ta)),
+      this.mcEl,
+      this.memEl,
       this.problemsEl,
       resize);
 
@@ -135,6 +181,8 @@ export class UBEditor {
     this.ta.addEventListener('input', () => this.changed());
     this.ta.addEventListener('scroll', () => this.syncScroll());
     this.ta.addEventListener('keydown', (e) => this.onKey(e));
+    for (const ev of ['keyup', 'click', 'focus']) this.ta.addEventListener(ev, () => this.updateMc());
+    this.setMc(s.mc);
     this.ta.addEventListener('keyup', (e) => { if (!/^F\d+$/.test(e.key)) e.stopPropagation(); });
     resize.addEventListener('mousedown', (e) => this.startResize(e));
     this.paint();
@@ -201,17 +249,132 @@ export class UBEditor {
       if (!(e instanceof UBError)) { console.error(e); this.problems = [{ line: 1, col: 1, msg: 'The compiler hit a problem: ' + (e as Error).message, kind: 'err' }]; }
       else this.problems = [{ line: e.line, col: e.col, msg: e.message, kind: 'err' }];
     }
-    this.lastGood = result;
+    if (result) this.lastGood = result;
     this.paint();
     this.showProblems(result);
+    this.updateMem(result);
+    this.updateMc();
     return result;
+  }
+
+  // ------------------------------------------------------------ machine code view
+  private setMc(on: boolean): void {
+    this.mcEl.hidden = !on;
+    this.mcBtn.classList.toggle('on', on);
+    if (this.app.settings.ub.mc !== on) { this.app.settings.ub.mc = on; this.app.persist(); }
+    if (on) this.updateMc();
+  }
+
+  private cursorLine(): number { return this.ta.value.slice(0, this.ta.selectionStart).split('\n').length; }
+
+  /** The machine code made from the line the cursor is on. */
+  private updateMc(): void {
+    if (this.mcEl.hidden) return;
+    const el = this.mcEl;
+    const line = this.cursorLine();
+    const src = (this.ta.value.split('\n')[line - 1] ?? '').trim();
+    const r = this.lastGood;
+    const head = (text: string) => h('div', { class: 'ub-mc-head' }, text);
+    el.textContent = '';
+    const err = this.problems.find((p) => p.kind === 'err');
+    if (err || !r) {
+      el.append(head(`Line ${line}`), h('div', { class: 'ub-mc-note' }, err ? `Fix the problem on line ${err.line} to see the machine code.` : 'No machine code yet.'));
+      return;
+    }
+    // the code for a line: from each of its entries up to the next entry
+    const map = r.lineMap;
+    const endOfAll = r.labels.find((l) => l.name === 'end of program')?.addr ?? r.codeEnd;
+    const ranges: [number, number][] = [];
+    map.forEach((m, i) => {
+      if (m.line !== line) return;
+      let end = endOfAll;
+      for (let j = i + 1; j < map.length; j++) if (map[j].addr >= m.addr) { end = map[j].addr; break; }
+      if (end > m.addr) ranges.push([m.addr, end]);
+    });
+    const bytes = ranges.reduce((n, [a, b]) => n + b - a, 0);
+    if (!bytes) {
+      const why = !src ? 'An empty line makes no machine code.'
+        : /^('|\/\/|;|rem\b)/i.test(src) ? 'A comment makes no machine code: it is only for people reading the program.'
+          : /^(dim|const|shared|code\s+at)\b/i.test(src) ? 'This line sets things up while compiling, so it makes no code of its own.'
+            : 'This line makes no code of its own (its block\'s code sits on other lines).';
+      el.append(head(`Line ${line}`), h('div', { class: 'ub-mc-note' }, why));
+      return;
+    }
+    el.append(head(`Line ${line} → ${bytes} byte${bytes === 1 ? '' : 's'} of machine code at ${hex4(ranges[0][0])}`));
+    const names = new Map(r.labels.map((l) => [l.addr, l.name] as const));
+    const peek = (a: number) => r.image[a - r.start] ?? 0;
+    const label = (a: number) => names.get(a);
+    const list = h('div', { class: 'ub-mc-list' });
+    for (const [from, to] of ranges) {
+      for (let a = from; a < to;) {
+        const d = disassemble(peek, a, label);
+        const note = d.target !== undefined
+          ? (names.has(d.target) && d.text.startsWith('JSR') ? RUNTIME_NOTES[names.get(d.target)!] ?? `call ${names.get(d.target)}` : ADDRESS_NOTES[d.target] ?? '')
+          : '';
+        list.append(h('div', { class: 'ub-mc-row' },
+          h('span', { class: 'a' }, hex4(a)),
+          h('span', { class: 'b' }, d.bytes.map(hex2).join(' ')),
+          h('span', { class: 'i' }, d.text),
+          h('span', { class: 'n' }, note ? '; ' + note : '')));
+        a += d.len;
+      }
+    }
+    el.append(list);
+  }
+
+  // ------------------------------------------------------------ memory bar
+  /** The whole 64 KB of the C64, and where the program sits in it. */
+  private updateMem(r: CompileResult | null): void {
+    const el = this.memEl;
+    if (!r) { if (!this.lastGood) el.textContent = ''; el.classList.add('stale'); return; }
+    el.classList.remove('stale');
+    el.textContent = '';
+    const loaderTo = r.loaderEnd ? r.loaderEnd + r.image.length : r.start;
+    type Seg = { from: number; to: number; cls: string; what: string };
+    const fixed: Seg[] = [
+      { from: 0x0000, to: 0x0400, cls: 'sys', what: 'C64 work area: zero page, stack, KERNAL variables' },
+      { from: 0x0400, to: 0x0800, cls: 'scr', what: 'screen memory' },
+      { from: 0x0800, to: 0xa000, cls: 'free', what: 'free memory' },
+      { from: 0xa000, to: 0xc000, cls: 'rom', what: 'BASIC ROM (free memory under it)' },
+      { from: 0xc000, to: 0xd000, cls: 'free', what: 'free memory ($C000 block)' },
+      { from: 0xd000, to: 0xe000, cls: 'io', what: 'I/O chips: VIC-II, SID, CIAs, colour memory' },
+      { from: 0xe000, to: 0x10000, cls: 'rom', what: 'KERNAL ROM' },
+    ];
+    const used: Seg[] = [
+      { from: 0x0801, to: loaderTo, cls: 'ldr', what: r.loaderEnd ? 'BASIC line, loader and the copy it moves (free once running)' : 'BASIC line that starts the program (10 SYS2061)' },
+      { from: r.start, to: r.codeEnd, cls: 'code', what: `your program: ${r.codeEnd - r.start} bytes of machine code` },
+      { from: r.codeEnd, to: r.end, cls: 'vars', what: `variables: ${r.end - r.codeEnd} bytes` },
+    ].filter((x) => x.to > x.from);
+    // cut the map at every edge and colour each piece by the top-most thing there
+    const edges = [...new Set([...fixed, ...used].flatMap((x) => [x.from, x.to]))].sort((a, b) => a - b);
+    const bar = h('div', { class: 'ub-mem-bar' });
+    let last: HTMLElement | null = null, lastCls = '';
+    for (let i = 0; i < edges.length - 1; i++) {
+      const from = edges[i], to = edges[i + 1];
+      const seg = [...used].reverse().find((x) => x.from <= from && x.to >= to) ?? fixed.find((x) => x.from <= from && x.to >= to)!;
+      const title = `${hex4(from)}-${hex4(to - 1)}: ${seg.what}`;
+      if (last && lastCls === seg.cls + seg.what) {
+        last.style.flexGrow = String(Number(last.style.flexGrow) + (to - from));
+        last.title = `${last.title.split(':')[0].split('-')[0]}-${hex4(to - 1)}:${title.split(':').slice(1).join(':')}`;
+        continue;
+      }
+      last = h('span', { class: seg.cls, title, style: `flex-grow:${to - from}` });
+      lastCls = seg.cls + seg.what;
+      bar.append(last);
+    }
+    const inUse = (from: number, to: number) => [...used].reduce((n, u) => n + Math.max(0, Math.min(to, u.to) - Math.max(from, u.from)), 0);
+    const freeLow = (0xa000 - 0x0801) - inUse(0x0801, 0xa000);
+    const freeC = 0x1000 - inUse(0xc000, 0xd000);
+    el.append(bar, h('div', { class: 'ub-mem-text' },
+      `Code ${hex4(r.start)}-${hex4(r.codeEnd - 1)} (${(r.codeEnd - r.start).toLocaleString()} bytes) · variables ${(r.end - r.codeEnd).toLocaleString()} bytes · free ${freeLow.toLocaleString()} bytes below $A000, ${freeC.toLocaleString()} at $C000` +
+      (r.basicOff ? ' · BASIC off while running' : '')));
   }
 
   private showProblems(result: CompileResult | null): void {
     const el = this.problemsEl;
     el.textContent = '';
     if (!this.problems.length && result) {
-      el.append(h('div', { class: 'ok' }, `✓ No problems · ${result.prg.length - 2} bytes of machine code · Ctrl+Enter runs it`));
+      el.append(h('div', { class: 'ok' }, `✓ No problems · ${result.codeEnd - result.start} bytes of machine code · Ctrl+Enter runs it`));
       return;
     }
     for (const p of this.problems) {

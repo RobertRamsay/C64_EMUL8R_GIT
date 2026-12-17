@@ -1,0 +1,47 @@
+// 06 FUNCTIONS AND PROCEDURES: name a piece of code and use it again
+//
+// A procedure does something. A function works out a value and "return"s it.
+// They can sit anywhere in the program; they only run when called.
+
+procedure title(row)
+  print at 0, row, "========================================";
+end procedure
+
+// a function gives back a value with "return"
+function square(n)
+  return n * n
+end function
+
+// parameters can have a default value, used when the call leaves it out
+procedure stars(count, row = 20)
+  print at 0, row, "";
+  repeat count: print "*";
+end procedure
+
+// variables set inside a function are its own ("local"): the program's "x"
+// is not changed. "shared" uses the program's variable instead.
+function add_points(p)
+  shared score
+  x = 999                      // a local x
+  score = score + p
+  return score
+end function
+
+cls
+title 0
+print at 4, 1, "FUNCTIONS AND PROCEDURES"
+title 2
+
+print at 0, 4, "SQUARE OF 12 IS "; square(12)
+print at 0, 5, "SQUARE OF SQUARE OF 3 IS "; square(square(3))
+
+x = 5
+score = 0
+print at 0, 7, "SCORE NOW "; add_points(10)
+print at 0, 8, "SCORE NOW "; add_points(25)
+print at 0, 9, "X IS STILL "; x
+
+// three ways to call a procedure
+stars 10                 // the default row (20)
+stars(20, 21)
+call stars(30, 22)

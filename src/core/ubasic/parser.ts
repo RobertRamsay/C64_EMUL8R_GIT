@@ -25,7 +25,11 @@ export function lex(src: string): Tok[] {
     const c = src[i];
     if (c === '\n') { out.push({ t: 'nl', v: '\n', line, col: col() }); i++; line++; lineStart = i; continue; }
     if (c === ' ' || c === '\t' || c === '\r') { i++; continue; }
-    if (c === "'") { while (i < src.length && src[i] !== '\n') i++; continue; }
+    // comments: ' or // anywhere, ; as the first thing on a line (elsewhere ; joins things in print)
+    if (c === "'" || (c === '/' && src[i + 1] === '/') || (c === ';' && !src.slice(lineStart, i).trim())) {
+      while (i < src.length && src[i] !== '\n') i++;
+      continue;
+    }
     const start = col();
     if (/[0-9]/.test(c)) {
       let j = i;
@@ -66,7 +70,7 @@ export function lex(src: string): Tok[] {
 }
 
 // ------------------------------------------------------------------ tree
-export interface Pos { line: number; col: number }
+export interface Pos { line: number; col: number; /** for blocks: the line of their closing word (next, end while...) */ endLine?: number }
 
 export type Expr = Pos & (
   | { k: 'num'; v: number }
@@ -116,7 +120,7 @@ export type Stmt = Pos & (
 
 export interface Param { name: string; def?: Expr }
 export interface Routine extends Pos { name: string; isFunction: boolean; params: Param[]; body: Stmt[] }
-export interface Program { main: Stmt[]; routines: Routine[] }
+export interface Program { main: Stmt[]; routines: Routine[]; /** where the machine code goes (code at $C000) */ codeAt?: { addr: number } & Pos }
 
 // ------------------------------------------------------------------ names
 
@@ -151,6 +155,8 @@ class Parser {
   private p = 0;
   private consts = new Map<string, number>();
   private routines: Routine[] = [];
+  private codeAt?: { addr: number } & Pos;
+  private statements = 0;
   private inRoutine: Routine | null = null;
 
   constructor(private toks: Tok[]) {}
@@ -197,7 +203,7 @@ class Parser {
   program(): Program {
     const main = this.block([]);
     if (this.tok.t !== 'eof') this.err(`Didn't expect ${this.desc(this.tok)} here`);
-    return { main, routines: this.routines };
+    return { main, routines: this.routines, codeAt: this.codeAt };
   }
 
   /** Is the next thing one of these block enders? ('end x' is two words.) */
@@ -235,6 +241,7 @@ class Parser {
   }
 
   private statement(): Stmt | null {
+    this.statements++;
     const t = this.tok;
     const at = this.pos(t);
     if (t.t !== 'id') this.err(`A line can't start with ${this.desc(t)}`);
@@ -263,19 +270,21 @@ class Parser {
         const to = this.expr();
         const step = this.acceptId('step') ? this.expr() : undefined;
         const body = this.block(['next']);
+        const endLine = this.tok.line;
         this.p++; // next
         if (this.kind() === 'id' && !this.atEol()) {
           if (this.tok.v !== v.name) this.err(`This "next" is for "${this.tok.v}", but the loop is for "${v.name}"`);
           this.p++;
         }
-        return { ...at, k: 'for', v, from, to, step, body };
+        return { ...at, endLine, k: 'for', v, from, to, step, body };
       }
       case 'repeat': {
         this.p++;
         if (this.atEol()) {
           const body = this.block(['until']);
+          const endLine = this.tok.line;
           this.p++;
-          return { ...at, k: 'repeatUntil', body, cond: this.expr() };
+          return { ...at, endLine, k: 'repeatUntil', body, cond: this.expr() };
         }
         const count = this.expr();
         this.acceptId('times');
@@ -290,22 +299,33 @@ class Parser {
           return { ...at, k: 'repeatN', count, body };
         }
         const body = this.block(['end repeat']);
+        const endLine = this.tok.line;
         this.p += 2;
-        return { ...at, k: 'repeatN', count, body };
+        return { ...at, endLine, k: 'repeatN', count, body };
       }
       case 'while': {
         this.p++;
         const cond = this.expr();
         const body = this.block(['end while']);
+        const endLine = this.tok.line;
         this.p += this.isId('wend') ? 1 : 2;
-        return { ...at, k: 'while', cond, body };
+        return { ...at, endLine, k: 'while', cond, body };
       }
       case 'forever': {
         this.p++;
         const body = this.block(['end forever']);
+        const endLine = this.tok.line;
         this.p += 2;
-        return { ...at, k: 'forever', body };
+        return { ...at, endLine, k: 'forever', body };
       }
+      case 'code':
+        if (this.isId('at', this.peek())) {
+          if (this.statements > 1 || this.inRoutine) this.err('"code at" must be the first line of the program (before any other command)');
+          this.p += 2;
+          this.codeAt = { ...at, addr: this.constExpr('the code address') & 0xffff };
+          return null;
+        }
+        break;
       case 'exit': this.p++; return { ...at, k: 'exit' };
       case 'continue': this.p++; return { ...at, k: 'continue' };
       case 'select': {
@@ -420,6 +440,7 @@ class Parser {
         const r: Routine = { ...at, name: n.v, isFunction: w === 'function', params, body: [] };
         this.inRoutine = r;
         r.body = this.block([`end ${w}`]);
+        r.endLine = this.tok.line;
         this.inRoutine = null;
         this.p += 2;
         this.routines.push(r);

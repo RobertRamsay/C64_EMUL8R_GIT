@@ -1,6 +1,6 @@
 # Ultimate BASIC — design proposal
 
-Working name. Status: planning, nothing built yet (2026-12-17).
+Working name. Status (2026-12-17): stage 1 (compiler) and stage 2 (editor) built; see section 13.
 
 A BASIC for the C64 that reads as close to plain English as possible and
 turns the hardware registers into simple words: `border C_WHITE`,
@@ -40,7 +40,8 @@ sell them, no credit needed (welcome, though).
 
 4. **Numbers always work** wherever a named value does.
 5. **`=` is optional** for simple settings: `border C_WHITE` = `border = C_WHITE`.
-6. No line numbers; capitals don't matter; comments start with `'` or `rem`.
+6. No line numbers; capitals don't matter. Comments: `//` or `'` anywhere on a line, `;` as the
+   first thing on a line (elsewhere `;` joins things in `print`), or `rem`.
 
 ## 3. Colours
 
@@ -70,6 +71,7 @@ words stay free for variables.
 | `function name(a, b)` … `return value` … `end function` | named routine that gives a result: `d = distance(x1, y1, x2, y2)` (see section 5) |
 | `end` / `stop` | end the program / pause into the debugger |
 | `include "file.ub"` | pull in a file from outside the project |
+| `code at $C000` | first line only: where the machine code goes (see section 14) |
 | `asm` … `end asm` | inline 6502 assembly |
 
 ### Variables, data and maths
@@ -142,6 +144,26 @@ A small 16-bit generator, a few cycles per number.
 | `wait frame` / `wait frames n` | sync to the refresh (50/s PAL, 60/s NTSC) |
 | `wait raster n`, `raster` | wait for / read the beam line |
 | `on raster n call proc` | raster interrupt (splits, more than 8 sprites) |
+
+### Including graphics, sound and data files
+
+Sprites, character sets, pictures, maps and music are made in their own editors
+(the emulator's sprite editor, the C64 Dev Machine) and included by file, so the
+program text stays readable:
+
+| Command | Meaning |
+|---|---|
+| `include sprites "ship.spd" at 13` | sprite frames from a sprite file (SpritePad .spd, raw 64-byte frames, or the sprite editor's files), first frame number 13 |
+| `include charset "font.bin"` / `include charset "font.64c"` | a character set |
+| `include picture "title.koa"` | a Koala multicolour picture (also hires .art/.bin) |
+| `include map "level1.bin" as level1` | a screen or tile map, read with `level1(x, y)` |
+| `include music "tune.sid"` | a SID tune, played with `play sid` |
+| `include data "table.bin" as table` | any bytes, read with `table(i)` |
+
+The compiler places each file in memory where the VIC-II can see it (sprites
+and character sets must sit in the same 16 KB bank as the screen) and shows it
+in the memory bar; a file that doesn't fit, or a place the VIC-II can't see,
+is reported in plain English.
 
 ### Sprites (0–7)
 | Command | Meaning |
@@ -296,7 +318,19 @@ in the debugger with variables by name in the Watch tab.
   parameter hints, the reference and an exported web/PDF manual, so they never
   disagree.
 
-## 9. Extras
+## 9. Learning aids (built)
+
+- **Machine code view** (editor button "Machine code"): the 6502 code made from
+  the line the cursor is on, as soon as the line compiles: address, bytes,
+  instruction, and a plain note ("; prints a number", "; border colour").
+  Loop counting and jumping back are shown on the closing line (`next`, `end while`).
+- **Memory bar**: the whole 64 KB, with the C64's own areas, the screen, ROMs,
+  I/O, your code and your variables, plus bytes used and free.
+- **Examples**: 01 Hello … 12 Code at, and a dice game, each fully commented,
+  covering every command built so far (Examples menu; files in
+  `examples/ultimate-basic`). New commands get an example as they are added.
+
+## 9b. Extras
 
 - Claude link: MCP tools to write, compile and run Ultimate BASIC programs.
 - Later: character set editor link, like the sprite editor link.
@@ -321,3 +355,28 @@ Language: structure, functions/procedures, variables, loops (incl.
 joystick and keys, simple sound. Editor: projects and scripts, autocomplete,
 hover, errors, command reference with search. Then graphics modes, raster
 interrupts, disk, Ultimate commands, source-level debugging.
+
+## 13. Progress
+
+- Stage 1, compiler: done (`src/core/ubasic`, tests in `tools/ubasic-test.ts`,
+  `npm run ub -- file.ub` builds a .prg from the command line).
+- Stage 2, editor: done (Ctrl+E), plus the learning aids in section 9.
+- Next: stage 3, sprites, input and sound, with the include commands above.
+
+## 14. Where the code goes (`code at`)
+
+Without it, the code starts at $080D, right after `10 SYS2061`. With
+`code at $xxxx` as the first line, the code is built for that address and a
+loader at $080D copies it there and calls it.
+
+| Area | |
+|---|---|
+| below $0900 | refused: zero page, stack, KERNAL work area, screen, the loader |
+| $0900-$9FFF | fine: free BASIC memory |
+| $A000-$BFFF | allowed with a warning: under the BASIC ROM, switched off while running and back on at the end |
+| $C000-$CFFF | fine: 4 KB that BASIC never uses |
+| $D000-$DFFF | refused: VIC-II, SID, CIA chips |
+| $E000-$FFFF | refused: under the KERNAL ROM, which programs need |
+
+A program whose code or variables run past $9FFF switches BASIC off by itself
+(with the same warning); past $CFFF it is too big.

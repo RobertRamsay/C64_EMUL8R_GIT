@@ -1,0 +1,34 @@
+// 11 MEMORY: peek and poke
+//
+// The C64 has 65536 bytes of memory, numbered 0 to 65535 ($0000-$FFFF).
+// poke address, value   puts a byte (0-255) into memory
+// peek(address)         reads a byte
+// peekw(address)        reads two bytes as one number (low byte first)
+//
+// Some addresses are special:
+//   $0400-$07E7  the screen: one byte per character (40 x 25)
+//   $D800-$DBE7  colour memory: the colour of each character
+//   $D020, $D021 border and background colour (what "border" and "background" set)
+
+cls
+print "POKING THE SCREEN DIRECTLY:"
+
+// screen codes: 1 = A, 2 = B ... 26 = Z, 81 = a ball, 160 = a solid block
+for i = 0 to 39
+  poke 1024 + 3 * 40 + i, 160                 // row 3: solid blocks
+  poke 55296 + 3 * 40 + i, i mod 16           // ...in all 16 colours
+next
+
+poke 1024 + 5 * 40 + 10, 8                    // "H" at column 10, row 5
+poke 1024 + 5 * 40 + 11, 9                    // "I"
+
+// the same as "border C_RED", done by hand
+poke $d020, 2
+print at 0, 7, "BORDER WAS SET WITH POKE: "; peek($d020) and 15
+
+// peekw reads 2 bytes: the KERNAL keeps the start of BASIC at 43-44
+print at 0, 9, "BASIC STARTS AT "; peekw(43)
+
+// spare memory you can use for your own bytes: $C000-$CFFF (49152-53247)
+poke 49152, 123
+print at 0, 11, "STORED 123 AT 49152, READ BACK: "; peek(49152)

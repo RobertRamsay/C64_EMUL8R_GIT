@@ -1,0 +1,40 @@
+// 03 NUMBERS: variables and maths
+//
+// A variable is a named box that holds a whole number from -32768 to 32767.
+// You don't need to declare them: set one and it exists (it starts at 0).
+
+cls
+score = 100              // set a variable
+lives = 3
+score = score + 50       // change it using its old value
+print "SCORE "; score; " LIVES "; lives
+
+// + - * / and mod (the remainder after dividing)
+print "7 * 6 = "; 7 * 6
+print "17 / 5 = "; 17 / 5; "  (whole numbers only)"
+print "17 MOD 5 = "; 17 mod 5
+print "2 + 3 * 4 = "; 2 + 3 * 4; "  (* before +)"
+print "(2 + 3) * 4 = "; (2 + 3) * 4
+
+// numbers can be written in hex ($) or binary (%)
+print "$FF = "; $ff; "  %1010 = "; %1010
+
+// const: a fixed value with a name (it can't change while running)
+const max_lives = 5
+print "MAX LIVES "; max_lives
+
+// handy functions
+print "ABS(-7) = "; abs(-7)          // without the minus sign
+print "SGN(-7) = "; sgn(-7)          // -1, 0 or 1
+print "MIN(4,9) = "; min(4, 9); "  MAX(4,9) = "; max(4, 9)
+print "HI($1234) = "; hi($1234); "  LO($1234) = "; lo($1234)   // the two bytes of a number
+
+// bits: and, or, xor, not, and shifting with << and >>
+print "12 AND 10 = "; 12 and 10; "  12 OR 10 = "; 12 or 10
+print "12 XOR 10 = "; 12 xor 10; "  NOT 0 = "; not 0
+print "1 << 4 = "; 1 << 4; "  64 >> 2 = "; 64 >> 2
+
+// numbers wrap round past 32767, like on a real C64
+big = 32767
+big = big + 1
+print "32767 + 1 = "; big

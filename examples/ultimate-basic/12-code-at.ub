@@ -1,0 +1,25 @@
+// 12 CODE AT: choosing where the machine code goes
+//
+// Normally the program starts at $080D, right after the "10 SYS2061" line
+// that starts it. "code at" as the very first line puts it somewhere else.
+// A small loader at $080D then copies it there and starts it.
+//
+// Good places:
+//   $0900-$9FFF  normal free memory (38 KB)
+//   $C000-$CFFF  4 KB that BASIC never uses: a favourite spot
+//   $A000-$BFFF  allowed, but it's under the BASIC ROM, so BASIC is switched
+//                off while the program runs (you'll get a warning)
+// Not allowed (you'll get an error):
+//   below $0900  the C64's own work areas and the screen
+//   $D000-$DFFF  the VIC-II, SID and CIA chips
+//   $E000-$FFFF  under the KERNAL ROM, which programs need
+//
+// Open the Machine code view in the editor and watch the addresses:
+// they start at $C000.
+
+code at $C000
+
+cls
+print "THIS PROGRAM RUNS FROM $C000"
+print "THE BASIC MEMORY BELOW IS FREE"
+print "FOR DATA, GRAPHICS OR MUSIC."

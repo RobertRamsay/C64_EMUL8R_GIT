@@ -1,0 +1,26 @@
+// 10 JUMPS: labels, goto and gosub
+//
+// "label name" marks a place. goto jumps there. gosub jumps there and
+// "return" comes back. Functions and procedures (example 06) are usually
+// clearer, but goto and gosub are how classic BASIC did it.
+
+cls
+gosub show_title          // go and do the title, then come back
+print "BACK FROM THE TITLE"
+
+n = 0
+label again
+n = n + 1
+print "ROUND "; n
+if n < 3 then goto again  // jump back up: a loop made by hand
+
+goto finish               // skip over the next lines
+print "YOU NEVER SEE THIS"
+
+label finish
+print "FINISHED"
+end                       // stop the program here
+
+label show_title
+print "*** JUMPS ***"
+return

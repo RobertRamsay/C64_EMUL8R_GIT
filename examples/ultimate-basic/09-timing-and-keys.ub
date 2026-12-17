@@ -1,0 +1,33 @@
+// 09 TIMING AND KEYS
+//
+// wait frame      waits for the next screen refresh (50 a second on PAL, 60 on NTSC)
+// wait frames n   waits n refreshes
+// wait n seconds  waits whole seconds
+// wait key        waits until a key is pressed
+
+cls
+print "COUNTING SECONDS:"
+for s = 1 to 3
+  wait 1 seconds
+  print s; "...";
+next
+print " GO!"
+
+// smooth movement: change something once per frame
+print
+print "A BAR GROWS, ONE STEP EACH FRAME:"
+for x = 0 to 39
+  print at x, 6, "=";
+  wait frame
+next
+
+// counting frames: 150 frames is 3 seconds on PAL (50 a second)
+print at 0, 9, "PRESS A KEY TO COUNT 150 FRAMES"
+wait key
+frames = 0
+repeat 150
+  wait frame
+  frames = frames + 1
+  print at 0, 11, "FRAMES: "; frames;
+end repeat
+print at 0, 13, "THAT TOOK "; frames / 50; " SECONDS ON PAL"

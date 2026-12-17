@@ -1,0 +1,20 @@
+// 01 HELLO: your first program
+// Press Ctrl+Enter (or F5) to run it. Esc puts you back on the C64.
+//
+// Comments are notes for people: the C64 never sees them. Four ways to write one:
+//   // like this, anywhere on a line
+//   ' like this, anywhere on a line
+//   ; like this, but only as the first thing on a line
+//   rem like old C64 BASIC
+; (this line is a comment too)
+
+cls                          // clear the screen
+print "HELLO, WORLD!"        ' print some text, then go to the next line
+print "2 + 3 = "; 2 + 3      // ; joins things together on one line
+print "A", "B", "C"          // , puts a space between them
+print "NO NEW LINE ";        // a ; at the end stays on the same line...
+print "AFTER THIS"           // ...so this carries on where that stopped
+rem print "NOT PRINTED"     (rem turns the whole line into a comment)
+
+// print at column, row puts text anywhere (columns 0-39, rows 0-24)
+print at 10, 12, "IN THE MIDDLE"

@@ -236,3 +236,15 @@ export function emitRuntime(a: Asm, used: Set<string>): void {
     ROUTINES[n].emit(a);
   }
 }
+
+/** What each runtime routine does, for the machine code view. */
+export const RUNTIME_NOTES: Record<string, string> = {
+  negT0: 'makes a number negative', negT1: 'makes a number negative', negT3: 'makes a number negative',
+  mul: 'multiplies two numbers', udiv: 'divides (no signs)', div: 'divides two numbers', mod: 'remainder after dividing',
+  prnum: 'prints a number', prstr: 'prints text', wf: 'waits for the next frame', wfn: 'waits a number of frames',
+  wsec: 'waits a number of seconds', wkey: 'waits for a key', rng: 'next random number', rnd: 'random number below a limit',
+  seedset: 'sets the random seed', randomize: 'mixes timing into the random seed',
+};
+
+/** Names of the KERNAL routines programs call. */
+export const KERNAL_NAMES: Record<number, string> = { [CHROUT]: 'CHROUT (KERNAL: print a character)', [GETIN]: 'GETIN (KERNAL: read a key)', [PLOT]: 'PLOT (KERNAL: move the cursor)' };
