@@ -1052,7 +1052,7 @@ export class App {
     if (missing.length) {
       text = 'NEEDS ULTIMATE'; cls = 'warn';
       tip = `This program uses ${missing.join(' and ')}, which ${missing.length > 1 ? 'are' : 'is'} off. Click to switch on Ultimate 64 mode (restarts the program).`;
-      if (!this.ultimateNeedShown) { this.ultimateNeedShown = true; toast(`This program wants Ultimate hardware (${missing.join(', ')}): click NEEDS ULTIMATE in the status bar to switch it on`, false, 6000); }
+      if (!this.ultimateNeedShown && !document.querySelector('.modal-back')) { this.ultimateNeedShown = true; this.ultimateNeeded(missing); }
     } else if (on) {
       text = 'ULTIMATE 64' + (mhz > 1 ? ` ${mhz} MHz` : '') + (used.length ? ' ✓' : ''); cls = 'on';
       tip = `Ultimate 64 mode is on: 16 MB REU, turbo registers, command interface.${used.length ? ` This program uses: ${used.join(', ')}.` : ' This program hasn’t used Ultimate hardware so far.'} Click for Ultimate settings.`;
@@ -1063,6 +1063,43 @@ export class App {
     if (b.dataset.tip !== tip) { b.dataset.tip = tip; b.setAttribute('aria-label', tip); }
     b.className = 'st-ultimate ' + cls;
     document.getElementById('screen-wrap')?.classList.toggle('ultimate', on);
+  }
+
+  /** the program the user said "Not now" to, so restarting it doesn't ask again */
+  private ultimateDeclined = '';
+
+  /**
+   * A program touched Ultimate hardware that is off: ask whether to switch to
+   * Ultimate 64 mode (or just do it, or only show the badge, per Settings > Ultimate).
+   */
+  private ultimateNeeded(missing: string[]): void {
+    const mode = this.settings.ultimate.needPrompt;
+    const name = this.lastStart?.name ?? '';
+    if (mode === 'auto') { this.setUltimateMode(true); return; }
+    if (mode === 'badge' || (name && name === this.ultimateDeclined)) {
+      toast(`This program wants Ultimate hardware (${missing.join(', ')}): click NEEDS ULTIMATE in the status bar to switch it on`, false, 6000);
+      return;
+    }
+    const remember = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    const close = (yes: boolean) => {
+      back.remove();
+      if (remember.checked) { this.settings.ultimate.needPrompt = yes ? 'auto' : 'badge'; this.persist(); }
+      if (yes) { this.ultimateDeclined = ''; this.setUltimateMode(true); }
+      else { this.ultimateDeclined = name; toast('Staying a stock C64: click NEEDS ULTIMATE in the status bar to switch later', false, 4000); }
+    };
+    const back = h('div', { class: 'modal-back' },
+      h('div', { class: 'modal notice' },
+        h('div', { class: 'modal-head' }, h('h2', {}, 'This program needs an Ultimate 64'), btn('', { icon: 'close', cls: 'icon small', onClick: () => close(false) })),
+        h('div', { class: 'modal-page' },
+          h('p', {}, `${name || 'The program'} uses ${missing.join(' and ')}, which ${missing.length > 1 ? 'are' : 'is'} switched off, so it may not run properly.`),
+          h('p', {}, 'Switch to Ultimate 64 mode (recommended)? That turns on a 16 MB REU, the turbo registers and the command interface, and restarts the program.'),
+          h('label', { class: 'row' }, remember, ' Don’t ask again (you can change this in Settings > Ultimate)')),
+        h('div', { class: 'modal-foot' },
+          btn('Not now', { onClick: () => close(false) }),
+          btn('Switch to Ultimate 64', { cls: 'primary', onClick: () => close(true) }))));
+    back.addEventListener('close', () => close(false));
+    document.body.append(back);
+    back.querySelector<HTMLButtonElement>('.modal-foot .primary')?.focus();
   }
 
   /** Ultimate 64 mode: the hardware Ultimate programs expect is all on. */

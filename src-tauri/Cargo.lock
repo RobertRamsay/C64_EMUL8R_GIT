@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "c64emul8r"
-version = "0.4.24"
+version = "0.4.25"
 dependencies = [
  "gilrs",
  "regex",

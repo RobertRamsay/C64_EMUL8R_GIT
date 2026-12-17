@@ -55,7 +55,8 @@ export interface Settings {
     autofireHz: number;
   };
   /** device: address of a real C64 Ultimate for "Send to C64 Ultimate" (blank = not set), password: its network password */
-  ultimate: { browseDir: string; device: string; password: string };
+  /** needPrompt: what happens when a program touches Ultimate hardware that is off (ask = pop-up, auto = switch on, badge = status bar only) */
+  ultimate: { browseDir: string; device: string; password: string; needPrompt: 'ask' | 'auto' | 'badge' };
   /** dbgBottom: height of the debugger's bottom panel in px (0 = default) */
   ui: { debugger: boolean; lastDir: string; recent: string[]; heatmap: boolean; spriteBounds: boolean; autoSymbols: boolean; symbolPath: string; panelSizes: string; notesWidth: number; history: boolean; binaryMonitor: boolean; mcpLink: boolean; dbgBottom: number; frameDir: string; frameSkipMoved: boolean; frameAutoCrop: boolean; frameIsolate: number; engineNotice: string; joyKeys: boolean; debugStart: boolean; startAddr: string };
 }
@@ -75,7 +76,7 @@ export const DEFAULT_SETTINGS: Settings = {
     gamepad: { fire: [0, 2], up: [1], autofire: [3], deadzone: 0.35, keys: [{ button: 9, key: 'RUNSTOP' }, { button: 8, key: 'SPACE' }, { button: 5, key: 'F1' }] },
     autofireHz: 8,
   },
-  ultimate: { browseDir: '', device: '', password: '' },
+  ultimate: { browseDir: '', device: '', password: '', needPrompt: 'ask' },
   ui: { debugger: false, lastDir: '', recent: [], heatmap: false, spriteBounds: false, autoSymbols: false, symbolPath: '', panelSizes: '', notesWidth: 0, history: true, binaryMonitor: false, mcpLink: false, dbgBottom: 0, frameDir: '', frameSkipMoved: true, frameAutoCrop: false, frameIsolate: 1, engineNotice: '', joyKeys: true, debugStart: false, startAddr: '' },
 };
 
