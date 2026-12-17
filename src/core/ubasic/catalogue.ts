@@ -12,10 +12,10 @@ import { EFFECTS } from './sound-rt';
 
 export type Category =
   | 'Program' | 'Variables and maths' | 'Random numbers' | 'Decisions and loops' | 'Screen and text'
-  | 'Text' | 'Graphics' | 'Raster and scrolling' | 'Sprites' | 'Sprite movement' | 'Collisions' | 'Input' | 'Sound' | 'Time and memory' | 'Named values';
+  | 'Text' | 'Included files' | 'Graphics' | 'Raster and scrolling' | 'Sprites' | 'Sprite movement' | 'Collisions' | 'Input' | 'Sound' | 'Time and memory' | 'Named values';
 
 export const CATEGORIES: Category[] = ['Program', 'Variables and maths', 'Random numbers', 'Decisions and loops', 'Screen and text',
-  'Text', 'Graphics', 'Raster and scrolling', 'Sprites', 'Sprite movement', 'Collisions', 'Input', 'Sound', 'Time and memory', 'Named values'];
+  'Text', 'Included files', 'Graphics', 'Raster and scrolling', 'Sprites', 'Sprite movement', 'Collisions', 'Input', 'Sound', 'Time and memory', 'Named values'];
 
 export interface Entry {
   name: string;
@@ -148,7 +148,7 @@ export const CATALOGUE: Entry[] = [
   cmd('Sound', 'voice off', 'voice off(v)', 'Lets the note go: it fades by its release.', { range: 'v 1-3', example: 'voice off(1)', snip: 'voice off(${1:1})' }),
   cmd('Sound', 'play', 'play "C4 E4:20 R G4"', 'Plays a tune on voice 1 by itself. Notes like C4, F#3, Bb2; :20 = lasts 20 frames (normally 10); R = rest.', { example: 'play "C4 E4 G4 C5:20"', snip: 'play "${1:C4 E4 G4}"' }),
   cmd('Sound', 'wait music', 'wait music', 'Waits for the tune to finish.', { example: 'play "C4 E4"\nwait music' }),
-  cmd('Sound', 'stop music', 'stop music', 'Stops the tune now.', { example: 'stop music' }),
+  cmd('Sound', 'stop music', 'stop music', 'Stops the tune now (a play "notes" tune or an included SID tune).', { example: 'stop music' }),
   cmd('Sound', 'sound', `sound ${Object.keys(EFFECTS).join(' / ')}`, 'A ready-made sound effect, on voice 3.', { example: 'sound zap', snip: 'sound ${1:zap}' }),
   cmd('Sound', 'filter cutoff', 'filter cutoff n', 'Where the filter cuts the sound.', { range: '0-2047', reg: '$D415-$D416', example: 'filter cutoff 800', snip: 'filter cutoff ${1:1000}' }),
   cmd('Sound', 'filter resonance', 'filter resonance n', 'How much the filter rings at the cutoff.', { range: '0-15', reg: '$D417', example: 'filter resonance 10', snip: 'filter resonance ${1:8}' }),
@@ -174,7 +174,7 @@ export const CATALOGUE: Entry[] = [
   cmd('Screen and text', 'fill', 'fill x, y, width, height, character, colour', 'Fills a block of the text screen with one character in one colour.', { example: 'cls\nfill 5, 5, 10, 3, 160, C_RED', snip: 'fill ${1:x}, ${2:y}, ${3:width}, ${4:height}, ${5:160}, ${6:C_RED}' }),
   cmd('Screen and text', 'reverse', 'reverse on/off', 'Prints in reverse (the colours swapped) until reverse off or the end of the line.', { example: 'reverse on\nprint "IMPORTANT"\nreverse off', snip: 'reverse ${1:on}' }),
   cmd('Screen and text', 'screen', 'screen on/off', 'Blanks the screen (just the border colour) or shows it again. Drawing while it\'s off is a little faster.', { reg: '$D011 bit 4', example: 'screen off\nwait 1 seconds\nscreen on', snip: 'screen ${1:off}' }),
-  cmd('Screen and text', 'charset', 'charset upper/lower', 'Which letters show: upper = capitals and graphics (the C64 starts like this), lower = small and capital letters.', { reg: '$D018 bit 1', example: 'charset lower\nprint "Hello"', snip: 'charset ${1:lower}' }),
+  cmd('Screen and text', 'charset', 'charset upper/lower/name', 'Which letters show: upper = capitals and graphics (the C64 starts like this), lower = small and capital letters, or the name of an included character set.', { reg: '$D018 bit 1', example: 'charset lower\nprint "Hello"', snip: 'charset ${1:lower}' }),
 
   // ---------------------------------------------------------------- text
   cmd('Text', 'text variables', 'name$ = "text"', 'A name ending in $ holds text instead of a number: up to 80 letters, digits and symbols. Join texts with +. A text that was never set is empty ("").', { range: '0-80 characters', example: 'name$ = "ADA"\ngreeting$ = "HELLO " + name$ + "!"\nprint greeting$', snip: '${1:name}$ = "${2:HELLO}"' }),
@@ -188,6 +188,17 @@ export const CATALOGUE: Entry[] = [
   fn('Text', 'val', 'val(text$)', 'The number at the start of a text (spaces and a - are fine; 0 when there isn\'t one).', { example: 'print val("42 APPLES") + 1', snip: 'val(${1:text$})' }),
   fn('Text', 'chr$', 'chr$(code)', 'The character with this code (PETSCII: 65 is A, 13 is RETURN, 147 clears the screen).', { range: '0-255', example: 'print chr$(65) + chr$(66) + chr$(67)', snip: 'chr$(${1:65})' }),
   fn('Text', 'asc', 'asc(text$)', 'The code of the first character (0 for empty text).', { example: 'print asc("A")', snip: 'asc(${1:text$})' }),
+
+  // ---------------------------------------------------------------- included files
+  cmd('Included files', 'include data', 'include data "file" as name', 'Puts a file\'s bytes into the program. Read them with name(i), i from 0. The file sits next to the program.', { snip: 'include data "${1:table.bin}" as ${2:table}' }),
+  cmd('Included files', 'include map', 'include map "file" as name width w', 'A map or level: a file of bytes, w to a row. Read it with name(x, y). Made in a map editor (raw bytes) or by any program that writes bytes.', { range: 'width 1-1024', snip: 'include map "${1:level.bin}" as ${2:level} width ${3:40}' }),
+  cmd('Included files', 'include charset', 'include charset "file" as name', 'A character set of your own (up to 256 characters of 8 x 8, 2048 bytes; a .64c with its load address is fine too). It goes where the VIC-II can see it and is switched on from the start; charset name, charset upper and charset lower switch between them.', { reg: '$D018 bits 1-3; the set at $2000-$3FFF', snip: 'include charset "${1:font.64c}" as ${2:font}' }),
+  cmd('Included files', 'include picture', 'include picture "file" as name', 'A picture: Koala (multicolour, .koa, 10003 bytes) or Art Studio (hires, .art, 9009 bytes). Show it with show picture name.', { snip: 'include picture "${1:title.koa}" as ${2:title}' }),
+  cmd('Included files', 'show picture', 'show picture name', 'Puts an included picture on the screen (it switches to the right bitmap mode). At the end of the program the text screen comes back.', { reg: 'bitmap $2000-$3FFF, colours $0400 and $D800', snip: 'show picture ${1:title}' }),
+  cmd('Included files', 'include music', 'include music "file.sid" as name', 'A SID tune (a PSID .sid file). It sits at the address it was made for (often $1000) and the program\'s code finds a free place around it. Play it with play music name.', { snip: 'include music "${1:tune.sid}" as ${2:tune}' }),
+  cmd('Included files', 'play music', 'play music name [song n]', 'Starts an included SID tune (song 1 unless you say). It plays by itself, 50 times a second, while the program goes on. Sound effects and play "notes" use the same SID chip, so they can mix in oddly.', { snip: 'play music ${1:tune}' }),
+  fn('Included files', 'address of', 'address of name', 'Where an included file (or a list) is in memory, for copy, peek and poke.', { example: 'dim scores(9)\nprint address of scores', snip: 'address of ${1:name}' }),
+  fn('Included files', 'size of', 'size of name', 'How many bytes an included file (or a list) takes.', { example: 'dim scores(9)\nprint size of scores', snip: 'size of ${1:name}' }),
 
   // ---------------------------------------------------------------- graphics
   cmd('Graphics', 'mode', 'mode M_TEXT / M_MULTICOLOUR_TEXT / M_EXTENDED / M_BITMAP / M_MULTICOLOUR_BITMAP', 'The screen mode. The bitmap modes draw pixels (plot, line, circle...): M_BITMAP is 320 x 200 with one pen colour per 8 x 8 block, M_MULTICOLOUR_BITMAP is 160 x 200 wide pixels with up to 3 colours per 4 x 8 block. Switching to a bitmap clears it; at the end of the program the text screen comes back.', { reg: '$D011, $D016, $D018; bitmap $2000-$3FFF', example: 'mode M_BITMAP\ncircle 160, 100, 50\nwait key', snip: 'mode ${1:M_BITMAP}' }),

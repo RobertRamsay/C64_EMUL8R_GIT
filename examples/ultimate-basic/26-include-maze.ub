@@ -1,0 +1,71 @@
+// 26 INCLUDED FILES: A MAZE FROM A MAP FILE
+//
+// Big things like levels, pictures, fonts and music are made in their own
+// tools and included from files that sit next to the program:
+//
+//   include map "maze.bin" as maze width 40     a level: maze(x, y)
+//   include data "colours.bin" as palette       some bytes: palette(i)
+//   include picture "title.koa" as title        then: show picture title
+//   include charset "font.64c" as font          your own letters
+//   include music "tune.sid" as tune            then: play music tune
+//
+// maze.bin is 1000 bytes, 40 to a row: 0 = floor, 1 = wall, 2 = coin.
+// colours.bin holds the colour for each of those.
+// Move the ball with the joystick in port 2 and collect the coins.
+
+include map "maze.bin" as maze width 40
+include data "colours.bin" as palette
+
+const WALL = 1
+const COIN = 2
+
+background C_BLACK
+border C_BLACK
+cls
+
+// draw the map: a solid block (160) for a wall, a dot (46) for a coin
+coins = 0
+for y = 0 to 24
+  for x = 0 to 39
+    t = maze(x, y)
+    if t = WALL then char(x, y) = 160
+    if t = COIN then
+      char(x, y) = 46
+      coins = coins + 1
+    end if
+    charcolour(x, y) = palette(t)
+  next
+next
+
+print at 0, 0, "COINS LEFT: "; coins; "  ";
+px = 2
+py = 2
+got = 0
+
+while got < coins
+  // where would the ball go?
+  nx = px
+  ny = py
+  if joy left(2) then nx = px - 1
+  if joy right(2) then nx = px + 1
+  if joy up(2) then ny = py - 1
+  if joy down(2) then ny = py + 1
+  // walls stop it: look at the map, not the screen
+  if maze(nx, ny) <> WALL then
+    char(px, py) = 32
+    px = nx
+    py = ny
+  end if
+  // a coin under the ball? (the screen shows a dot there)
+  if char(px, py) = 46 then
+    got = got + 1
+    sound pickup
+    print at 0, 0, "COINS LEFT: "; coins - got; "  ";
+  end if
+  char(px, py) = 81
+  charcolour(px, py) = C_WHITE
+  wait frames 6
+end while
+
+print at 0, 0, "ALL "; coins; " COINS! WELL DONE    "
+wait 3 seconds

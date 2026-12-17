@@ -140,6 +140,11 @@ export type Stmt = Pos & (
   | { k: 'spriteSet'; prop: SpriteProp; n?: Expr; e: Expr; fixed?: boolean }
   | { k: 'spriteDefine'; frame: number; data: number[] }
   | { k: 'includeSprites'; path: string; frame: number }
+  /** include data/map/charset/picture/music "file" as name */
+  | { k: 'includeFile'; kind: IncludeKind; path: string; name: string; width?: number }
+  | { k: 'charsetUse'; name: string }
+  | { k: 'showPicture'; name: string }
+  | { k: 'playTune'; name: string; song?: Expr }
   | { k: 'move'; n: Expr; x: Expr; y: Expr; speed?: Expr; fixed?: boolean }
   | { k: 'stopSprite'; n: Expr }
   | { k: 'waitSprite'; n: Expr }
@@ -159,6 +164,8 @@ export type Stmt = Pos & (
   /** screen, graphics, raster and memory commands: what they do is in codegen (CMD_ARGS says how many values) */
   | { k: 'cmd'; op: CmdOp; args: Expr[] }
 );
+
+export type IncludeKind = 'data' | 'map' | 'charset' | 'picture' | 'music';
 
 export type CmdOp = 'setchar' | 'setcolour' | 'fill' | 'reverse' | 'screen' | 'charset' | 'mode' | 'pen' | 'plot' | 'unplot'
   | 'line' | 'box' | 'fbox' | 'circle' | 'bclear' | 'waitRaster' | 'scrollx' | 'scrolly' | 'columns' | 'rows' | 'resetTimer'
@@ -525,6 +532,9 @@ class Parser {
         return { ...at, k: 'call', name: n.v, args };
       }
       case 'end': this.p++; return { ...at, k: 'end' };
+      case 'show':
+        if (this.isId('picture', this.peek())) { this.p += 2; return { ...at, k: 'showPicture', name: this.name('the picture\'s name').v }; }
+        break;
       case 'stop':
         if (this.isId('sprite', this.peek())) { this.p += 2; return { ...at, k: 'stopSprite', n: this.expr() }; }
         if (this.isId('music', this.peek())) { this.p += 2; return { ...at, k: 'stopMusic' }; }
@@ -570,6 +580,11 @@ class Parser {
       }
       case 'play': {
         this.p++;
+        if (this.acceptId('music') || this.acceptId('tune')) {
+          const n = this.name('the tune\'s name (from include music)').v;
+          const song = this.acceptId('song') ? this.expr() : undefined;
+          return { ...at, k: 'playTune', name: n, song };
+        }
         const st = this.tok;
         if (st.t !== 'str') this.err('Put the notes in quotes, like: play "C4 E4 G4:20 R C5"');
         this.p++;
@@ -717,11 +732,29 @@ class Parser {
           if (frame < 0 || frame > 255) this.err('Frame numbers go from 0 to 255');
           return { ...at, k: 'includeSprites', path: f.v, frame };
         }
-        this.err('"include sprites" works now; other kinds of include (charset, picture, map, music) come in a later version');
+        const kinds: Record<string, IncludeKind> = { data: 'data', map: 'map', charset: 'charset', font: 'charset', picture: 'picture', music: 'music', tune: 'music' };
+        const kind = this.tok.t === 'id' ? kinds[this.tok.v] : undefined;
+        if (!kind) this.err('What to include: include sprites, include charset, include picture, include map, include data or include music, then the file name in quotes');
+        this.p++;
+        const f = this.tok;
+        if (f.t !== 'str') this.err(`Put the file name in quotes, like: include ${kind} "file" as name`);
+        this.p++;
+        let name = kind === 'charset' ? 'font' : '';
+        if (this.acceptId('as')) name = this.name(`a name for the ${kind}`).v;
+        else if (kind !== 'charset') this.err(`Give it a name to use in the program: include ${kind} "${f.v}" as ${kind === 'music' ? 'tune' : kind === 'picture' ? 'title' : kind === 'map' ? 'level' : 'table'}`);
+        if (name.endsWith('$')) this.err('Included files have names without $');
+        let width: number | undefined;
+        if (kind === 'map') {
+          if (!this.acceptId('width')) this.err(`A map needs its width (how many bytes a row has): include map "${f.v}" as ${name} width 40`);
+          width = this.constExpr('the map width');
+          if (width < 1 || width > 1024) this.err('A map is 1 to 1024 wide');
+        }
+        return { ...at, k: 'includeFile', kind, path: f.v, name, width };
       }
       // eslint-disable-next-line no-fallthrough
       case 'asm': this.err('"asm" blocks come in a later version');
     }
+    if (w === 'charset' && this.peek().t === 'id' && !['upper', 'lower'].includes(String(this.peek().v))) { this.p++; return { ...at, k: 'charsetUse', name: this.name('a character set name').v }; }
     if ((COMMAND_WORDS.has(w) && !this.isOp('=', this.peek()) && !this.isOp('(', this.peek())) || ((w === 'char' || w === 'charcolour' || w === 'charcolor') && this.isOp('(', this.peek()))) {
       const c = this.command(w);
       if (c) return { ...at, ...c };
@@ -1032,6 +1065,11 @@ class Parser {
     if (w === 'random' && this.isId('seed', this.peek())) { this.p += 2; return { ...at, k: 'seed' }; }
     if (w === 'key') { this.p++; return { ...at, k: 'key' }; }
     if (READINGS.includes(w)) { this.p++; return { ...at, k: 'call', name: w, args: [] }; }
+    if ((w === 'address' || w === 'size') && this.isId('of', this.peek())) {
+      this.p += 2;
+      const n = this.name('the name of an included file');
+      return { ...at, k: 'call', name: w === 'address' ? '$address' : '$size', args: [{ line: n.line, col: n.col, k: 'var', name: n.v }] };
+    }
     if (w === 'joy') {
       this.p++;
       const d = this.tok.t === 'id' ? this.tok.v : '';

@@ -120,6 +120,19 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
     },
   },
 
+  /** bitmap mode A (3 hires, 4 multicolour) on, without clearing it (for a picture already there) */
+  bmregs: {
+    deps: [], emit: (a) => {
+      a.bss('rt_gmode', 1); a.bss('rt_wasbm', 1);
+      const n = a.fresh();
+      a.op('STA', 'abs', 'rt_gmode'); a.op('TAX');
+      a.op('LDA', 'imm', 0x18); a.op('STA', 'abs', 0xd018);
+      a.op('LDA', 'abs', 0xd011); a.op('AND', 'imm', 0x1f); a.op('ORA', 'imm', 0x20); a.op('STA', 'abs', 0xd011);
+      a.op('LDA', 'abs', 0xd016); a.op('AND', 'imm', 0xef); a.op('CPX', 'imm', 4); a.op('BNE', 'rel', n); a.op('ORA', 'imm', 0x10); a.label(n); a.op('STA', 'abs', 0xd016);
+      a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_wasbm'); a.op('RTS');
+    },
+  },
+
   /** back to the normal text screen (at the end of a program that changed it) */
   textreset: {
     deps: [], emit: (a) => {

@@ -453,6 +453,22 @@ interrupts, disk, Ultimate commands, source-level debugging.
     Machine code in `text-rt.ts`.
   - Mixing text and numbers is an error that says what to use (`str$`, `val`).
   - Example 25: guess the word.
+- Stage 6c, included files: done.
+  - `include data "f" as name` (read with `name(i)`), `include map "f" as name width w`
+    (`name(x, y)`), `include charset "f" [as name]` (2048 bytes, or 2050 with a load address;
+    on from the start; `charset name` / `charset upper` / `charset lower`), `include picture
+    "f" as name` + `show picture name` (Koala 10003 bytes multicolour, Art Studio 9009 hires),
+    `include music "f.sid" as name` + `play music name [song n]` + `stop music` (PSID with a
+    play address; RSID refused). `address of name` and `size of name` (also for lists).
+  - Data, maps and pictures sit with the program. Character sets and tunes have fixed places:
+    a character set on a free 2 KB boundary in $2000-$3FFF (not with a bitmap), a tune at its
+    own load address ($0900-$9FFF or $C000-$CFFF). They go into the .prg at those addresses
+    (zero bytes between); when the code would sit on one, it's built again in the first free
+    gap (SYS, or a JMP at $080D when the address has 5 digits). No loader copying.
+  - The tune's play routine runs in the frame interrupt; the interrupt saves the zero page the
+    program works in ($FB-$FE, $22-$27, $57-$58) around it.
+  - The memory bar shows the fixed files. Example 26 (a maze from a map file, with maze.bin and
+    colours.bin made for it).
 
 ## 14. Where the code goes (`code at`)
 

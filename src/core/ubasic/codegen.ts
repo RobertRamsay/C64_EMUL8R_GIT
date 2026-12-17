@@ -12,6 +12,7 @@ import { emitRuntime, T0, T1, T2, T4, PTR, CHROUT, PLOT, GETIN } from './runtime
 import { keyMatrix } from './sprites-rt';
 import { EFFECT_NAMES, noteFreq } from './sound-rt';
 import { readSpriteFile } from '../sprites';
+import { parseSid } from '../loaders';
 import { foldConst, parse, UBError, type CmdOp, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
 import { LIB_FOR, LIB_NAMES, libRoutines } from './lib';
 import { TEXT_MAX, TEXT_SIZE } from './text-rt';
@@ -44,6 +45,10 @@ export interface CompileResult {
   bitmap?: boolean;
   /** internal: the code reaches the bitmap, so it must be built again at $4000 */
   needsMove?: boolean;
+  /** internal: the code overlaps an included file with a fixed address: build it again here */
+  moveTo?: number;
+  /** included files that sit at fixed addresses (character sets, tunes) */
+  blobs?: { from: number; to: number; what: string }[];
 }
 
 const ORG = 0x0801;
@@ -59,6 +64,8 @@ const hex4 = (v: number) => '$' + v.toString(16).toUpperCase().padStart(4, '0');
 export interface CompileOptions {
   /** the contents of included files, by the path written in the program */
   files?: ReadonlyMap<string, Uint8Array>;
+  /** internal: where the code goes when included files need its usual place */
+  org?: number;
 }
 
 export function compile(src: string, opts: CompileOptions = {}): CompileResult {
@@ -69,6 +76,8 @@ export function compile(src: string, opts: CompileOptions = {}): CompileResult {
 export function compileProgram(prog: Program, opts: CompileOptions = {}): CompileResult {
   prog = withLibrary(prog);
   let first = new Gen(prog, false, opts).run();
+  // included files with fixed places (a tune at $1000, a character set) are in the way: the code goes after them
+  for (let i = 0; i < 3 && first.moveTo; i++) { opts = { ...opts, org: first.moveTo }; first = new Gen(prog, false, opts).run(); }
   // too big to fit below a bitmap at $2000: the code goes at $4000 (a loader moves it there)
   if (first.needsMove) {
     prog = { ...prog, codeAt: { addr: 0x4000, line: 1, col: 1 } };
@@ -97,6 +106,19 @@ function withLibrary(prog: Program): Program {
 
 /** A value that needs no work to reach: a fixed number or a variable's address. */
 type Simple = { imm: number } | { mem: Operand };
+
+interface Include {
+  kind: 'data' | 'map' | 'charset' | 'picture' | 'music';
+  label: string;
+  size: number;
+  at: Pos;
+  width?: number;
+  bytes?: Uint8Array;
+  /** where it sits, when that's fixed (character sets, tunes) */
+  fixed?: number;
+  picture?: 'koala' | 'art';
+  tune?: { init: number; play: number; songs: number; name: string };
+}
 
 interface RInfo { r: Routine; label: string; params: string[]; locals: Set<string>; shared: Set<string>; calls: { name: string; at: Pos }[] }
 
@@ -134,6 +156,11 @@ class Gen {
   /** text work buffers in use (each routine has its own: a call mustn't overwrite its caller's) */
   private tdepth = 0;
   private usesDisplay = false;
+  /** included files by name */
+  private includes = new Map<string, Include>();
+  /** included files at fixed addresses (tunes, character sets) */
+  private blobs: { from: number; bytes: Uint8Array; what: string }[] = [];
+  private usesTune = false;
   /** note tables for play, emitted with the text */
   private tunes: { label: string; bytes: number[] }[] = [];
 
@@ -154,30 +181,47 @@ class Gen {
     const a = this.a;
     if (!this.prog.codeAt) {
       // BASIC line 10 SYS<start>; sprite pictures (if they fit below $1000) first, then the code
-      this.early = this.usesSprites && this.frames.size > 0 && EARLY_FRAMES + this.frames.size * 64 <= 0x1000;
-      this.org = this.early ? EARLY_FRAMES + this.frames.size * 64 : START;
-      a.bytes(...stubFor(this.org));
+      this.early = this.usesSprites && this.frames.size > 0 && EARLY_FRAMES + this.frames.size * 64 <= 0x1000
+        && !this.blobs.some((b) => b.from < EARLY_FRAMES + this.frames.size * 64);
+      this.org = this.opts.org ?? (this.early ? EARLY_FRAMES + this.frames.size * 64 : START);
+      // SYS takes 4 digits: further up, a JMP at $080D goes there
+      a.bytes(...stubFor(this.org <= 9999 ? this.org : START));
       if (a.pc !== START) throw new Error('internal: stub size');
-      if (this.early) { while (a.pc < EARLY_FRAMES) a.bytes(0); this.frameBytes(a); }
+      if (this.org > 9999) a.op('JMP', 'abs', this.org);
+      if (this.early) { this.padTo(a, EARLY_FRAMES); this.frameBytes(a); }
+      this.padTo(a, this.org);
     }
     this.startup();
     this.block(this.prog.main);
     a.op('JMP', 'abs', '__end');
     for (const info of this.routines.values()) this.routine(info);
     a.label('__end');
-    if (this.usesSprites || this.usesSound) a.op('JSR', 'abs', this.use('irqoff'));
+    if (this.usesSprites || this.usesSound || this.usesTune) a.op('JSR', 'abs', this.use('irqoff'));
+    if (this.usesTune) this.tuneOff();
     if (this.usesBitmap || this.usesDisplay) { this.use('textreset'); a.bss('rt_wasbm', 1); a.op('JSR', 'abs', 'rt_textreset'); }
     if (this.usesSound) {
       // let every voice go (release) so nothing hangs on after the program
       for (let v = 0; v < 3; v++) { a.op('LDA', 'abs', { l: 'rt_vctl', off: v }); a.op('AND', 'imm', 0xfe); a.op('STA', 'abs', 0xd404 + v * 7); }
     }
     a.op('LDX', 'abs', '__sp'); a.op('TXS'); a.op('RTS');
-    if (this.usesSprites || this.usesSound) {
+    if (this.usesSprites || this.usesSound || this.usesTune) {
       // the once-a-frame interrupt: only what this program uses, then the KERNAL's own work
       a.label('rt_irq');
       a.op('LDA', 'abs', 0xd019); a.op('STA', 'abs', 0xd019);
       if (this.usesSprites) a.op('JSR', 'abs', this.use('sprframe'));
       if (this.usesSound) a.op('JSR', 'abs', this.use('sndframe'));
+      if (this.usesTune) {
+        // a tune's player may use the same zero page as the program: keep the program's safe
+        const skip = a.fresh();
+        const zp = [T0, T0 + 1, T1, T1 + 1, T2, T2 + 1, 0x24, 0x25, T4, T4 + 1, PTR, PTR + 1];
+        a.bss('rt_tuneon', 1);
+        a.op('LDA', 'abs', 'rt_tuneon'); a.op('BEQ', 'rel', skip);
+        for (const z of zp) { a.op('LDA', 'zp', z); a.op('PHA'); }
+        a.label('rt_tunecall'); a.op('JSR', 'abs', 0);
+        for (const z of [...zp].reverse()) { a.op('PLA'); a.op('STA', 'zp', z); }
+        a.label(skip);
+        this.names.set('rt_tunecall', 'play the tune');
+      }
       a.label('rt_irqjmp'); a.op('JMP', 'abs', 0xea31); // the address is replaced by the old vector
       this.names.set('rt_irq', 'frame interrupt');
     }
@@ -185,10 +229,20 @@ class Gen {
     for (const [text, label] of this.strings) { a.label(label); a.bytes(...petscii(text), 0); }
     for (const [text, label] of this.lstrings) { a.label(label); a.bytes(text.length, ...petscii(text)); }
     for (const tune of this.tunes) { a.label(tune.label); a.bytes(...tune.bytes); }
+    // included data, maps and pictures sit with the program
+    for (const inc of this.includes.values()) if (inc.fixed === undefined && inc.bytes) { a.label(inc.label); a.bytes(...inc.bytes); }
     const codeEnd = a.pc;
     const spr = this.usesSprites ? this.placeFrames() : undefined;
     const end = a.link();
     const at: Pos = this.prog.codeAt ?? { line: 1, col: 1 };
+    // the code mustn't sit on a tune or character set at a fixed place
+    const clash = this.blobs.find((b) => this.org < b.from + b.bytes.length && b.from < end);
+    if (clash) {
+      if (this.prog.codeAt) this.err(`The program (${hex4(this.org)}-${hex4(end - 1)}) is in the way of the ${clash.what} at ${hex4(clash.from)}: use another "code at", or leave it out and the code finds a free place`, at);
+      const to = this.freePlace(end - this.org, START);
+      if (to === undefined || to === this.org) this.err(`There's no room for the program around the ${clash.what} at ${hex4(clash.from)}-${hex4(clash.from + clash.bytes.length - 1)}`, at);
+      return { prg: new Uint8Array(0), start: this.org, codeEnd, end, image: new Uint8Array(0), loaderEnd: 0, basicOff: this.basicOff, lineMap: [], labels: [], warnings: [], moveTo: to };
+    }
     if (this.usesBitmap) {
       // the bitmap is at $2000-$3FFF: too big to fit below it, the code moves to $4000
       if (!this.prog.codeAt && (end > 0x2000 || this.needsMove)) {
@@ -211,12 +265,23 @@ class Gen {
     const image = Uint8Array.from(this.prog.codeAt ? a.out : a.out.slice(this.org - ORG));
     let file: number[];
     let loaderEnd = 0;
-    if (!this.prog.codeAt) file = a.out;
-    else {
+    if (!this.prog.codeAt) {
+      file = a.out;
+      // fixed things above the code go into the file at their place
+      const later = this.blobs.filter((b) => b.from >= ORG + file.length);
+      if (later.length) {
+        const m = new Asm(ORG + file.length);
+        this.padTo(m, Math.max(...later.map((b) => b.from + b.bytes.length)));
+        file = [...file, ...m.out];
+      }
+    } else {
       const m = this.loader(image.length, spr?.before ? (l) => { while (l.pc < spr.from) l.bytes(0); this.frameBytes(l); } : undefined);
       loaderEnd = m.pc;
       m.bytes(...image);
       if (spr?.inLoader && !spr.before) { while (m.pc < spr.from) m.bytes(0); this.frameBytes(m); }
+      const early = this.blobs.find((b) => b.from < m.pc);
+      if (early) this.err(`With "code at", the ${early.what} at ${hex4(early.from)} is where the loader keeps the code: leave "code at" out and the code finds a free place`, at);
+      if (this.blobs.length) this.padTo(m, Math.max(...this.blobs.map((b) => b.from + b.bytes.length)));
       m.link();
       file = m.out;
     }
@@ -230,6 +295,7 @@ class Gen {
     }
     return {
       prg, start: this.org, codeEnd, end, image, loaderEnd, basicOff: this.basicOff, lineMap: this.lineMap, labels, warnings: this.warnings, bitmap: this.usesBitmap,
+      blobs: this.blobs.map((b) => ({ from: b.from, to: b.from + b.bytes.length, what: b.what })),
       sprites: spr && spr.to > spr.from ? { from: spr.from, to: spr.to } : undefined,
     };
   }
@@ -318,6 +384,98 @@ class Gen {
 
   private err(msg: string, at: Pos): never { throw new UBError(msg, at.line, at.col); }
 
+  // ------------------------------------------------------------ included files
+  private readIncludes(): void {
+    const list: (Stmt & { k: 'includeFile' })[] = [];
+    walk(this.prog.main, (s) => { if (s.k === 'includeFile') list.push(s); });
+    for (const r of this.prog.routines) walk(r.body, (s) => { if (s.k === 'includeFile') this.err('Include files outside procedures and functions (at the top of a script)', s); });
+    for (const s of list) {
+      if (this.includes.has(s.name)) this.err(`Two included files are called "${s.name}"`, s);
+      if (this.arrays.has(s.name) || this.routines.has(s.name)) this.err(`"${s.name}" is already a list, procedure or function`, s);
+      let data = this.opts.files?.get(s.path);
+      if (!data) this.err(`Can't find the file "${s.path}". Put it next to the program (save the program first), or write its full path`, s);
+      const label = 'inc_' + s.name;
+      const inc: Include = { kind: s.kind, label, size: data.length, at: s, width: s.width };
+      switch (s.kind) {
+        case 'data': case 'map':
+          if (!data.length) this.err(`"${s.path}" is empty`, s);
+          inc.bytes = data;
+          if (s.kind === 'map' && data.length % s.width! !== 0) this.warnings.push(new UBError(`"${s.path}" has ${data.length} bytes: not a whole number of rows of ${s.width}`, s.line, s.col));
+          break;
+        case 'charset': {
+          // raw (up to 2048 bytes: 256 characters of 8), or with a 2-byte load address first (.64c, .prg)
+          if (data.length > 2048 && data.length <= 2050) data = data.subarray(2);
+          if (data.length > 2048 || data.length % 8) this.err(`"${s.path}" isn't a character set: it should be up to 2048 bytes (8 for each character), this is ${data.length}`, s);
+          inc.bytes = data;
+          inc.size = data.length;
+          break;
+        }
+        case 'picture': {
+          // Koala (multicolour): 8000 bitmap + 1000 screen + 1000 colour + background; Art Studio (hires): 8000 + 1000 screen + border
+          const body = data.length === 10003 || data.length === 9009 ? data.subarray(2) : data;
+          if (body.length === 10001) inc.picture = 'koala';
+          else if (body.length === 9007) inc.picture = 'art';
+          else this.err(`"${s.path}" isn't a picture I know: a Koala picture (10003 bytes, multicolour) or an Art Studio one (9009 bytes, hires). This is ${data.length} bytes`, s);
+          inc.bytes = body;
+          inc.size = body.length;
+          break;
+        }
+        case 'music': {
+          const h = String.fromCharCode(...data.subarray(0, 4));
+          if (h !== 'PSID' && h !== 'RSID') this.err(`"${s.path}" isn't a SID tune (a .sid file starts with PSID)`, s);
+          const sid = parseSid(data);
+          if (sid.type === 'RSID') this.err(`"${s.path}" is an RSID tune: it runs its own interrupts, so it can't play inside a program. Most tunes are PSID`, s);
+          if (!sid.play) this.err(`"${s.path}" sets up its own interrupt (no play address), so it can't play inside a program`, s);
+          const from = sid.load, to = sid.load + sid.data.length;
+          if (from < 0x0900 || (to > 0xa000 && from < 0xc000) || to > 0xd000) {
+            this.err(`"${s.path}" loads at ${hex4(from)}-${hex4(to - 1)}: tunes must sit in $0900-$9FFF or $C000-$CFFF (not over the screen, the BASIC ROM or the chips)`, s);
+          }
+          inc.tune = { init: sid.init || sid.load, play: sid.play, songs: sid.songs, name: sid.name };
+          inc.fixed = from;
+          inc.size = sid.data.length;
+          this.blobs.push({ from, bytes: sid.data, what: `tune ${s.name}${sid.name ? ` (${sid.name})` : ''}` });
+          break;
+        }
+      }
+      this.includes.set(s.name, inc);
+      this.names.set(label, s.name);
+    }
+    // character sets: 2 KB places the VIC-II can see (not $1000-$1FFF, where it sees the ROM one)
+    for (const inc of this.includes.values()) {
+      if (inc.kind !== 'charset') continue;
+      const free = [0x3800, 0x3000, 0x2800, 0x2000].find((at) =>
+        !(this.usesBitmap && at >= 0x2000) && !this.blobs.some((b) => at < b.from + b.bytes.length && b.from < at + 0x800));
+      if (free === undefined) this.err(this.usesBitmap ? 'A bitmap uses $2000-$3FFF, the only place left for a character set: use one or the other' : 'There\'s no room left for this character set ($2000-$3FFF is full)', inc.at);
+      inc.fixed = free;
+      this.blobs.push({ from: free, bytes: inc.bytes!, what: `character set ${(inc.at as Stmt & { k: 'includeFile' }).name}` });
+      this.usesDisplay = true;
+    }
+    this.blobs.sort((x, y) => x.from - y.from);
+    for (let i = 1; i < this.blobs.length; i++) {
+      const p = this.blobs[i - 1];
+      if (this.blobs[i].from < p.from + p.bytes.length) this.err(`${p.what} and ${this.blobs[i].what} need the same memory (${hex4(this.blobs[i].from)})`, this.prog.codeAt ?? { line: 1, col: 1 });
+    }
+  }
+
+  /** zero bytes, and the fixed included files that sit there, up to addr */
+  private padTo(m: Asm, addr: number): void {
+    while (m.pc < addr) {
+      const b = this.blobs.find((x) => x.from === m.pc);
+      if (b) { m.bytes(...b.bytes); continue; }
+      const next = Math.min(addr, ...this.blobs.filter((x) => x.from > m.pc).map((x) => x.from));
+      m.bytes(...new Array(next - m.pc).fill(0));
+    }
+  }
+
+  /** The first place from `from` where `size` bytes miss every fixed thing. */
+  private freePlace(size: number, from: number): number | undefined {
+    const busy: [number, number][] = this.blobs.map((b) => [b.from, b.from + b.bytes.length]);
+    if (this.usesBitmap) busy.push([0x2000, 0x4000]);
+    if (this.early) busy.push([EARLY_FRAMES, EARLY_FRAMES + this.frames.size * 64]);
+    const starts = [from, ...busy.map(([, e]) => (e + 0xff) & ~0xff)].filter((x) => x >= from).sort((x, y) => x - y);
+    return starts.find((c) => c + size <= 0xa000 && !busy.some(([f, e]) => c < e && f < c + size));
+  }
+
   // ------------------------------------------------------------ before code
   private prepass(): void {
     for (const r of this.prog.routines) {
@@ -369,8 +527,11 @@ class Gen {
         if (displayOps.has(s.op)) this.usesDisplay = true;
       }
       walkExprs(s, (e) => { if (e.k === 'call' && e.name === 'point') this.usesBitmap = true; });
+      if (s.k === 'showPicture') this.usesBitmap = true;
+      if (s.k === 'playTune') this.usesTune = true;
+      if (s.k === 'charsetUse') this.usesDisplay = true;
       if (spriteKinds.has(s.k)) this.usesSprites = true;
-      if (soundKinds.has(s.k)) this.usesSound = true;
+      if (soundKinds.has(s.k) && s.k !== 'stopMusic') this.usesSound = true;
       walkExprs(s, (e) => { if (e.k === 'sprite' || e.k === 'hits' || e.k === 'bghit') this.usesSprites = true; });
       if (s.k === 'spriteDefine') addFrame(s.frame, s.data, s);
       else if (s.k === 'includeSprites') {
@@ -385,6 +546,7 @@ class Gen {
     });
     look(this.prog.main);
     this.prog.routines.forEach((r) => look(r.body));
+    this.readIncludes();
     scan(this.prog.main, null);
     for (const info of this.routines.values()) {
       scan(info.r.body, info);
@@ -442,13 +604,34 @@ class Gen {
     }
     if (this.usesSound) a.op('JSR', 'abs', this.use('sndinit'));
     // the interrupt runs from now on
-    if (this.usesSprites || this.usesSound) a.op('JSR', 'abs', this.use('irqon'));
+    // the first included character set is on from the start
+    const font = [...this.includes.values()].find((i) => i.kind === 'charset');
+    if (font) { a.op('LDA', 'abs', 0xd018); a.op('AND', 'imm', 0xf1); a.op('ORA', 'imm', (font.fixed! >> 10) & 0x0e); a.op('STA', 'abs', 0xd018); }
+    if (this.usesTune) { a.bss('rt_tuneon', 1); }
+    if (this.usesSprites || this.usesSound || this.usesTune) a.op('JSR', 'abs', this.use('irqon'));
   }
 
   // ------------------------------------------------------------ names
   /** The address label of a plain variable. */
+  private inc(name: string, at: Pos, kind: Include['kind']): Include {
+    const f = this.includes.get(name);
+    const what = { charset: 'character set', picture: 'picture', music: 'tune', data: 'data', map: 'map' }[kind];
+    if (!f) this.err(`There's no ${what} called "${name}". Include it first: include ${kind} "file" as ${name}`, at);
+    if (f.kind !== kind) this.err(`"${name}" isn't a ${what}`, at);
+    return f;
+  }
+
+  /** stop the tune and let its voices go */
+  private tuneOff(): void {
+    const a = this.a;
+    a.bss('rt_tuneon', 1);
+    a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_tuneon');
+    for (const r of [0xd404, 0xd40b, 0xd412]) a.op('STA', 'abs', r);
+  }
+
   private varLabel(name: string, at: Pos, writing: boolean): string {
     if (name.startsWith('#')) return name.slice(1);
+    if (this.includes.has(name)) this.err(`"${name}" is an included file: ${name}(i) reads it, address of ${name} gives where it is`, at);
     if (name.endsWith('$')) this.err(`"${name}" holds text, not a number. len(${name}) gives its length, val(${name}) reads a number from it`, at);
     if (this.routines.has(name)) this.err(`"${name}" is a ${this.routines.get(name)!.r.isFunction ? 'function' : 'procedure'}, not a variable`, at);
     if (this.arrays.has(name)) this.err(`"${name}" is an array: use ${name}(number)`, at);
@@ -830,12 +1013,43 @@ class Gen {
     const num = (v: number): Expr => ({ line: e.line, col: e.col, k: 'num', v });
     const bin = (op: string, l: Expr, r: Expr): Expr => ({ line: e.line, col: e.col, k: 'bin', op, l, r });
     const rnd = (n: Expr): Expr => ({ line: e.line, col: e.col, k: 'call', name: 'rnd', args: [n] });
-    const textArgs = new Set(['len', 'val', 'asc', 'instr', '$cmp', 'choose']);
+    const textArgs = new Set(['len', 'val', 'asc', 'instr', '$cmp', 'choose', '$address', '$size']);
     if (TEXT_BUILTINS.has(e.name) || (e.name === 'choose' && isText(e))) this.err(`"${e.name}" gives text, but a number is needed here`, e);
     if (!textArgs.has(e.name) && !this.routines.has(e.name)) {
       for (const x of args) if (isText(x)) this.err('This is text, but a number is needed here. val(…) reads a number from text', x);
     }
+    const inc = this.includes.get(e.name);
+    if (inc) {
+      if (inc.kind !== 'data' && inc.kind !== 'map') this.err(`"${e.name}" is ${inc.kind === 'music' ? 'a tune' : inc.kind === 'picture' ? 'a picture' : 'a character set'}: address of ${e.name} and size of ${e.name} work, reading it like a list doesn't`, e);
+      const need = inc.kind === 'map' ? 2 : 1;
+      if (args.length !== need) this.err(inc.kind === 'map' ? `"${e.name}" is a map: ${e.name}(x, y)` : `"${e.name}" is data: ${e.name}(i), i from 0 to ${inc.size - 1}`, e);
+      const at: Expr = inc.kind === 'map'
+        ? { line: e.line, col: e.col, k: 'bin', op: '+', l: { line: e.line, col: e.col, k: 'bin', op: '*', l: args[1], r: num(inc.width!) }, r: args[0] }
+        : args[0];
+      const c = foldConst(at);
+      if (c !== undefined) {
+        if (c < 0 || c >= inc.size) this.err(`${c} is outside "${e.name}", which has ${inc.size} bytes (0 to ${inc.size - 1})`, at);
+        a.op('LDA', 'abs', { l: inc.label, off: c }); a.op('LDX', 'imm', 0);
+        return;
+      }
+      this.ev(at);
+      a.op('CLC'); a.op('ADC', 'imm', { l: inc.label, part: 'lo' }); a.op('STA', 'zp', PTR);
+      a.op('TXA'); a.op('ADC', 'imm', { l: inc.label, part: 'hi' }); a.op('STA', 'zp', PTR + 1);
+      a.op('LDY', 'imm', 0); a.op('LDA', 'izy', PTR); a.op('LDX', 'imm', 0);
+      return;
+    }
     switch (e.name) {
+      case '$address': case '$size': {
+        const n = (args[0] as Expr & { k: 'var' }).name;
+        const f = this.includes.get(n);
+        const arr = this.arrays.get(n);
+        if (!f && !arr) this.err(`"${n}" isn't an included file or a list`, args[0]);
+        if (e.name === '$size') { const v = f ? f.size : arr!.dims.reduce((m, d) => m * (d + 1), 1) * (n.endsWith('$') ? TEXT_SIZE : 2); a.op('LDA', 'imm', v & 0xff); a.op('LDX', 'imm', v >> 8); return; }
+        if (f?.fixed !== undefined) { a.op('LDA', 'imm', f.fixed & 0xff); a.op('LDX', 'imm', f.fixed >> 8); return; }
+        const l = f ? f.label : arr!.label;
+        a.op('LDA', 'imm', { l, part: 'lo' }); a.op('LDX', 'imm', { l, part: 'hi' });
+        return;
+      }
       case 'len': case 'val': case 'asc': {
         this.needText(args[0]);
         const s = this.textSource(args[0]);
@@ -1236,6 +1450,44 @@ class Gen {
       case 'volume': case 'voiceGate': case 'voiceSet': case 'play': case 'stopMusic': case 'waitMusic': case 'sound': case 'filter':
         return this.soundStmt(s);
       case 'cmd': return this.cmdStmt(s);
+      case 'includeFile': return;
+      case 'charsetUse': {
+        const inc = this.inc(s.name, s, 'charset');
+        a.op('LDA', 'abs', 0xd018); a.op('AND', 'imm', 0xf1); a.op('ORA', 'imm', (inc.fixed! >> 10) & 0x0e); a.op('STA', 'abs', 0xd018);
+        return;
+      }
+      case 'showPicture': {
+        const inc = this.inc(s.name, s, 'picture');
+        const copy = (off: number, to: number, n: number) => {
+          a.bss('rt_av', 12);
+          for (const [i, v] of [[0, { l: inc.label, off }], [1, to], [2, n]] as const) {
+            a.op('LDA', 'imm', typeof v === 'number' ? v & 0xff : { ...v, part: 'lo' }); a.op('STA', 'abs', { l: 'rt_av', off: i * 2 });
+            a.op('LDA', 'imm', typeof v === 'number' ? v >> 8 : { ...v, part: 'hi' }); a.op('STA', 'abs', { l: 'rt_av', off: i * 2 + 1 });
+          }
+          this.jsr('copy');
+        };
+        copy(0, 0x2000, 8000);
+        copy(8000, 0x0400, 1000);
+        if (inc.picture === 'koala') {
+          copy(9000, 0xd800, 1000);
+          a.op('LDA', 'abs', { l: inc.label, off: 10000 }); a.op('STA', 'abs', 0xd021);
+        } else { a.op('LDA', 'abs', { l: inc.label, off: 9000 }); a.op('STA', 'abs', 0xd020); }
+        a.op('LDA', 'imm', inc.picture === 'koala' ? 4 : 3); this.jsr('bmregs');
+        return;
+      }
+      case 'playTune': {
+        const inc = this.inc(s.name, s, 'music');
+        const t = inc.tune!;
+        const song = s.song ? foldConst(s.song) : 1;
+        if (song !== undefined && (song < 1 || song > t.songs)) this.err(`"${s.name}" has ${t.songs} song${t.songs === 1 ? '' : 's'}: 1${t.songs > 1 ? ` to ${t.songs}` : ''}`, s.song ?? s);
+        a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_tuneon');
+        a.op('LDA', 'imm', t.play & 0xff); a.op('STA', 'abs', { l: 'rt_tunecall', off: 1 });
+        a.op('LDA', 'imm', t.play >> 8); a.op('STA', 'abs', { l: 'rt_tunecall', off: 2 });
+        if (s.song) { this.ev(s.song); a.op('SEC'); a.op('SBC', 'imm', 1); } else a.op('LDA', 'imm', 0);
+        a.op('JSR', 'abs', t.init);
+        a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_tuneon');
+        return;
+      }
       case 'input': {
         const q = this.str((s.prompt ?? '') + '? ');
         a.op('LDA', 'imm', { l: q, part: 'lo' }); a.op('LDX', 'imm', { l: q, part: 'hi' }); this.jsr('prstr');
@@ -1293,7 +1545,8 @@ class Gen {
         a.op('LDA', 'abs', 0xd011); a.op('AND', 'imm', 0x6f); if (c(0)) a.op('ORA', 'imm', 0x10); a.op('STA', 'abs', 0xd011);
         return;
       case 'charset':
-        a.op('LDA', 'abs', 0xd018); a.op('AND', 'imm', 0xfd); if (c(0)) a.op('ORA', 'imm', 2); a.op('STA', 'abs', 0xd018);
+        // the character ROM: $1000 (upper) or $1800 (lower), also after an included one
+        a.op('LDA', 'abs', 0xd018); a.op('AND', 'imm', 0xf1); a.op('ORA', 'imm', c(0) ? 6 : 4); a.op('STA', 'abs', 0xd018);
         return;
       case 'mode': {
         const m = c(0);
@@ -1595,6 +1848,8 @@ class Gen {
         return;
       }
       case 'stopMusic':
+        if (this.usesTune) this.tuneOff();
+        if (!this.usesSound) return;
         a.op('SEI'); a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_mon');
         a.op('LDA', 'abs', 'rt_vctl'); a.op('AND', 'imm', 0xfe); a.op('STA', 'abs', 0xd404); a.op('CLI');
         return;

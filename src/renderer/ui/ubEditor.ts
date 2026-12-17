@@ -37,10 +37,13 @@ import ex22 from '../../../examples/ultimate-basic/22-screen.ub';
 import ex23 from '../../../examples/ultimate-basic/23-bitmap.ub';
 import ex24 from '../../../examples/ultimate-basic/24-raster-scrolling.ub';
 import ex25 from '../../../examples/ultimate-basic/25-text-guess-the-word.ub';
+import ex26 from '../../../examples/ultimate-basic/26-include-maze.ub';
+import mazeBin from '../../../examples/ultimate-basic/maze.bin';
+import coloursBin from '../../../examples/ultimate-basic/colours.bin';
 import rocketBin from '../../../examples/ultimate-basic/rocket.bin';
 
 /** files the bundled examples include (found by name while the program isn't saved) */
-const EXAMPLE_FILES: Record<string, Uint8Array> = { 'rocket.bin': rocketBin };
+const EXAMPLE_FILES: Record<string, Uint8Array> = { 'rocket.bin': rocketBin, 'maze.bin': mazeBin, 'colours.bin': coloursBin };
 
 const UB_FILTERS = [{ name: 'Ultimate BASIC program or project', extensions: ['ub', PROJECT_EXT, 'txt'] }];
 const PROGRAM_FILTERS = [{ name: 'Ultimate BASIC program', extensions: ['ub'] }];
@@ -103,6 +106,7 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '23 Bitmap graphics: plot, line, box, circle', text: ex23 },
   { name: '24 Raster bars and smooth scrolling', text: ex24 },
   { name: '25 Text: guess the word (input, mid$, instr)', text: ex25 },
+  { name: '26 Included files: a maze from a map file', text: ex26 },
 ];
 
 /** what well-known addresses are, for the machine code view */
@@ -679,6 +683,7 @@ export class UBEditor {
       { from: Math.max(r.codeEnd, r.sprites && r.sprites.from >= r.codeEnd ? r.sprites.to : 0), to: r.end, cls: 'vars', what: 'variables' },
       ...(r.sprites ? [{ from: r.sprites.from, to: r.sprites.to, cls: 'spr', what: `sprite pictures: ${(r.sprites.to - r.sprites.from) / 64} frames (the VIC-II reads them here)` }] : []),
       ...(r.bitmap ? [{ from: 0x2000, to: 0x4000, cls: 'bmp', what: 'the bitmap (8000 bytes of pixels; its colours are in the screen memory)' }] : []),
+      ...(r.blobs ?? []).map((b) => ({ from: b.from, to: b.to, cls: 'inc', what: `${b.what} (an included file at a fixed place)` })),
     ].filter((x) => x.to > x.from);
     // cut the map at every edge and colour each piece by the top-most thing there
     const edges = [...new Set([...fixed, ...used].flatMap((x) => [x.from, x.to]))].sort((a, b) => a - b);

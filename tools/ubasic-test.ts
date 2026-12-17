@@ -842,6 +842,84 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
   check('warning for a text variable never set says it is empty', r.warnings.some((w) => /"n\$" is used but never set, so it's always empty/.test(w.message)), JSON.stringify(r.warnings.map((w) => w.message)));
 }
 
+// ---------------------------------------------------------------- included files (stage 6c)
+{
+  const runFiles = (src: string, files: Map<string, Uint8Array>, n = 80): { c: C64; r: ReturnType<typeof compile> } => {
+    const r = compile(src, { files });
+    const c = new C64(); c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    attachMedia(c, 't.prg', r.prg, true);
+    frames(c, 150 + n);
+    return { c, r };
+  };
+  const hold = '\nforever\nend forever';
+  /** a PSID tune: init stores the song number at $C010, play counts frames at $C011; code at `load` */
+  const psid = (load: number, size = 16): Uint8Array => {
+    const h = new Uint8Array(0x7c);
+    h.set([0x50, 0x53, 0x49, 0x44]); h[5] = 2; h[7] = 0x7c;
+    h[8] = load >> 8; h[9] = load & 0xff; // load (big-endian)
+    h[0x0a] = load >> 8; h[0x0b] = load & 0xff; // init
+    h[0x0c] = (load + 4) >> 8; h[0x0d] = (load + 4) & 0xff; // play
+    h[0x0f] = 3; h[0x11] = 1; // 3 songs, start 1
+    const code = new Uint8Array(size);
+    code.set([0x8d, 0x10, 0xc0, 0x60, 0xee, 0x11, 0xc0, 0xa9, 0x00, 0x85, 0xfb, 0x85, 0xfd, 0x60]); // STA $C010 RTS / INC $C011 LDA #0 STA $FB STA $FD RTS
+    const out = new Uint8Array(h.length + code.length); out.set(h); out.set(code, h.length);
+    return out;
+  };
+  const tryIt = (name: string, fn: () => void) => { try { fn(); } catch (e) { check(name, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); } };
+
+  tryIt('include data and map', () => {
+    const files = new Map([['t.bin', Uint8Array.from([5, 10, 15, 200])], ['m.bin', Uint8Array.from([1, 2, 3, 4, 5, 6])]]);
+    const { c, r } = runFiles('include data "t.bin" as table\ninclude map "m.bin" as level width 3\nfor i = 0 to 3\n  poke $C000 + i, table(i)\nnext\nk = 2\npoke $C004, table(k + 1)\npoke $C005, level(2, 1)\npoke $C006, level(0, 0)\npoke $C007, size of table\npoke $C008, lo(address of table)\npoke $C009, hi(address of table)' + hold, files);
+    const at = c.ram[0xc008] + c.ram[0xc009] * 256;
+    check('include data: table(i), size of, address of', [...c.ram.slice(0xc000, 0xc005)].join() === '5,10,15,200,200' && c.ram[0xc007] === 4 && c.ram[at] === 5 && at > r.start, [...c.ram.slice(0xc000, 0xc00a)].join());
+    check('include map: level(x, y) with a width', c.ram[0xc005] === 6 && c.ram[0xc006] === 1, `${c.ram[0xc005]} ${c.ram[0xc006]}`);
+  });
+
+  tryIt('include charset', () => {
+    const font = new Uint8Array(2048).map((_, i) => (i * 7) & 0xff);
+    const withLoad = new Uint8Array(2050); withLoad.set([0x00, 0x38]); withLoad.set(font, 2);
+    const { c, r } = runFiles('include charset "f.bin" as font\ninclude charset "g.64c" as other\npoke $C000, peek($D018)\ncharset upper\npoke $C001, peek($D018)\ncharset other\npoke $C002, peek($D018)' + hold, new Map([['f.bin', font], ['g.64c', withLoad]]));
+    const b = r.blobs ?? [];
+    check('include charset: placed on a 2 KB boundary the VIC-II can see, switched on, charset upper / name switch', b.length === 2 && b[0].from === 0x3000 && b[1].from === 0x3800 && c.ram[0x3800 + 100] === font[100] && c.ram[0x3000 + 9] === font[9]
+      && (c.ram[0xc000] & 0x0e) === 0x0e && (c.ram[0xc001] & 0x0e) === 0x04 && (c.ram[0xc002] & 0x0e) === 0x0c, `${JSON.stringify(b)} ${c.ram[0xc000].toString(16)} ${c.ram[0xc001].toString(16)} ${c.ram[0xc002].toString(16)}`);
+  });
+
+  tryIt('show picture', () => {
+    const koala = new Uint8Array(10003); koala.set([0x00, 0x60]);
+    for (let i = 0; i < 8000; i++) koala[2 + i] = i & 0xff;
+    koala.fill(0x12, 2 + 8000, 2 + 9000); koala.fill(0x05, 2 + 9000, 2 + 10000); koala[2 + 10000] = 6;
+    const { c, r } = runFiles('include picture "p.koa" as title\nshow picture title\npoke $C000, 1' + hold, new Map([['p.koa', koala]]), 120);
+    check('show picture: Koala bitmap, screen and colour copied, multicolour bitmap on, background set', c.ram[0x2000 + 1234] === (1234 & 0xff) && c.ram[0x0400 + 500] === 0x12 && (c.colorRam[500] & 15) === 5 && (c.vic.regs[0x21] & 15) === 6
+      && (c.vic.regs[0x11] & 0x20) !== 0 && (c.vic.regs[0x16] & 0x10) !== 0 && c.ram[0xc000] === 1 && !!r.bitmap, `start ${r.start.toString(16)}`);
+  });
+
+  tryIt('play music', () => {
+    const { c, r } = runFiles('include music "t.sid" as song\nplay music song song 2\nwait frames 50\nstop music\nx = peek($C011)\nwait frames 20\npoke $C012, peek($C011) - x' + hold, new Map([['t.sid', psid(0x1000)]]), 150);
+    const plays = c.ram[0xc011];
+    check('play music: the tune sits at its address, init gets the song, play runs every frame; stop music stops it', c.ram[0x1000] === 0x8d && c.ram[0xc010] === 1 && plays >= 48 && plays <= 53 && c.ram[0xc012] === 0, `init song ${c.ram[0xc010]} plays ${plays} after stop ${c.ram[0xc012]} start ${r.start.toString(16)}`);
+  });
+
+  tryIt('code moves round a tune', () => {
+    // a program too big for $080D-$0FFF, with a tune at $1000: the code goes after the tune
+    const big = 'include music "t.sid" as song\nplay music song\n' + Array.from({ length: 300 }, (_, i) => `v${i % 40} = ${i} * 3 + v${(i + 1) % 40}`).join('\n') + '\nfor i = 1 to 5\n  wait frame\nnext\npoke $C000, 1\n' + hold;
+    const { c, r } = runFiles(big, new Map([['t.sid', psid(0x1000, 4096)]]), 120);
+    check('the code finds a free place around a tune at $1000 (and still runs)', r.start >= 0x2000 && c.ram[0x1000] === 0x8d && c.ram[0xc000] === 1 && c.ram[0xc011] > 10, `start ${r.start.toString(16)} end ${r.end.toString(16)}`);
+  });
+
+  const files = new Map([['t.sid', psid(0x0400)], ['x.bin', new Uint8Array(3000)], ['p.bin', new Uint8Array(5)]]);
+  const err = (name: string, src: string, want: RegExp) => {
+    try { compile(src, { files }); check(name, false, 'compiled without an error'); } catch (e) { check(name, e instanceof UBError && want.test(e.message), String((e as Error).message)); }
+  };
+  err('a tune over the screen is refused', 'include music "t.sid" as song', /must sit in \$0900-\$9FFF/);
+  err('a charset of the wrong size', 'include charset "x.bin"', /isn't a character set/);
+  err('a picture of the wrong size', 'include picture "p.bin" as p', /isn't a picture I know/);
+  err('a missing file', 'include data "nope.bin" as n', /Can't find the file/);
+  err('reading outside included data', 'include data "p.bin" as d\nx = d(5)', /outside "d"/);
+  err('an include needs a name', 'include data "p.bin"', /Give it a name/);
+  err('a map needs its width', 'include map "p.bin" as m', /needs its width/);
+  err('showing something that isn\'t a picture', 'include data "p.bin" as d\nshow picture d', /isn't a picture/);
+}
+
 if (process.argv.includes('--prg')) writeFileSync('ubasic-test.prg', compile('border C_RED').prg);
 console.log(failures ? `${failures} Ultimate BASIC test(s) failed` : 'all Ultimate BASIC tests passed');
 process.exit(failures ? 1 : 0);
