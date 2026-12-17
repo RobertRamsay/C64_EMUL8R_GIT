@@ -20,9 +20,10 @@ sell them, no credit needed (welcome, though).
 
 ## 2. Ground rules of the language
 
-1. **English first.** The full word is the main form (`background`, `colour`,
-   `multicolour`). A few short forms are accepted (`back`, `bkg`, `color`);
-   help and examples always show the full word.
+1. **English first.** Commands are full words (`background`, `colour`,
+   `multicolour`), with no short forms like `back` or `bkg` that could clash
+   with variable names; autocomplete saves the typing. American spellings
+   (`color`, `gray`) are accepted; help and examples show the British ones.
 2. **Numbered things use brackets:** `sprite x(0)`, `background(1)`,
    `voice wave(1)`, `joy fire(2)`.
 3. **Named values have a prefix**, so they never clash with variables, and
@@ -113,7 +114,7 @@ A small 16-bit generator, a few cycles per number.
 | Command | Meaning |
 |---|---|
 | `border n` | border colour ($D020) |
-| `background n` (= `background(0)`) | background colour ($D021); short forms `back`, `bkg` |
+| `background n` (= `background(0)`) | background colour ($D021) |
 | `background(1..3) = n` | extra background colours ($D022–$D024) |
 | `cls` | clear screen |
 | `print …` / `print at x, y, …` | text |
