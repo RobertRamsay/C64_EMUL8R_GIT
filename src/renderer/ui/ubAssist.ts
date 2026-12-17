@@ -49,7 +49,8 @@ export class UBAssist {
   private lastLen = 0;
   private hoverTimer = 0;
 
-  constructor(private ta: HTMLTextAreaElement, private host: HTMLElement, private changed: () => void, private help: (name?: string) => void) {
+  /** `textarea` gives the one being edited (each script of a project has its own, for its own undo) */
+  constructor(private textarea: () => HTMLTextAreaElement, private host: HTMLElement, private changed: () => void, private help: (name?: string) => void) {
     this.list = h('div', { class: 'ub-ac-list' });
     this.detail = h('div', { class: 'ub-ac-detail' });
     this.pop = h('div', { class: 'ub-ac', hidden: true }, this.list, this.detail);
@@ -57,6 +58,15 @@ export class UBAssist {
     this.hint = h('div', { class: 'ub-hint' });
     host.append(this.pop, this.tip);
     this.pop.addEventListener('mousedown', (e) => e.preventDefault());
+  }
+
+  private get ta(): HTMLTextAreaElement { return this.textarea(); }
+
+  /** Another script is shown. */
+  switched(): void { this.close(); this.endStops(); this.tip.hidden = true; this.lastLen = this.ta.value.length; this.updateHint(); }
+
+  /** Listen to a textarea (call once for each). */
+  attach(ta: HTMLTextAreaElement): void {
     ta.addEventListener('input', (e) => this.onInput(e as InputEvent));
     ta.addEventListener('blur', () => this.close());
     ta.addEventListener('mousedown', () => { this.close(); this.endStops(); });
@@ -65,12 +75,19 @@ export class UBAssist {
     ta.addEventListener('scroll', () => this.close());
     for (const ev of ['keyup', 'click', 'focus', 'input']) ta.addEventListener(ev, () => this.updateHint());
     this.lastLen = ta.value.length;
-    // the width of one character, for placing things at the cursor
-    const probe = h('span', { style: 'position:absolute;visibility:hidden;white-space:pre;font:inherit' }, 'x'.repeat(40));
-    host.append(probe);
-    requestAnimationFrame(() => { const w = probe.getBoundingClientRect().width / 40; if (w > 3) this.cw = w; probe.remove(); });
-    probe.style.font = getComputedStyle(ta).font;
   }
+
+  /** the width of one character, for placing things at the cursor (measured once the code is on screen) */
+  private charWidth(): number {
+    if (this.measured || !this.ta.isConnected) return this.cw;
+    const probe = h('span', { style: `position:absolute;visibility:hidden;white-space:pre;font:${getComputedStyle(this.ta).font}` }, 'x'.repeat(40));
+    this.host.append(probe);
+    const w = probe.getBoundingClientRect().width / 40;
+    probe.remove();
+    if (w > 3) { this.cw = w; this.measured = true; }
+    return this.cw;
+  }
+  private measured = false;
 
   // ------------------------------------------------------------ keys (called first by the editor)
   /** true when the key was used here */
@@ -227,7 +244,7 @@ export class UBAssist {
     const v = this.ta.value.slice(0, offset);
     const line = v.split('\n').length - 1;
     const col = offset - (v.lastIndexOf('\n') + 1);
-    return { x: PAD_X + col * this.cw - this.ta.scrollLeft, y: PAD_Y + line * LINE_H - this.ta.scrollTop };
+    return { x: PAD_X + col * this.charWidth() - this.ta.scrollLeft, y: PAD_Y + line * LINE_H - this.ta.scrollTop };
   }
 
   private place(): void {
@@ -350,7 +367,7 @@ export class UBAssist {
     if (this.open || e.buttons) return;
     const r = this.ta.getBoundingClientRect();
     const x = e.clientX - r.left + this.ta.scrollLeft - PAD_X, y = e.clientY - r.top + this.ta.scrollTop - PAD_Y;
-    const line = Math.floor(y / LINE_H), col = Math.floor(x / this.cw);
+    const line = Math.floor(y / LINE_H), col = Math.floor(x / this.charWidth());
     const lines = this.ta.value.split('\n');
     if (line < 0 || line >= lines.length || col < 0 || col >= lines[line].length) return;
     let offset = col;

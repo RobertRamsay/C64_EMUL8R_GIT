@@ -1,0 +1,151 @@
+' Ultimate BASIC project: open it in C64EMUL8R (Ultimate BASIC, Open)
+@project Catch the stars (project)
+@start main
+@script main
+// 21 PROJECT: CATCH THE STARS, IN SCRIPTS
+//
+// The game from example 20, split into scripts like a Game Maker project.
+// The scripts are listed on the left: click one to see it.
+//
+//   main      this one: it runs (the start script, marked with a star)
+//   pictures  the sprite pictures and the sprite numbers
+//   player    moving the basket
+//   stars     dropping stars and what happens when one is caught or missed
+//   screen    the title page and the score line
+//
+// Every script can use what the others make: procedures, functions,
+// constants (const), arrays (dim) and sprite pictures.
+// Only the start script runs commands outside a procedure or function.
+// Ctrl+P jumps to any script or procedure by name.
+
+score = 0
+lives = 3
+
+title_page
+randomize
+cls
+setup_basket
+setup_star
+show_score
+
+while lives > 0 and score < 10
+  move_basket
+  check_star
+  wait frame
+end while
+
+game_over
+@script pictures
+// The pictures, and a name for each sprite number.
+// Constants like these work in every script.
+
+const basket = 0
+const star = 1
+
+sprite define 1           // the basket
+  ........................
+  ##....................##
+  ###..................###
+  .##..................##.
+  .###################.##.
+  ..####################..
+  ...##################...
+  ....################....
+end define
+
+sprite define 2           // a star
+  ...........#............
+  ..........###...........
+  ..........###...........
+  ##########.##########...
+  ..#################.....
+  ....#############.......
+  .....###########........
+  ....#####...#####.......
+  ...###.........###......
+  ..##.............##.....
+end define
+@script player
+// The basket: set it up, then move it with the joystick in port 2
+// (or the cursor keys + right Ctrl).
+
+procedure setup_basket()
+  // "shared" means x is the program's x, not one just for this procedure
+  shared x
+  sprite shape(basket) = 1
+  sprite colour(basket) = C_ORANGE
+  sprite wide(basket) on
+  sprite y(basket) = 175
+  sprite on(basket)
+  x = 140
+end procedure
+
+procedure move_basket()
+  shared x
+  if joy left(2) then x = x - 4
+  if joy right(2) then x = x + 4
+  x = max(0, min(x, 272))
+  sprite x(basket) = x
+end procedure
+@script stars
+// The falling star: catch it for a point, miss it and lose a life.
+// score and lives belong to the program (they're set in main), so
+// these procedures say "shared" before changing them.
+
+procedure setup_star()
+  sprite shape(star) = 2
+  sprite on(star)
+  new_star
+end procedure
+
+procedure new_star()
+  // drop from a random place, a bit faster each time
+  sprite x(star) = random(10, 290)
+  sprite y(star) = -20
+  sprite colour(star) = choose(C_YELLOW, C_WHITE, C_LIGHT_GREEN, C_CYAN)
+  sprite speed y(star) = 1 + score / 3
+end procedure
+
+procedure check_star()
+  shared score, lives
+  if sprite hits(basket, star) then
+    score = score + 1
+    sound pickup
+    show_score
+    new_star
+  else if sprite y(star) > 200 then
+    lives = lives - 1
+    sound hit
+    show_score
+    new_star
+  end if
+end procedure
+@script screen
+// Everything printed: the title page, the score line and the ending.
+
+procedure title_page()
+  background C_BLACK
+  border C_BLUE
+  ink C_WHITE
+  cls
+  print at 10, 10, "CATCH THE STARS"
+  print at 9, 12, "PRESS FIRE TO START"
+  wait fire(2)
+end procedure
+
+procedure show_score()
+  print at 0, 0, "SCORE "; score; "   LIVES "; lives; "  "
+end procedure
+
+procedure game_over()
+  stop sprite star
+  sprite off(star)
+  if score >= 10 then
+    print at 14, 10, "YOU WIN!"
+    play "C4:6 E4:6 G4:6 C5:20"
+  else
+    print at 14, 10, "GAME OVER"
+    sound explosion
+  end if
+  wait 3 seconds
+end procedure

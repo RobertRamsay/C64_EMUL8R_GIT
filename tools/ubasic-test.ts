@@ -9,6 +9,7 @@ import { compile } from '../src/core/ubasic/codegen';
 import { UBError, includedFiles } from '../src/core/ubasic/parser';
 import { noteFreq } from '../src/core/ubasic/sound-rt';
 import { CATALOGUE, entryFor, expandSnippet } from '../src/core/ubasic/catalogue';
+import { badScriptName, compileProject, readProject, writeProject, type Project } from '../src/core/ubasic/project';
 
 const candidates = [process.env.C64_ROMS, 'C:/Program Files (x86)/C64 Dev Machine/vice', 'C:/Program Files/GTK3VICE/', 'C:/Program Files/VICE'].filter(Boolean) as string[];
 const romDir = candidates.find((d) => existsSync(join(d, 'C64', 'kernal')));
@@ -665,6 +666,61 @@ compileError('procedure used as value', 'procedure p\nend procedure\nx = p(1)', 
 {
   const r = compile('x = y + 1');
   check('warning for a variable that is never set', r.warnings.length === 1 && /"y" is used but never set/.test(r.warnings[0].message), JSON.stringify(r.warnings.map((w) => w.message)));
+}
+
+// ---------------------------------------------------------------- projects (several scripts)
+{
+  const runPrg = (prg: Uint8Array, n = 60): C64 => {
+    const c = new C64(); c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    attachMedia(c, 'p.prg', prg, true);
+    frames(c, 150 + n);
+    return c;
+  };
+  const proj: Project = {
+    name: 'test', start: 1,
+    scripts: [
+      { name: 'helpers', text: "' things main uses\nconst BONUS = 5\nprocedure greet(n)\n  print \"HELLO \"; n + START\nend procedure\nfunction twice(x)\n  return x * 2\nend function\ndim table(3)" },
+      { name: 'main', text: 'const START = 10\ngreet 1\ntable(2) = twice(BONUS)\nprint "T "; table(2)' },
+    ],
+  };
+  try {
+    const r = compileProject(proj);
+    const s = screen(runPrg(r.prg));
+    check('project: scripts compile together (procedures, functions, constants and arrays from either)', s.includes('HELLO 11') && s.includes('T 10'), s);
+    const inMain = r.lineMap.filter((m) => m.script === 1).map((m) => m.line);
+    const inHelpers = r.lineMap.filter((m) => m.script === 0).map((m) => m.line);
+    check('project: machine code lines know their script', inMain.includes(2) && inMain.includes(4) && inHelpers.includes(4) && inHelpers.includes(7), JSON.stringify(r.lineMap));
+  } catch (e) { check('project: scripts compile together', false, e instanceof UBError ? `script ${e.script} line ${e.line}: ${e.message}` : String(e)); }
+
+  const projErr = (name: string, p: Project, script: number, line: number, want: RegExp) => {
+    try { compileProject(p); check(name, false, 'compiled without a problem'); } catch (e) {
+      check(name, e instanceof UBError && e.script === script && e.line === line && want.test(e.message), e instanceof UBError ? `script ${e.script} line ${e.line}: ${e.message}` : String(e));
+    }
+  };
+  projErr('project: a mistake is reported in its own script and line', { name: 't', start: 0, scripts: [{ name: 'main', text: 'cls\nhelp' }, { name: 'other', text: "' x\n\nprocedure help\n  prnt 1\nend procedure" }] }, 1, 4, /Unknown command "prnt"/);
+  projErr('project: a block left open ends with its script', { name: 't', start: 0, scripts: [{ name: 'main', text: 'cls\nif 1 then\nprint 2' }, { name: 'other', text: 'end if' }] }, 0, 3, /missing its "end if"/);
+  projErr('project: only the start script runs commands', { name: 't', start: 0, scripts: [{ name: 'main', text: 'cls' }, { name: 'other', text: "' hi\nprint 1" }] }, 1, 2, /Only the start script \(main\)/);
+  projErr('project: a comment at the end of a script stays there', { name: 't', start: 0, scripts: [{ name: 'main', text: "cls ' note" }, { name: 'other', text: 'procedure p\nprnt\nend procedure' }] }, 1, 2, /Unknown command/);
+  projErr('project: code at goes in the start script', { name: 't', start: 0, scripts: [{ name: 'main', text: 'cls' }, { name: 'other', text: 'code at $C000' }] }, 1, 1, /first line/);
+  try {
+    const r = compileProject({ name: 't', start: 1, scripts: [{ name: 'lib', text: 'procedure p\nprint y\nend procedure' }, { name: 'main', text: 'p' }] });
+    check('project: warnings point at their script', r.warnings.some((w) => w.script === 0 && w.line === 2), JSON.stringify(r.warnings.map((w) => [w.script, w.line, w.message])));
+  } catch (e) { check('project: warnings point at their script', false, String(e)); }
+
+  const back = readProject(writeProject({ name: 'My game', start: 1, scripts: [{ name: 'a', text: '@odd line\n@@two\nprint 1\n' }, { name: 'main b', text: 'a' }] }));
+  check('project file: written and read back the same', back.name === 'My game' && back.start === 1 && back.scripts[0].text === '@odd line\n@@two\nprint 1\n' && back.scripts[1].name === 'main b' && back.scripts[1].text === 'a', JSON.stringify(back));
+  check('script names: checked', badScriptName('player', ['Player']) !== null && badScriptName('', []) !== null && badScriptName('enemy-2 x', ['main']) === null && badScriptName('a/b', []) !== null);
+  screenHas('a constant can be used before the line that makes it', 'print SIZE * 2\nconst SIZE = HALF * 2\nconst HALF = 4', ['16']);
+
+  // the example project
+  const ex = readProject(readFileSync('examples/ultimate-basic/21-project-catch.ubp', 'utf8'));
+  try {
+    const r = compileProject(ex);
+    const c = runPrg(r.prg, 100);
+    c.joy2 = 16; frames(c, 5); c.joy2 = 0; frames(c, 200);
+    const s = screen(c);
+    check(`example project "${ex.name}" (${ex.scripts.length} scripts) compiles and runs`, ex.scripts.length >= 3 && /SCORE/.test(s), s);
+  } catch (e) { check('example project compiles and runs', false, e instanceof UBError ? `${ex.scripts[e.script ?? 0]?.name} line ${e.line}: ${e.message}` : String(e)); }
 }
 
 if (process.argv.includes('--prg')) writeFileSync('ubasic-test.prg', compile('border C_RED').prg);

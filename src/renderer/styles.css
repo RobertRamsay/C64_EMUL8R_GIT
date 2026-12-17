@@ -595,3 +595,27 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-ref-related { display: flex; flex-wrap: wrap; gap: 4px; }
 .ub-ref-related button { background: var(--bg2); border: 1px solid var(--line); border-radius: 4px; padding: 2px 7px; color: var(--text); font-family: var(--mono); font-size: 11px; cursor: pointer; }
 .ub-ref-related button:hover { border-color: var(--accent); }
+/* Ultimate BASIC projects: the script list and Ctrl+P */
+.ub-scripts { flex: none; width: 128px; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--bg1); overflow-y: auto; font-size: 12px; }
+.ub-scripts[hidden] { display: none; }
+.ub-scripts-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 4px 3px 8px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; border-bottom: 1px solid var(--line); }
+.ub-scripts-head button { padding: 0 7px; font-size: 14px; line-height: 18px; }
+.ub-script { display: flex; align-items: center; gap: 3px; padding: 2px 2px 2px 4px; cursor: pointer; white-space: nowrap; }
+.ub-script:hover { background: var(--bg3); }
+.ub-script.sel { background: rgba(108, 94, 181, .45); color: var(--silver-hi); }
+.ub-script .star { flex: none; width: 11px; color: #ffcb6b; font-size: 11px; }
+.ub-script .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ub-script .mark.err { color: var(--err); }
+.ub-script .mark.warn { color: var(--warn); }
+.ub-script .dropdown { flex: none; }
+.ub-script .ub-more { padding: 0 4px; line-height: 16px; opacity: 0; }
+.ub-script:hover .ub-more, .ub-script.sel .ub-more { opacity: 1; }
+.ub-script .menu { left: auto; right: 0; }
+.ub-rename { flex: 1; min-width: 0; font: inherit; padding: 0 3px; background: var(--bg0); color: var(--text); border: 1px solid var(--accent); border-radius: 3px; outline: none; }
+.ub-quick-back { align-items: flex-start; padding-top: 12vh; }
+.modal.ub-quick { width: min(520px, 92vw); padding: 8px; gap: 6px; }
+.ub-quick-list { max-height: 50vh; overflow: auto; }
+.ub-quick-row { display: flex; align-items: baseline; gap: 10px; padding: 4px 8px; border-radius: 4px; cursor: pointer; }
+.ub-quick-row.sel { background: rgba(108, 94, 181, .5); }
+.ub-quick-row b { font-family: var(--mono); font-weight: 500; }
+.ub-quick-row span { color: var(--muted); font-size: 12px; }

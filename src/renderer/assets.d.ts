@@ -11,6 +11,11 @@ declare module '*.ub' {
   export default text;
 }
 
+declare module '*.ubp' {
+  const text: string;
+  export default text;
+}
+
 declare module '*.bin' {
   const data: Uint8Array;
   export default data;

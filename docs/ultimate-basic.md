@@ -1,6 +1,6 @@
 # Ultimate BASIC — design proposal
 
-Working name. Status (2026-12-17): stages 1-4 built (compiler, editor, sprites/input/sound, suggestions and reference); see section 13.
+Working name. Status (2026-12-17): stages 1-5 built (compiler, editor, sprites/input/sound, suggestions and reference, projects); see section 13.
 
 A BASIC for the C64 that reads as close to plain English as possible and
 turns the hardware registers into simple words: `border C_WHITE`,
@@ -260,24 +260,45 @@ if distance(px, py, ex, ey) < 12 then explode 1
 ## 6. Projects and scripts
 
 Like Game Maker scripts: a program is a **project** made of several
-**scripts**, each holding functions, procedures or plain code.
+**scripts**. Built in stage 5 (`src/core/ubasic/project.ts`, the editor's
+script list).
 
-- A project is a folder: `project.ubp` (name, start script, target machine,
-  settings) plus one `.ub` text file per script.
-- **Script list** beside the editor: new, rename, duplicate, delete, drag to
-  reorder, folders for grouping (`player`, `enemies`, `sound`…).
-- **Everything in the project is compiled together**: functions in any script
-  can be called from any other, no `include` needed. `include` stays for
-  files outside the project (shared libraries).
-- **Tabs** for open scripts; **Ctrl+P** jumps to a script or function by name.
-- **Autosave** while typing, plus **undo history** per script;
-  **recent projects** on the Open menu; single `.ub` files still open on
-  their own for quick experiments.
-- **Export**: Build PRG (any C64), Send to C64 Ultimate, and **Share project
-  (.zip)** for passing programs around.
-- **Templates** for new projects: empty, text adventure, single-screen game,
-  scrolling shooter.
-- Memory report before building: code, variables, sprite data, free.
+- **A project is one text file** (`.ubp`), not a folder: one thing to keep,
+  send or attach, nothing to get out of step. Each script is a section:
+
+  ```
+  ' Ultimate BASIC project: open it in C64EMUL8R (Ultimate BASIC, Open)
+  @project Catch the stars
+  @start main
+  @script main
+  ...the script's lines...
+  @script player
+  ...
+  ```
+
+  A script line starting with `@` is stored as `@@`. Included files (sprites)
+  are found next to the `.ubp`. Single `.ub` files still open on their own for
+  quick experiments; New > Add a script turns one into a project (saved as a
+  new `.ubp`; the `.ub` stays as it was).
+- **The start script runs** (★ in the list). Other scripts hold procedures,
+  functions, `const`, `dim`, `sprite define` and `include sprites`; any other
+  command outside a procedure there is an error that says so (it would never
+  run). Everything is compiled together: any script can use what another
+  makes, and constants can be used before the line that makes them.
+- Compiling joins the scripts (start script first) with a break between them
+  that nothing can run across: a block left open is reported at the end of its
+  own script. Every mistake, warning and machine code line knows its script
+  and that script's own line number.
+- **Script list** beside the code: click to edit, double-click to rename,
+  `⋯` for rename, duplicate, make it the start script, move up/down, delete;
+  `+` adds one. Scripts with a mistake are marked.
+- **Ctrl+P** jumps to a script, procedure, function or label by name.
+- **Undo history per script** (each has its own text box); the whole project
+  is kept between sessions; **recent files** on the Open menu.
+- Example: `examples/ultimate-basic/21-project-catch.ubp` (the catch game
+  as five scripts, Examples menu).
+- Later: folders for grouping scripts, drag to reorder, Send to C64 Ultimate,
+  templates (text adventure, shooter).
 
 ## 7. Editor
 
@@ -393,6 +414,7 @@ interrupts, disk, Ultimate commands, source-level debugging.
   - Hover help after half a second; F1 opens the word's page in the reference.
   - Reference window (`ubReference.ts`, Reference button): search, categories, range, chip
     register, example, "Try it" (runs just the example) and "Put in my program", see also.
+- Stage 5, projects and scripts: done (section 6).
 
 ## 14. Where the code goes (`code at`)
 

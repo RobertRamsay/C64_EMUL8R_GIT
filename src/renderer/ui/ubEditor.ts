@@ -3,7 +3,8 @@
 // checked while typing and shown in plain English under the code.
 
 import type { App } from '../app';
-import { compile, type CompileResult } from '../../core/ubasic/codegen';
+import { compile } from '../../core/ubasic/codegen';
+import { badScriptName, compileProject, readProject, writeProject, PROJECT_EXT, type Project, type ProjectResult } from '../../core/ubasic/project';
 import { BUILTINS, COLOURS, NAMED, RESERVED, UBError, includedFiles } from '../../core/ubasic/parser';
 import { KERNAL_NAMES, RUNTIME_NOTES } from '../../core/ubasic/runtime';
 import { disassemble } from '../../core/disasm';
@@ -31,12 +32,15 @@ import ex18 from '../../../examples/ultimate-basic/18-sound.ub';
 import ex19 from '../../../examples/ultimate-basic/19-music.ub';
 import ex20 from '../../../examples/ultimate-basic/20-game-catch.ub';
 import diceExample from '../../../examples/ultimate-basic/dice.ub';
+import ex21 from '../../../examples/ultimate-basic/21-project-catch.ubp';
 import rocketBin from '../../../examples/ultimate-basic/rocket.bin';
 
 /** files the bundled examples include (found by name while the program isn't saved) */
 const EXAMPLE_FILES: Record<string, Uint8Array> = { 'rocket.bin': rocketBin };
 
-const UB_FILTERS = [{ name: 'Ultimate BASIC', extensions: ['ub', 'txt'] }];
+const UB_FILTERS = [{ name: 'Ultimate BASIC program or project', extensions: ['ub', PROJECT_EXT, 'txt'] }];
+const PROGRAM_FILTERS = [{ name: 'Ultimate BASIC program', extensions: ['ub'] }];
+const PROJECT_FILTERS = [{ name: 'Ultimate BASIC project', extensions: [PROJECT_EXT] }];
 const PRG_FILTERS = [{ name: 'C64 program', extensions: ['prg'] }];
 
 const STARTER = `' Welcome to Ultimate BASIC!
@@ -52,7 +56,23 @@ for i = 1 to 5
 next
 `;
 
-const EXAMPLES: { name: string; text: string }[] = [
+/** the first script of a new project */
+const PROJECT_STARTER = `' This is the start script: it runs when you press Ctrl+Enter.
+' Add scripts with the + above the list. Put procedures and functions
+' in them: every script can use what the others make.
+
+cls
+hello
+`;
+
+const SECOND_SCRIPT = `' Procedures and functions here can be used from every script.
+
+procedure hello()
+  print "HELLO FROM ANOTHER SCRIPT"
+end procedure
+`;
+
+const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '01 Hello: printing and comments', text: ex01 },
   { name: '02 Colours: border, background, ink', text: ex02 },
   { name: '03 Numbers: variables and maths', text: ex03 },
@@ -74,6 +94,7 @@ const EXAMPLES: { name: string; text: string }[] = [
   { name: '19 Music: play, filter', text: ex19 },
   { name: '20 Game: catch the stars', text: ex20 },
   { name: 'Game: dice roller', text: diceExample },
+  { name: '21 Project: the game in scripts', text: ex21, project: true },
 ];
 
 /** what well-known addresses are, for the machine code view */
@@ -108,7 +129,7 @@ function opensBlock(line: string): boolean {
   return /^(else|elseif|for|while|forever|function|procedure|select|case|repeat)\b/.test(code);
 }
 
-interface Problem { line: number; col: number; msg: string; kind: 'err' | 'warn' }
+interface Problem { script: number; line: number; col: number; msg: string; kind: 'err' | 'warn' }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -154,14 +175,21 @@ function highlightLine(line: string, errCol?: number): string {
 
 export class UBEditor {
   private pane: HTMLElement;
-  private ta: HTMLTextAreaElement;
+  private code: HTMLElement;
+  /** one textarea per script, so each keeps its own undo history */
+  private tas: HTMLTextAreaElement[] = [];
+  private proj: Project = { name: 'program', start: 0, scripts: [] };
+  /** a project (.ubp, a list of scripts) rather than one program (.ub) */
+  private isProject = false;
+  private cur = 0;
   private pre: HTMLPreElement;
   private gutter: HTMLElement;
+  private listEl: HTMLElement;
   private problemsEl: HTMLElement;
   private fileEl: HTMLElement;
   private problems: Problem[] = [];
   private checkTimer = 0;
-  private lastGood: CompileResult | null = null;
+  private lastGood: ProjectResult | null = null;
   /** included files read so far, by the path written in the program; paths already tried */
   private files = new Map<string, Uint8Array>();
   private tried = new Set<string>();
@@ -176,53 +204,63 @@ export class UBEditor {
     const s = app.settings.ub;
     this.button = btn('Ultimate BASIC', { icon: 'code', title: 'Ultimate BASIC: write a program in plain English and run it (Ctrl+E)', onClick: () => this.toggle() });
 
-    this.ta = h('textarea', { spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', wrap: 'off', 'aria-label': 'Ultimate BASIC program' }) as HTMLTextAreaElement;
     this.pre = h('pre', { 'aria-hidden': 'true' });
     this.gutter = h('div', { class: 'ub-gutter', 'aria-hidden': 'true' });
+    this.listEl = h('div', { class: 'ub-scripts' });
     this.problemsEl = h('div', { class: 'ub-problems' });
     this.fileEl = h('span', { class: 'ub-file' });
     this.mcEl = h('div', { class: 'ub-mc' });
     this.memEl = h('div', { class: 'ub-mem' });
     this.mcBtn = btn('Machine code', { cls: 'small', title: 'Show the 6502 machine code made from the line the cursor is on', onClick: () => this.setMc(!this.app.settings.ub.mc) });
+    this.code = h('div', { class: 'ub-code' }, this.pre);
+    this.assist = new UBAssist(() => this.ta, this.code, () => this.changed(), (name) => this.reference(name));
 
-    const examples = btn('Examples', { cls: 'small', title: 'Open an example program' });
     // dropdown() wraps the button: put the wrapper in the bar, not the bare button
-    const examplesMenu = dropdown(examples, () => EXAMPLES.map((ex) => menuItem(ex.name, () => void this.replace(ex.text, '', ex.name))));
+    const examplesMenu = dropdown(btn('Examples', { cls: 'small', title: 'Open an example program' }),
+      () => EXAMPLES.map((ex) => menuItem(ex.name, () => void this.openExample(ex))));
+    const newMenu = dropdown(btn('New', { cls: 'small', title: 'Start a new program or project, or add a script' }), () => [
+      menuItem('New program (one file)', () => void this.replace({ name: 'program', start: 0, scripts: [{ name: 'main', text: STARTER }] }, false, '', 'a new program')),
+      menuItem('New project (several scripts)', () => void this.replace({ name: 'my project', start: 0, scripts: [{ name: 'main', text: PROJECT_STARTER }, { name: 'more', text: SECOND_SCRIPT }] }, true, '', 'a new project')),
+      h('hr'),
+      menuItem(this.isProject ? 'Add a script' : 'Add a script (makes this a project)', () => this.addScript()),
+    ]);
+    const openMenu = dropdown(btn('Open', { icon: 'open', cls: 'small', title: 'Open a program (.ub) or a project (.ubp); Ctrl+O while typing' }), () => {
+      const recent = this.app.settings.ub.recent.map((p) => menuItem(p.split(/[\\/]/).pop()!, () => void this.openPath(p)));
+      return [menuItem('Open…', () => void this.open(), 'Ctrl+O'), ...(recent.length ? [h('hr'), h('div', { class: 'menu-title' }, 'Recent'), ...recent] : [])];
+    });
+    const saveMenu = dropdown(btn('Save', { icon: 'save', cls: 'small', title: 'Save (Ctrl+S while typing; Ctrl+Shift+S saves as)' }), () => [
+      menuItem('Save', () => void this.save(false), 'Ctrl+S'),
+      menuItem('Save as…', () => void this.save(true), 'Ctrl+Shift+S'),
+      menuItem('Build .prg… (runs on any C64)', () => void this.buildPrg()),
+    ]);
     const resize = h('div', { class: 'ub-resize', title: 'Drag to resize' });
-    const code = h('div', { class: 'ub-code' }, this.pre, this.ta);
-    this.assist = new UBAssist(this.ta, code, () => this.changed(), (name) => this.reference(name));
 
     this.pane.append(
       h('div', { class: 'ub-bar' },
         h('span', { class: 'ub-title' }, 'Ultimate BASIC'),
         btn('Run', { icon: 'play', cls: 'small primary', title: 'Compile and run (Ctrl+Enter or F5)', onClick: () => void this.run() }),
-        btn('New', { cls: 'small', title: 'Start a new program', onClick: () => void this.replace(STARTER, '', 'new program') }),
-        btn('Open…', { icon: 'open', cls: 'small', title: 'Open a .ub file (Ctrl+O while typing)', onClick: () => void this.open() }),
-        btn('Save', { icon: 'save', cls: 'small', title: 'Save (Ctrl+S while typing; Ctrl+Shift+S saves as)', onClick: () => void this.save(false) }),
-        btn('Build .prg…', { icon: 'disk', cls: 'small', title: 'Save the compiled program as a .prg that runs on any C64', onClick: () => void this.buildPrg() }),
-        examplesMenu,
+        newMenu, openMenu, saveMenu, examplesMenu,
         btn('Reference', { icon: 'help', cls: 'small', title: 'Every command, with examples (F1 on a word opens its page)', onClick: () => this.reference() }),
         this.mcBtn,
         this.fileEl,
         h('span', { class: 'tb-spacer' }),
         btn('', { icon: 'close', cls: 'icon small', title: 'Close the editor (Ctrl+E)', onClick: () => this.toggle(false) })),
-      h('div', { class: 'ub-body' }, this.gutter, code),
+      h('div', { class: 'ub-body' }, this.listEl, this.gutter, this.code),
       this.assist.hint,
       this.mcEl,
       this.memEl,
       this.problemsEl,
       resize);
 
-    this.ta.value = s.text || STARTER;
+    // what was being edited last time (before projects there was just s.text)
+    const scripts = s.scripts.length ? s.scripts : [{ name: 'main', text: s.text || STARTER }];
+    this.isProject = !!s.project;
+    this.proj = { name: s.project || 'program', start: Math.min(s.start, scripts.length - 1), scripts: scripts.map((x) => ({ ...x })) };
+    this.cur = Math.min(s.cur, scripts.length - 1);
+    this.buildTextareas();
     this.pane.style.width = `${s.width}px`;
-    this.ta.addEventListener('input', () => this.changed());
-    this.ta.addEventListener('scroll', () => this.syncScroll());
-    this.ta.addEventListener('keydown', (e) => this.onKey(e));
-    for (const ev of ['keyup', 'click', 'focus']) this.ta.addEventListener(ev, () => this.updateMc());
     this.setMc(s.mc);
-    this.ta.addEventListener('keyup', (e) => { if (!/^F\d+$/.test(e.key)) e.stopPropagation(); });
     resize.addEventListener('mousedown', (e) => this.startResize(e));
-    this.paint();
     this.check();
     this.setOpen(s.open, false);
   }
@@ -239,33 +277,277 @@ export class UBEditor {
     if (!on) document.getElementById('screen-wrap')?.focus();
   }
 
+  // ------------------------------------------------------------ scripts
+  private get ta(): HTMLTextAreaElement { return this.tas[this.cur]; }
+
+  private makeTextarea(text: string): HTMLTextAreaElement {
+    const ta = h('textarea', { spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', wrap: 'off', 'aria-label': 'Ultimate BASIC program' }) as HTMLTextAreaElement;
+    ta.value = text;
+    ta.hidden = true;
+    ta.setSelectionRange(0, 0);
+    ta.addEventListener('input', () => this.changed());
+    ta.addEventListener('scroll', () => this.syncScroll());
+    ta.addEventListener('keydown', (e) => this.onKey(e));
+    for (const ev of ['keyup', 'click', 'focus']) ta.addEventListener(ev, () => this.updateMc());
+    ta.addEventListener('keyup', (e) => { if (!/^F\d+$/.test(e.key)) e.stopPropagation(); });
+    this.assist.attach(ta);
+    this.code.append(ta);
+    return ta;
+  }
+
+  /** New textareas for all the scripts (a different program or project). */
+  private buildTextareas(): void {
+    for (const t of this.tas) t.remove();
+    this.tas = this.proj.scripts.map((sc) => this.makeTextarea(sc.text));
+    this.show(this.cur, false);
+  }
+
+  /** Show script i. */
+  private show(i: number, focus = true): void {
+    this.cur = Math.max(0, Math.min(i, this.tas.length - 1));
+    this.tas.forEach((t, k) => { t.hidden = k !== this.cur; });
+    this.assist.switched();
+    this.store();
+    this.paint();
+    this.drawList();
+    this.updateMc();
+    if (focus) this.ta.focus();
+  }
+
+  /** Keep what's being edited in the settings, so it's there next time. */
+  private store(): void {
+    const s = this.app.settings.ub;
+    s.scripts = this.proj.scripts.map((x) => ({ ...x }));
+    s.start = this.proj.start;
+    s.cur = this.cur;
+    s.project = this.isProject ? this.proj.name : '';
+    this.app.persist();
+  }
+
+  private drawList(): void {
+    const el = this.listEl;
+    el.hidden = !this.isProject;
+    if (!this.isProject) return;
+    el.textContent = '';
+    const marks = new Map<number, string>();
+    for (const p of this.problems) if (marks.get(p.script) !== 'err') marks.set(p.script, p.kind);
+    el.append(h('div', { class: 'ub-scripts-head' },
+      h('span', { title: this.proj.name }, 'Scripts'),
+      btn('+', { cls: 'small icon', title: 'Add a script', onClick: () => this.addScript() })));
+    const n = this.proj.scripts.length;
+    this.proj.scripts.forEach((sc, i) => {
+      const menu = dropdown(btn('⋯', { cls: 'small icon ub-more', title: 'Rename, duplicate, move or delete' }), () => [
+        menuItem('Rename', () => this.rename(i)),
+        menuItem('Duplicate', () => this.duplicate(i)),
+        i !== this.proj.start ? menuItem('Make it the start script', () => this.setStart(i)) : null,
+        i > 0 ? menuItem('Move up', () => this.move(i, -1)) : null,
+        i < n - 1 ? menuItem('Move down', () => this.move(i, 1)) : null,
+        n > 1 ? h('hr') : null,
+        n > 1 ? menuItem('Delete…', () => void this.remove(i)) : null,
+      ]);
+      const mark = marks.get(i);
+      const row = h('div', {
+        class: 'ub-script' + (i === this.cur ? ' sel' : ''),
+        title: i === this.proj.start ? `${sc.name}: the start script (it runs)` : sc.name,
+        onClick: (e: MouseEvent) => { if (!(e.target as HTMLElement).closest('.dropdown, input')) this.show(i); },
+        onDblclick: (e: MouseEvent) => { if (!(e.target as HTMLElement).closest('.dropdown')) this.rename(i); },
+      },
+      h('span', { class: 'star' }, i === this.proj.start ? '★' : ''),
+      h('span', { class: 'name' }, sc.name),
+      mark ? h('span', { class: 'mark ' + mark }, mark === 'err' ? '✖' : '⚠') : null,
+      menu);
+      el.append(row);
+    });
+  }
+
+  private names(except = -1): string[] { return this.proj.scripts.filter((_, i) => i !== except).map((x) => x.name); }
+
+  private freeName(base: string): string {
+    const names = this.names().map((x) => x.toLowerCase());
+    if (!names.includes(base.toLowerCase())) return base;
+    for (let k = 2; ; k++) if (!names.includes(`${base}${k}`.toLowerCase())) return `${base}${k}`;
+  }
+
+  /** Add a script after the current one (a single program becomes a project). */
+  private addScript(): void {
+    if (!this.isProject) {
+      this.isProject = true;
+      this.proj.name = this.baseName() === 'program' ? 'my project' : this.baseName();
+      // a project is saved as .ubp: the .ub file stays as it was
+      if (this.app.settings.ub.path) {
+        this.app.settings.ub.path = '';
+        toast('This program is a project now: Save puts it in a new .ubp file (the .ub file stays as it was)', false, 5000);
+      }
+    }
+    const at = this.cur + 1;
+    this.insertScript(at, { name: this.freeName('script'), text: "' Procedures and functions here can be used from every script.\n\n" });
+    this.rename(at);
+  }
+
+  private insertScript(at: number, sc: { name: string; text: string }): void {
+    this.proj.scripts.splice(at, 0, sc);
+    const ta = this.makeTextarea(sc.text);
+    this.tas.splice(at, 0, ta);
+    if (at <= this.proj.start) this.proj.start++;
+    this.show(at, false);
+    this.changed();
+  }
+
+  private duplicate(i: number): void {
+    const sc = this.proj.scripts[i];
+    this.insertScript(i + 1, { name: this.freeName(sc.name.replace(/\d+$/, '') || 'script'), text: sc.text });
+  }
+
+  private setStart(i: number): void {
+    this.proj.start = i;
+    this.changed();
+    this.drawList();
+    toast(`${this.proj.scripts[i].name} is the start script now: it runs first`, false, 2500);
+  }
+
+  private move(i: number, d: number): void {
+    const j = i + d;
+    if (j < 0 || j >= this.proj.scripts.length) return;
+    const swap = <T>(a: T[]) => { [a[i], a[j]] = [a[j], a[i]]; };
+    swap(this.proj.scripts);
+    swap(this.tas);
+    // the textareas' order on the page doesn't matter (only one shows)
+    if (this.proj.start === i) this.proj.start = j; else if (this.proj.start === j) this.proj.start = i;
+    this.cur = this.cur === i ? j : this.cur === j ? i : this.cur;
+    this.changed();
+    this.show(this.cur, false);
+  }
+
+  private async remove(i: number): Promise<void> {
+    const sc = this.proj.scripts[i];
+    const ok = await this.confirm(`Delete ${sc.name}?`, sc.text.trim() ? `The script ${sc.name} and everything in it goes. (Until you save, the file on disk still has it.)` : `The script ${sc.name} is empty.`, 'Delete');
+    if (!ok) return;
+    this.proj.scripts.splice(i, 1);
+    this.tas.splice(i, 1)[0].remove();
+    if (this.proj.start === i) this.proj.start = 0; else if (this.proj.start > i) this.proj.start--;
+    this.cur = this.cur > i ? this.cur - 1 : Math.min(this.cur, this.tas.length - 1);
+    this.changed();
+    this.show(this.cur, false);
+  }
+
+  /** Rename script i in place in the list. */
+  private rename(i: number): void {
+    const row = this.listEl.querySelectorAll('.ub-script')[i];
+    const nameEl = row?.querySelector('.name');
+    if (!row || !nameEl) return;
+    const input = h('input', { class: 'ub-rename', value: this.proj.scripts[i].name, spellcheck: 'false', maxlength: '24' }) as HTMLInputElement;
+    nameEl.replaceWith(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const finish = (keep: boolean) => {
+      if (done) return;
+      const v = input.value.trim();
+      const why = keep ? badScriptName(v, this.names(i)) : null;
+      if (why && v !== this.proj.scripts[i].name) { toast(why, true, 3500); input.focus(); return; }
+      done = true;
+      if (keep && v && v !== this.proj.scripts[i].name) { this.proj.scripts[i].name = v; this.changed(); }
+      this.drawList();
+      this.ta.focus();
+    };
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    });
+    input.addEventListener('keyup', (e) => e.stopPropagation());
+    input.addEventListener('blur', () => { if (!done) finish(!badScriptName(input.value, this.names(i))); });
+  }
+
+  private confirm(title: string, text: string, yes: string): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      const close = (v: boolean) => { back.remove(); resolve(v); };
+      const back = h('div', { class: 'modal-back' },
+        h('div', { class: 'modal notice' },
+          h('div', { class: 'modal-head' }, h('h2', {}, title), btn('', { icon: 'close', cls: 'icon small', onClick: () => close(false) })),
+          h('div', { class: 'modal-page' }, h('p', {}, text)),
+          h('div', { class: 'modal-foot' }, btn('Cancel', { onClick: () => close(false) }), btn(yes, { cls: 'primary', onClick: () => close(true) }))));
+      document.body.append(back);
+    });
+  }
+
+  /** Ctrl+P: go to a script, procedure, function or label by name. */
+  private quickOpen(): void {
+    type Item = { label: string; what: string; script: number; line: number };
+    const items: Item[] = [];
+    this.proj.scripts.forEach((sc, i) => {
+      if (this.isProject) items.push({ label: sc.name, what: i === this.proj.start ? 'start script' : 'script', script: i, line: 0 });
+      sc.text.split('\n').forEach((l, n) => {
+        const m = /^\s*(function|procedure|label)\s+([a-z_][a-z0-9_]*)/i.exec(l);
+        if (m) items.push({ label: m[2], what: m[1].toLowerCase() + (this.isProject ? ` · ${sc.name}` : ''), script: i, line: n + 1 });
+      });
+    });
+    const input = h('input', { type: 'search', class: 'ub-ref-search', placeholder: this.isProject ? 'Script, procedure, function or label' : 'Procedure, function or label', spellcheck: 'false' }) as HTMLInputElement;
+    const list = h('div', { class: 'ub-quick-list' });
+    let shown: Item[] = [];
+    let sel = 0;
+    const close = () => { back.remove(); this.ta.focus(); };
+    const go = (it?: Item) => {
+      if (!it) return;
+      back.remove();
+      this.show(it.script);
+      if (it.line) this.goTo(it.line, 1); else this.ta.focus();
+    };
+    const draw = () => {
+      const q = input.value.toLowerCase().trim();
+      shown = items.filter((it) => !q || it.label.toLowerCase().includes(q)).sort((a, b) => Number(!a.label.toLowerCase().startsWith(q)) - Number(!b.label.toLowerCase().startsWith(q)));
+      sel = Math.min(sel, Math.max(0, shown.length - 1));
+      list.textContent = '';
+      shown.forEach((it, k) => list.append(h('div', { class: 'ub-quick-row' + (k === sel ? ' sel' : ''), onMousedown: (e: MouseEvent) => { e.preventDefault(); go(it); } },
+        h('b', {}, it.label), h('span', {}, it.what))));
+      if (!shown.length) list.append(h('div', { class: 'ub-ref-none' }, items.length ? 'Nothing by that name.' : 'No procedures, functions or labels yet.'));
+    };
+    input.addEventListener('input', () => { sel = 0; draw(); });
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+      else if (e.key === 'Enter') { e.preventDefault(); go(shown[sel]); }
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % Math.max(1, shown.length); draw(); }
+    });
+    input.addEventListener('keyup', (e) => e.stopPropagation());
+    const back = h('div', { class: 'modal-back ub-quick-back', onMousedown: (e: MouseEvent) => { if (e.target === back) close(); } },
+      h('div', { class: 'modal ub-quick' }, input, list));
+    document.body.append(back);
+    draw();
+    input.focus();
+  }
+
   // ------------------------------------------------------------ text
   private changed(): void {
-    this.app.settings.ub.text = this.ta.value;
-    this.app.persist();
+    if (this.ta) this.proj.scripts[this.cur].text = this.ta.value;
+    this.store();
     this.paint();
     clearTimeout(this.checkTimer);
     this.checkTimer = window.setTimeout(() => this.check(), 350);
   }
 
-  private get dirty(): boolean { return this.ta.value !== this.app.settings.ub.saved; }
+  /** The file as it would be saved: the program, or the whole project. */
+  private serialize(): string { return this.isProject ? writeProject(this.proj) : this.proj.scripts[0].text; }
+
+  private get dirty(): boolean { return this.serialize() !== this.app.settings.ub.saved; }
 
   private paint(): void {
     const lines = this.ta.value.split('\n');
-    const err = this.problems.find((p) => p.kind === 'err');
+    const mine = this.problems.filter((p) => p.script === this.cur);
+    const err = mine.find((p) => p.kind === 'err');
     this.pre.innerHTML = lines.map((l, i) => {
       const html = highlightLine(l, err && err.line === i + 1 ? err.col : undefined);
       return err && err.line === i + 1 ? `<span class="errline">${html || ' '}</span>` : html;
     }).join('\n') + '\n ';
-    const marks = new Map(this.problems.map((p) => [p.line, p.kind] as const));
+    const marks = new Map(mine.map((p) => [p.line, p.kind] as const));
     this.gutter.innerHTML = lines.map((_, i) => {
       const k = marks.get(i + 1);
       return k ? `<span class="${k}">${i + 1}</span>` : String(i + 1);
     }).join('\n') + '\n ';
     const s = this.app.settings.ub;
-    const name = s.path ? s.path.split(/[\\/]/).pop()! : 'not saved yet';
-    this.fileEl.textContent = name;
-    this.fileEl.title = s.path || 'This program is kept in the editor; use Save to put it in a file';
+    const file = s.path ? s.path.split(/[\\/]/).pop()! : 'not saved yet';
+    this.fileEl.textContent = this.isProject ? `${this.proj.name} · ${this.proj.scripts[this.cur].name}` : file;
+    this.fileEl.title = (s.path || 'Kept in the editor; use Save to put it in a file') + (this.isProject ? ` (project "${this.proj.name}", ${this.proj.scripts.length} scripts)` : '');
     this.fileEl.classList.toggle('dirty', !!s.path && this.dirty);
     this.syncScroll();
   }
@@ -276,20 +558,23 @@ export class UBEditor {
     this.gutter.scrollTop = this.ta.scrollTop;
   }
 
+  private allText(): string { return this.proj.scripts.map((x) => x.text).join('\n'); }
+
   /** Compile in the background to show mistakes while typing. */
-  private check(): CompileResult | null {
-    let result: CompileResult | null = null;
+  private check(): ProjectResult | null {
+    let result: ProjectResult | null = null;
     try {
-      const inc = includedFiles(this.ta.value);
+      const inc = includedFiles(this.allText());
       if (inc.some((p) => !this.files.has(p) && !this.tried.has(p))) void this.loadIncludes(false);
-      result = compile(this.ta.value, { files: this.files });
-      this.problems = result.warnings.map((w) => ({ line: w.line, col: w.col, msg: w.message, kind: 'warn' as const }));
+      result = compileProject(this.proj, { files: this.files });
+      this.problems = result.warnings.map((w) => ({ script: w.script ?? 0, line: w.line, col: w.col, msg: w.message, kind: 'warn' as const }));
     } catch (e) {
-      if (!(e instanceof UBError)) { console.error(e); this.problems = [{ line: 1, col: 1, msg: 'The compiler hit a problem: ' + (e as Error).message, kind: 'err' }]; }
-      else this.problems = [{ line: e.line, col: e.col, msg: e.message, kind: 'err' }];
+      if (!(e instanceof UBError)) { console.error(e); this.problems = [{ script: this.cur, line: 1, col: 1, msg: 'The compiler hit a problem: ' + (e as Error).message, kind: 'err' }]; }
+      else this.problems = [{ script: e.script ?? 0, line: e.line, col: e.col, msg: e.message, kind: 'err' }];
     }
     if (result) this.lastGood = result;
     this.paint();
+    this.drawList();
     this.showProblems(result);
     this.updateMem(result);
     this.updateMc();
@@ -317,7 +602,8 @@ export class UBEditor {
     el.textContent = '';
     const err = this.problems.find((p) => p.kind === 'err');
     if (err || !r) {
-      el.append(head(`Line ${line}`), h('div', { class: 'ub-mc-note' }, err ? `Fix the problem on line ${err.line} to see the machine code.` : 'No machine code yet.'));
+      const where = err && this.isProject && err.script !== this.cur ? `line ${err.line} of ${this.proj.scripts[err.script]?.name}` : `line ${err?.line}`;
+      el.append(head(`Line ${line}`), h('div', { class: 'ub-mc-note' }, err ? `Fix the problem on ${where} to see the machine code.` : 'No machine code yet.'));
       return;
     }
     // the code for a line: from each of its entries up to the next entry
@@ -325,7 +611,7 @@ export class UBEditor {
     const endOfAll = r.labels.find((l) => l.name === 'end of program')?.addr ?? r.codeEnd;
     const ranges: [number, number][] = [];
     map.forEach((m, i) => {
-      if (m.line !== line) return;
+      if (m.line !== line || (m.script ?? 0) !== this.cur) return;
       let end = endOfAll;
       for (let j = i + 1; j < map.length; j++) if (map[j].addr >= m.addr) { end = map[j].addr; break; }
       if (end > m.addr) ranges.push([m.addr, end]);
@@ -363,7 +649,7 @@ export class UBEditor {
 
   // ------------------------------------------------------------ memory bar
   /** The whole 64 KB of the C64, and where the program sits in it. */
-  private updateMem(r: CompileResult | null): void {
+  private updateMem(r: ProjectResult | null): void {
     const el = this.memEl;
     if (!r) { if (!this.lastGood) el.textContent = ''; el.classList.add('stale'); return; }
     el.classList.remove('stale');
@@ -412,7 +698,7 @@ export class UBEditor {
       (r.basicOff ? ' · BASIC off while running' : '')));
   }
 
-  private showProblems(result: CompileResult | null): void {
+  private showProblems(result: ProjectResult | null): void {
     const el = this.problemsEl;
     el.textContent = '';
     if (!this.problems.length && result) {
@@ -420,8 +706,9 @@ export class UBEditor {
       return;
     }
     for (const p of this.problems) {
-      el.append(h('div', { class: p.kind, title: p.msg, onClick: () => this.goTo(p.line, p.col) },
-        `${p.kind === 'err' ? '✖' : '⚠'} Line ${p.line}: ${p.msg}`));
+      const where = this.isProject ? `${this.proj.scripts[p.script]?.name}, line ${p.line}` : `Line ${p.line}`;
+      el.append(h('div', { class: p.kind, title: p.msg, onClick: () => { if (p.script !== this.cur) this.show(p.script, false); this.goTo(p.line, p.col); } },
+        `${p.kind === 'err' ? '✖' : '⚠'} ${where}: ${p.msg}`));
     }
   }
 
@@ -435,13 +722,15 @@ export class UBEditor {
     // scroll the line into view
     const top = (line - 1) * 19;
     if (top < this.ta.scrollTop || top > this.ta.scrollTop + this.ta.clientHeight - 40) this.ta.scrollTop = Math.max(0, top - this.ta.clientHeight / 2);
+    this.updateMc();
+    this.assist.updateHint();
   }
 
   // ------------------------------------------------------------ running
   /** Read the files the program includes (fresh when `force`, e.g. before running: they may have been edited). */
   private async loadIncludes(force: boolean): Promise<void> {
     let changed = false;
-    for (const p of includedFiles(this.ta.value)) {
+    for (const p of includedFiles(this.allText())) {
       if (!force && (this.files.has(p) || this.tried.has(p))) continue;
       this.tried.add(p);
       const data = await this.readInclude(p);
@@ -467,7 +756,7 @@ export class UBEditor {
     const r = this.check();
     const err = this.problems.find((p) => p.kind === 'err');
     if (!r || err) {
-      if (err) { toast(`Line ${err.line}: ${err.msg}`, true, 5000); this.goTo(err.line, err.col); }
+      if (err) { toast(`${this.where(err)}: ${err.msg}`, true, 5000); this.jumpTo(err); }
       return;
     }
     this.app.attach(`${this.baseName()}.prg`, r.prg, true);
@@ -497,16 +786,21 @@ export class UBEditor {
     }, name);
   }
 
+  private where(p: Problem): string { return this.isProject ? `${this.proj.scripts[p.script]?.name}, line ${p.line}` : `Line ${p.line}`; }
+
+  private jumpTo(p: Problem): void { if (p.script !== this.cur) this.show(p.script, false); this.goTo(p.line, p.col); }
+
   private baseName(): string {
     const p = this.app.settings.ub.path;
-    return p ? p.split(/[\\/]/).pop()!.replace(/\.[^.]*$/, '') : 'program';
+    if (p) return p.split(/[\\/]/).pop()!.replace(/\.[^.]*$/, '');
+    return this.isProject ? this.proj.name.replace(/[^a-z0-9 _-]/gi, '').trim() || 'project' : 'program';
   }
 
   private async buildPrg(): Promise<void> {
     await this.loadIncludes(true);
     const r = this.check();
     const err = this.problems.find((p) => p.kind === 'err');
-    if (!r || err) { if (err) { toast(`Fix line ${err.line} first: ${err.msg}`, true, 5000); this.goTo(err.line, err.col); } return; }
+    if (!r || err) { if (err) { toast(`Fix ${this.where(err).toLowerCase()} first: ${err.msg}`, true, 5000); this.jumpTo(err); } return; }
     const path = await window.host.saveFile(`${this.baseName()}.prg`, r.prg, PRG_FILTERS);
     if (path) toast(`Saved ${path.split(/[\\/]/).pop()} (${r.prg.length} bytes): it runs on any C64`);
   }
@@ -515,13 +809,15 @@ export class UBEditor {
   /** Ask before throwing away unsaved changes. */
   private async okToDiscard(): Promise<boolean> {
     const s = this.app.settings.ub;
-    if (!this.dirty || (!s.path && this.ta.value === STARTER) || !this.ta.value.trim()) return true;
+    const all = this.allText();
+    if (!this.dirty || (!s.path && !this.isProject && all === STARTER) || !all.trim()) return true;
     return new Promise<boolean>((resolve) => {
       const close = (v: boolean) => { back.remove(); resolve(v); };
+      const what = this.isProject ? `The project ${this.proj.name}` : 'This program';
       const back = h('div', { class: 'modal-back' },
         h('div', { class: 'modal notice' },
           h('div', { class: 'modal-head' }, h('h2', {}, 'Unsaved changes'), btn('', { icon: 'close', cls: 'icon small', onClick: () => close(false) })),
-          h('div', { class: 'modal-page' }, h('p', {}, s.path ? `${s.path.split(/[\\/]/).pop()} has changes that aren't saved.` : "This program isn't saved in a file yet.")),
+          h('div', { class: 'modal-page' }, h('p', {}, s.path ? `${s.path.split(/[\\/]/).pop()} has changes that aren't saved.` : `${what} isn't saved in a file yet.`)),
           h('div', { class: 'modal-foot' },
             btn('Cancel', { onClick: () => close(false) }),
             btn('Save first', { onClick: async () => { back.remove(); resolve(await this.save(false)); } }),
@@ -531,45 +827,82 @@ export class UBEditor {
     });
   }
 
-  private async replace(text: string, path: string, what: string): Promise<void> {
-    if (!(await this.okToDiscard())) return;
+  /** Edit something else: a program (one script) or a project. `saved` is the file's text when it came from one. */
+  private async replace(p: Project, project: boolean, path: string, what: string, saved = '', ask = true): Promise<boolean> {
+    if (ask && !(await this.okToDiscard())) return false;
     const s = this.app.settings.ub;
     s.path = path;
+    s.saved = saved;
     this.files.clear(); this.tried.clear();
-    s.saved = path ? text : '';
-    this.ta.value = text;
-    this.ta.scrollTop = 0;
-    this.changed();
+    this.isProject = project;
+    this.proj = p;
+    // a project opens at its start script
+    this.cur = project ? p.start : 0;
+    this.problems = [];
+    this.lastGood = null;
+    this.buildTextareas();
+    this.store();
     this.check();
     this.ta.focus();
     this.ta.setSelectionRange(0, 0);
+    this.ta.scrollTop = 0;
     if (!path) toast(`Opened ${what}`, false, 1500);
+    return true;
+  }
+
+  private async openExample(ex: { name: string; text: string; project?: boolean }): Promise<void> {
+    if (ex.project) await this.replace(readProject(ex.text), true, '', ex.name);
+    else await this.replace({ name: 'program', start: 0, scripts: [{ name: 'main', text: ex.text }] }, false, '', ex.name);
   }
 
   private async open(): Promise<void> {
     if (!(await this.okToDiscard())) return;
     const s = this.app.settings.ub;
     const f = await window.host.openFile({ filters: UB_FILTERS, defaultPath: s.path || undefined });
-    if (!f) return;
-    const text = new TextDecoder().decode(f.data).replace(/\r\n/g, '\n');
-    s.path = f.path; s.saved = text;
-    this.files.clear(); this.tried.clear();
-    this.ta.value = text;
-    this.ta.scrollTop = 0;
-    this.changed();
-    this.check();
-    this.ta.focus();
+    if (f) await this.load(f.path, f.data);
+  }
+
+  private async openPath(path: string): Promise<void> {
+    if (!(await this.okToDiscard())) return;
+    let data: Uint8Array;
+    try { data = await window.host.readFile(path); } catch {
+      toast(`Couldn't open ${path.split(/[\\/]/).pop()}: it isn't there any more`, true, 4000);
+      const s = this.app.settings.ub;
+      s.recent = s.recent.filter((r) => r !== path);
+      this.app.persist();
+      return;
+    }
+    await this.load(path, data);
+  }
+
+  /** Show a file just read (already asked about unsaved changes). */
+  private async load(path: string, data: Uint8Array): Promise<void> {
+    const text = new TextDecoder().decode(data).replace(/\r\n/g, '\n');
+    const name = path.split(/[\\/]/).pop()!;
+    const isProject = name.toLowerCase().endsWith('.' + PROJECT_EXT) || /^'[^\n]*\n@project /.test(text);
+    let p: Project;
+    try {
+      p = isProject ? readProject(text) : { name: 'program', start: 0, scripts: [{ name: 'main', text }] };
+    } catch (e) { toast(`Couldn't open ${name}: ${(e as Error).message}`, true, 5000); return; }
+    if (await this.replace(p, isProject, path, name, text, false)) this.remember(path);
+  }
+
+  private remember(path: string): void {
+    const s = this.app.settings.ub;
+    s.recent = [path, ...s.recent.filter((r) => r !== path)].slice(0, 8);
+    this.app.persist();
   }
 
   /** Save (to the same file, or ask where). Returns false if cancelled or failed. */
   private async save(saveAs: boolean): Promise<boolean> {
     const s = this.app.settings.ub;
-    const text = this.ta.value;
+    const text = this.serialize();
     const data = new TextEncoder().encode(text);
     try {
       if (s.path && !saveAs) await window.host.writeFile(s.path, data);
       else {
-        const p = await window.host.saveFile(s.path ? s.path.split(/[\\/]/).pop()! : 'program.ub', data, UB_FILTERS);
+        const base = s.path ? s.path.split(/[\\/]/).pop()!.replace(/\.[^.]*$/, '') : this.isProject ? this.proj.name.replace(/[^a-z0-9 _-]/gi, '').trim() || 'project' : 'program';
+        const p = await window.host.saveFile(`${base}.${this.isProject ? PROJECT_EXT : 'ub'}`, data, this.isProject ? PROJECT_FILTERS : PROGRAM_FILTERS);
         if (!p) return false;
         s.path = p;
         this.files.clear(); this.tried.clear();
@@ -579,7 +912,7 @@ export class UBEditor {
       return false;
     }
     s.saved = text;
-    this.app.persist();
+    this.remember(s.path);
     this.paint();
     toast(`Saved ${s.path.split(/[\\/]/).pop()}`, false, 1500);
     return true;
@@ -595,6 +928,7 @@ export class UBEditor {
     if ((ctrl && e.key === 'Enter') || e.key === 'F5') { e.preventDefault(); void this.run(); return; }
     if (ctrl && e.code === 'KeyS') { e.preventDefault(); void this.save(e.shiftKey); return; }
     if (ctrl && e.code === 'KeyO') { e.preventDefault(); void this.open(); return; }
+    if (ctrl && e.code === 'KeyP') { e.preventDefault(); this.quickOpen(); return; }
     if (ctrl && e.code === 'KeyE') { e.preventDefault(); this.toggle(false); return; }
     if (e.key === 'Escape') { e.preventDefault(); document.getElementById('screen-wrap')?.focus(); return; }
     if (e.key === 'Tab' && !ctrl && !e.altKey) { e.preventDefault(); this.indent(e.shiftKey); return; }

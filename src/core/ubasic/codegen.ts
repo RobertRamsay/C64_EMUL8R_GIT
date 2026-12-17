@@ -32,7 +32,7 @@ export interface CompileResult {
   /** where the sprite frames are (they must be where the VIC-II can see them) */
   sprites?: { from: number; to: number };
   /** source line -> address of its first instruction, in program order */
-  lineMap: { line: number; addr: number }[];
+  lineMap: { line: number; addr: number; /** in a project: the script (index) the line is in */ script?: number }[];
   /** readable names for addresses: variables, functions, runtime routines, text */
   labels: { addr: number; name: string }[];
   /** things that are allowed but probably mistakes */
@@ -55,7 +55,11 @@ export interface CompileOptions {
 }
 
 export function compile(src: string, opts: CompileOptions = {}): CompileResult {
-  const prog = parse(src);
+  return compileProgram(parse(src), opts);
+}
+
+/** Compile a program that's already been read (a project checks it first). */
+export function compileProgram(prog: Program, opts: CompileOptions = {}): CompileResult {
   const first = new Gen(prog, false, opts).run();
   // reaching under the BASIC ROM: build again with BASIC switched off while running
   return first.end > 0xa000 && first.start < 0xc000 ? new Gen(prog, true, opts).run() : first;

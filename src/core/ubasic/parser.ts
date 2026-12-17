@@ -3,8 +3,13 @@
 // with ' or rem. Errors are thrown as UBError with a line and column.
 
 export class UBError extends Error {
+  /** in a project: which script (its index in the project's list); line is then that script's own line */
+  script?: number;
   constructor(message: string, readonly line: number, readonly col: number) { super(message); }
 }
+
+/** Between the scripts of a project when they're compiled together: nothing (a loop, an if) can run across it. */
+export const SCRIPT_BREAK = '\f';
 
 // ------------------------------------------------------------------ lexer
 export type Tok =
@@ -24,10 +29,12 @@ export function lex(src: string): Tok[] {
   while (i < src.length) {
     const c = src[i];
     if (c === '\n') { out.push({ t: 'nl', v: '\n', line, col: col() }); i++; line++; lineStart = i; continue; }
+    // the start of the next script in a project: the end of this one (blocks left open are reported there)
+    if (c === SCRIPT_BREAK) { out.push({ t: 'nl', v: '\n', line, col: col() }, { t: 'eof', v: '', line, col: col() }); i++; continue; }
     if (c === ' ' || c === '\t' || c === '\r') { i++; continue; }
     // comments: ' or // anywhere, ; as the first thing on a line (elsewhere ; joins things in print)
     if (c === "'" || (c === '/' && src[i + 1] === '/') || (c === ';' && !src.slice(lineStart, i).trim())) {
-      while (i < src.length && src[i] !== '\n') i++;
+      while (i < src.length && src[i] !== '\n' && src[i] !== SCRIPT_BREAK) i++;
       continue;
     }
     const start = col();
@@ -51,7 +58,7 @@ export function lex(src: string): Tok[] {
     }
     if (c === '"') {
       let j = i + 1;
-      while (j < src.length && src[j] !== '"' && src[j] !== '\n') j++;
+      while (j < src.length && src[j] !== '"' && src[j] !== '\n' && src[j] !== SCRIPT_BREAK) j++;
       if (src[j] !== '"') throw new UBError('This text is missing its closing "', line, start);
       out.push({ t: 'str', v: src.slice(i + 1, j), line, col: start }); i = j + 1; continue;
     }
@@ -61,7 +68,7 @@ export function lex(src: string): Tok[] {
       if (src[j] === '$') j++;
       const word = src.slice(i, j).toLowerCase();
       i = j;
-      if (word === 'rem') { while (i < src.length && src[i] !== '\n') i++; continue; }
+      if (word === 'rem') { while (i < src.length && src[i] !== '\n' && src[i] !== SCRIPT_BREAK) i++; continue; }
       out.push({ t: 'id', v: word, line, col: start }); continue;
     }
     const two = src.slice(i, i + 2);
@@ -205,7 +212,7 @@ export function parse(src: string): Program {
     if (!/^\s*sprite\s+define\b/i.test(lines[i])) continue;
     const rows: { text: string; line: number }[] = [];
     let j = i + 1;
-    for (; j < lines.length && !/^\s*end\s+define\b/i.test(lines[j]); j++) {
+    for (; j < lines.length && !/^\s*end\s+define\b/i.test(lines[j]) && !lines[j].includes(SCRIPT_BREAK); j++) {
       const row = lines[j].replace(/(\/\/|').*$/, '').trim();
       if (row && !row.startsWith(';')) rows.push({ text: row, line: j + 1 });
       lines[j] = '';
@@ -213,7 +220,27 @@ export function parse(src: string): Program {
     defs.set(i + 1, rows);
     i = j;
   }
-  return new Parser(lex(lines.join('\n')), defs).program();
+  const toks = lex(lines.join('\n'));
+  return new Parser(toks, defs, constants(toks, defs)).program();
+}
+
+/** All the constants first, so one can be used before the line that makes it (or in another script). */
+function constants(toks: Tok[], defs: Map<number, { text: string; line: number }[]>): Map<string, number> {
+  const consts = new Map<string, number>();
+  const starts: number[] = [];
+  for (let i = 0; i < toks.length; i++) {
+    const prev = toks[i - 1];
+    if (toks[i].t === 'id' && toks[i].v === 'const' && (!prev || prev.t === 'nl' || prev.t === 'eof' || (prev.t === 'op' && prev.v === ':'))) starts.push(i);
+  }
+  // a constant made from another one that comes later: go round again
+  for (let round = 0; round < 8 && starts.length; round++) {
+    const before = consts.size;
+    for (let k = starts.length - 1; k >= 0; k--) {
+      try { new Parser(toks, defs, consts).constAt(starts[k]); starts.splice(k, 1); } catch { /* not yet (or a mistake: the real pass reports it) */ }
+    }
+    if (consts.size === before) break;
+  }
+  return consts;
 }
 
 /** "....##.." rows (hires: . off, anything else on, up to 24 wide) or ".1223.." rows
@@ -251,13 +278,15 @@ export function includedFiles(src: string): string[] {
 
 class Parser {
   private p = 0;
-  private consts = new Map<string, number>();
   private routines: Routine[] = [];
   private codeAt?: { addr: number } & Pos;
   private statements = 0;
   private inRoutine: Routine | null = null;
 
-  constructor(private toks: Tok[], private defs = new Map<number, { text: string; line: number }[]>()) {}
+  constructor(private toks: Tok[], private defs = new Map<number, { text: string; line: number }[]>(), private consts = new Map<string, number>()) {}
+
+  /** read just the "const" statement at token i (for the first pass) */
+  constAt(i: number): void { this.p = i; this.statement(); }
 
   // --- token helpers
   private get tok(): Tok { return this.toks[this.p]; }
@@ -300,8 +329,14 @@ class Parser {
 
   // --- program
   program(): Program {
-    const main = this.block([]);
-    if (this.tok.t !== 'eof') this.err(`Didn't expect ${this.desc(this.tok)} here`);
+    const main: Stmt[] = [];
+    for (;;) {
+      main.push(...this.block([]));
+      if (this.tok.t !== 'eof') this.err(`Didn't expect ${this.desc(this.tok)} here`);
+      // a project: the next script follows
+      if (this.p >= this.toks.length - 1) break;
+      this.p++;
+    }
     return { main, routines: this.routines, codeAt: this.codeAt };
   }
 
