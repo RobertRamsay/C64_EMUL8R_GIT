@@ -492,8 +492,16 @@ interrupts, disk, Ultimate commands, source-level debugging.
     argument slots (rt_av). Compiled `SEI ... CLI` pairs became `PHP SEI ... PLP`, so nothing
     turns interrupts back on inside one.
   - Checked when compiling: a raster procedure (and what it calls) can't print, wait, use text,
-    draw, make sounds, glide or animate sprites, loop forever or end; and nothing it calls may
-    also be called by the rest of the program (fixed places for parameters and locals).
+    draw, make sounds, glide or animate sprites, loop forever or end, use `fill` (a library
+    procedure whose work space the interrupt doesn't see), `mode` (it clears the screen) or
+    `goto`; and nothing it calls may also be called by the rest of the program (fixed places
+    for parameters and locals).
+  - Review fixes (after 6f): a procedure that moves itself is left out when the next entry is
+    chosen from inside it, so it runs once a frame wherever it goes (moving down used to stop
+    the frame work or run it many times a frame); `on raster` from the main program keeps an
+    interrupt that came due while the table was being changed (it used to be dropped); a
+    worked-out line past 255 is 250, not its low byte; `mouse … button` and `paddle fire` have
+    their own temporaries (the frame interrupt shared one).
   - Lines above 250 are refused: the frame work starts at 251 and would make later lines miss.
     $D011 writes keep bit 7 (the raster compare's top bit) at 0, so lines are 0-255.
   - Mouse: the frame interrupt reads the SID's POTX/POTY with the 1351's movement rule (the
@@ -544,6 +552,32 @@ interrupts, disk, Ultimate commands, source-level debugging.
     Audio: the status bar says NEEDS ULTIMATE and Ultimate 64 mode switches it on too.
   - Machine code in `ultimate-rt.ts`. Examples 32 (samples: boom.wav, laser.wav, hum.wav, made
     for it) and 33 (the clock, the palette, any command).
+- Fixes after a review of 6d-6f (0.4.38):
+  - The fast virtual drive is now a small DOS on the serial bus (`src/core/vdrive.ts`): the
+    KERNAL's TALK/LISTEN/SECOND/TKSA/CIOUT/ACPTR/UNTLK/UNLSN for drive 8 are answered there, so
+    the KERNAL's own OPEN, CHKIN/CHKOUT, GET#, INPUT#, PRINT#, CLOSE, file tables, CLR and RUN
+    work as with a real drive. Files can be read, written (",S,W", ",P,W", "@0:" replaces,
+    ",A" adds to the end) and read as "$"; channel 15 takes S (scratch), R (rename), I, V, UI/UJ
+    and hands out each message once; anything else answers 31,SYNTAX ERROR (and says in the
+    log that the true 1541 is needed). Its channels are in snapshots. The old traps at OPEN,
+    CHKIN, CHRIN, CLRCHN and CLOSE (6e) gave GET# garbage, a stale command-channel message,
+    no PRINT#, and files that outlived CLR.
+  - Log points run once per visit (an interrupt taken just as the program got there used to
+    run them again on the way back) and also while stepping; F9 doesn't remove one. A program
+    starting (not from the editor) takes the editor's breakpoints and debug print out of the
+    debugger. Debug print keeps each line's values apart (one in a raster procedure can come
+    in between).
+  - `speed` also sets $D030 bit 0 (the Ultimate's "Turbo Enable Bit" mode); a negative speed
+    worked out while running is 1 MHz.
+  - Ultimate commands: waits are timed in frames (about 10 seconds at any speed), a command
+    the interface refuses gives 253 COMMAND REFUSED, one over 255 bytes 252 COMMAND TOO LONG;
+    `ultimate time$` inside `ultimate command` is a compile error (it sent a command of its
+    own); `palette` is only the command when `reset` or `colour` follows (a procedure can be
+    called palette). Samples: other sound files (MP3, AIFF, Ogg, FLAC) are refused, raw bytes
+    need a raw name (.raw, .pcm, .sam, .s8, .bin), `stop sample n` with n worked out as 0 stops
+    nothing, `reu store`/`swap` to bank 0 warns when there are samples. The emulator marks a
+    program as wanting Ultimate Audio only for the version check or a channel started from REU
+    memory (any $DF20+ access used to), and Ultimate 64 mode off turns Ultimate Audio off.
 
 ## 14. Where the code goes (`code at`)
 

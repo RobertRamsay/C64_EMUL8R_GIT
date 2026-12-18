@@ -40,30 +40,58 @@ const same = (a: Asm, no: string) => {
 
 export const INPUT_ROUTINES: Record<string, RoutineDef> = {
   /**
-   * the next interrupt: the first entry after the beam's line (or after the running raster
-   * procedure's line), else the first of all. Clears a raster interrupt the VIC-II may have
-   * noted for the old line meanwhile (it would run the wrong entry).
+   * The next interrupt. From inside a raster procedure: the first entry after that procedure's
+   * line, leaving the procedure itself out (it has had its turn this frame, wherever it moved
+   * itself to); a raster interrupt the VIC-II noted meanwhile is cleared (the interrupt handler
+   * checks for entries the beam has passed itself). From the main program (interrupts off): the
+   * first entry after the beam's line, unless the entry that was next came due meanwhile (the
+   * VIC-II has noted its interrupt: the compare register held its line until now). Then it is
+   * the first entry from that line (rt_rold), and the noted interrupt is left to run it, unless
+   * that entry has gone (no longer due): then it's cleared. Clearing it in the main program in
+   * any other case could lose an interrupt that comes due while this runs.
    */
   rsync: {
     deps: [], emit: (a) => {
       tables(a);
-      const l = a.fresh(), nx = a.fresh(), wrap = a.fresh(), found = a.fresh(), beam = a.fresh();
-      a.op('LDX', 'imm', 0);
-      a.op('LDA', 'abs', 'rt_rin'); a.op('BEQ', 'rel', beam);
-      a.op('LDA', 'abs', 'rt_rcur'); a.op('JMP', 'abs', l);
-      a.label(beam);
+      a.bss('rt_rge', 1); a.bss('rt_rold', 1);
+      const main = a.fresh(), bm = a.fresh(), search = a.fresh(), lp = a.fresh(), cmp = a.fresh(), nx = a.fresh(), eq = a.fresh();
+      const wrap = a.fresh(), found = a.fresh(), ack = a.fresh(), keep = a.fresh(), pend = a.fresh(), notin = a.fresh(), plain = a.fresh();
+      a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_rge');
+      a.op('LDA', 'abs', 'rt_rin'); a.op('BEQ', 'rel', main);
+      a.op('LDA', 'abs', 'rt_rcur'); a.op('JMP', 'abs', search);
+      a.label(main);
+      a.op('LDA', 'abs', 0xd019); a.op('AND', 'imm', 1); a.op('BNE', 'rel', pend);
+      a.label(bm);
       a.op('LDA', 'abs', 0xd011); a.op('BMI', 'rel', wrap);
-      a.op('LDA', 'abs', 0xd012);
-      a.label(l); a.op('STA', 'abs', 'rt_rcmp');
-      const lp = a.fresh();
+      a.op('LDA', 'abs', 0xd012); a.op('JMP', 'abs', search);
+      a.label(pend);
+      a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_rge');
+      a.op('LDA', 'abs', 'rt_rold');
+      a.label(search); a.op('STA', 'abs', 'rt_rcmp'); a.op('LDX', 'imm', 0);
       a.label(lp);
       a.op('CPX', 'abs', 'rt_rn'); a.op('BCS', 'rel', wrap);
-      a.op('LDA', 'abx', 'rt_rll'); a.op('CMP', 'abs', 'rt_rcmp'); a.op('BEQ', 'rel', nx); a.op('BCS', 'rel', found);
-      a.label(nx); a.op('INX'); a.op('BNE', 'rel', lp);
+      // leave out the procedure that is running
+      a.op('LDA', 'abs', 'rt_rin'); a.op('BEQ', 'rel', cmp);
+      a.op('LDA', 'abx', 'rt_rpl'); a.op('CMP', 'abs', { l: 'rt_rjsr', off: 1 }); a.op('BNE', 'rel', cmp);
+      a.op('LDA', 'abx', 'rt_rph'); a.op('CMP', 'abs', { l: 'rt_rjsr', off: 2 }); a.op('BEQ', 'rel', nx);
+      a.label(cmp);
+      a.op('LDA', 'abx', 'rt_rll'); a.op('CMP', 'abs', 'rt_rcmp'); a.op('BEQ', 'rel', eq); a.op('BCS', 'rel', found);
+      a.label(nx); a.op('INX'); a.op('JMP', 'abs', lp);
+      a.label(eq); a.op('LDA', 'abs', 'rt_rge'); a.op('BNE', 'rel', found); a.op('JMP', 'abs', nx);
       a.label(wrap); a.op('LDX', 'imm', 0);
       a.label(found); a.op('STX', 'abs', 'rt_ri'); a.op('LDA', 'abx', 'rt_rll'); a.op('STA', 'abs', 0xd012);
-      a.op('LDA', 'imm', 1); a.op('STA', 'abs', 0xd019);
+      a.op('LDA', 'abs', 'rt_rin'); a.op('BNE', 'rel', ack);
+      a.op('LDA', 'abs', 'rt_rge'); a.op('BNE', 'rel', notin);
+      // from the beam: did the old entry come due while this ran? then from its line instead
+      a.label(plain);
+      a.op('LDA', 'abs', 0xd019); a.op('AND', 'imm', 1); a.op('BNE', 'rel', pend);
       a.op('RTS');
+      // from the old line: leave the noted interrupt when this entry is due, else clear it
+      a.label(notin);
+      a.op('LDA', 'abs', 0xd011); a.op('BMI', 'rel', keep);
+      a.op('LDA', 'abx', 'rt_rll'); a.op('CMP', 'abs', 0xd012); a.op('BCC', 'rel', keep); a.op('BEQ', 'rel', keep);
+      a.label(ack); a.op('LDA', 'imm', 1); a.op('STA', 'abs', 0xd019);
+      a.label(keep); a.op('RTS');
     },
   },
 
@@ -90,8 +118,10 @@ export const INPUT_ROUTINES: Record<string, RoutineDef> = {
     deps: ['rsort'], emit: (a) => {
       tables(a);
       const find = a.fresh(), nx = a.fresh(), add = a.fresh(), set = a.fresh(), out = a.fresh(), low = a.fresh();
+      a.bss('rt_rold', 1);
       a.op('PHP'); a.op('SEI');
       a.op('STX', 'abs', 'rt_rsa'); a.op('STY', 'abs', 'rt_rsh');
+      a.op('PHA'); a.op('LDX', 'abs', 'rt_ri'); a.op('LDA', 'abx', 'rt_rll'); a.op('STA', 'abs', 'rt_rold'); a.op('PLA');
       a.op('CMP', 'imm', RASTER_MAX + 1); a.op('BCC', 'rel', low); a.op('LDA', 'imm', RASTER_MAX);
       a.label(low); a.op('STA', 'abs', 'rt_rsl');
       a.op('LDX', 'imm', 0);
@@ -116,8 +146,10 @@ export const INPUT_ROUTINES: Record<string, RoutineDef> = {
     deps: ['rsync'], emit: (a) => {
       tables(a);
       const find = a.fresh(), nx = a.fresh(), del = a.fresh(), dl = a.fresh(), dn = a.fresh(), out = a.fresh();
+      a.bss('rt_rold', 1);
       a.op('PHP'); a.op('SEI');
       a.op('STX', 'abs', 'rt_rsa'); a.op('STY', 'abs', 'rt_rsh');
+      a.op('LDX', 'abs', 'rt_ri'); a.op('LDA', 'abx', 'rt_rll'); a.op('STA', 'abs', 'rt_rold');
       a.op('LDX', 'imm', 0);
       a.label(find);
       a.op('CPX', 'abs', 'rt_rn'); a.op('BCS', 'rel', out);
@@ -138,7 +170,9 @@ export const INPUT_ROUTINES: Record<string, RoutineDef> = {
   rstopall: {
     deps: ['rsync'], emit: (a) => {
       tables(a);
+      a.bss('rt_rold', 1);
       a.op('PHP'); a.op('SEI');
+      a.op('LDX', 'abs', 'rt_ri'); a.op('LDA', 'abx', 'rt_rll'); a.op('STA', 'abs', 'rt_rold');
       a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_rn');
       a.op('LDA', 'imm', FRAME_LINE); a.op('STA', 'abs', 'rt_rll');
       a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_rpl'); a.op('STA', 'abs', 'rt_rph');
@@ -224,13 +258,13 @@ export const INPUT_ROUTINES: Record<string, RoutineDef> = {
   /** A = the mouse's button bit (16 left, 1 right): Z set when it's down */
   mbutton: {
     deps: [], emit: (a) => {
-      a.bss('rt_msel', 1); a.bss('rt_mtmp', 1);
+      a.bss('rt_msel', 1); a.bss('rt_mbt', 1);
       const p2 = a.fresh(), t = a.fresh();
-      a.op('STA', 'abs', 'rt_mtmp');
+      a.op('STA', 'abs', 'rt_mbt');
       a.op('LDA', 'abs', 'rt_msel'); a.op('BMI', 'rel', p2);
       a.op('LDA', 'abs', 0xdc01); a.op('JMP', 'abs', t);
       a.label(p2); a.op('LDA', 'abs', 0xdc00);
-      a.label(t); a.op('AND', 'abs', 'rt_mtmp'); a.op('RTS');
+      a.label(t); a.op('AND', 'abs', 'rt_mbt'); a.op('RTS');
     },
   },
 
@@ -255,17 +289,17 @@ export const INPUT_ROUTINES: Record<string, RoutineDef> = {
   /** A = paddle 1-4: Z set when its fire button is down (1/2: port 1 bits 2/3, 3/4: port 2 bits 2/3) */
   pfire: {
     deps: [], emit: (a) => {
-      a.bss('rt_pnum', 1); a.bss('rt_mtmp', 1);
+      a.bss('rt_pfn', 1); a.bss('rt_pft', 1);
       const p2 = a.fresh(), t = a.fresh(), even = a.fresh(), m = a.fresh();
-      a.op('STA', 'abs', 'rt_pnum');
+      a.op('STA', 'abs', 'rt_pfn');
       a.op('CMP', 'imm', 3); a.op('BCS', 'rel', p2);
       a.op('LDA', 'abs', 0xdc01); a.op('JMP', 'abs', t);
       a.label(p2); a.op('LDA', 'abs', 0xdc00);
-      a.label(t); a.op('STA', 'abs', 'rt_mtmp');
-      a.op('LDA', 'abs', 'rt_pnum'); a.op('AND', 'imm', 1); a.op('BEQ', 'rel', even);
+      a.label(t); a.op('STA', 'abs', 'rt_pft');
+      a.op('LDA', 'abs', 'rt_pfn'); a.op('AND', 'imm', 1); a.op('BEQ', 'rel', even);
       a.op('LDA', 'imm', 4); a.op('BNE', 'rel', m);
       a.label(even); a.op('LDA', 'imm', 8);
-      a.label(m); a.op('AND', 'abs', 'rt_mtmp'); a.op('RTS');
+      a.label(m); a.op('AND', 'abs', 'rt_pft'); a.op('RTS');
     },
   },
 };

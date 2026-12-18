@@ -810,9 +810,7 @@ export class UBEditor {
    */
   private debugHooks(r: ProjectResult): void {
     const c = this.app.c64;
-    for (const id of this.dbgIds) c.removeBreakpoint(id);
-    this.dbgIds = [];
-    this.bpAt.clear();
+    this.dropDebug();
     this.app.addProgramSymbols(r.labels);
     for (const b of r.breakpoints ?? []) {
       this.dbgIds.push(c.addBreakpoint('exec', b.addr).id);
@@ -823,24 +821,34 @@ export class UBEditor {
     this.paintDebug();
     const d = r.debug;
     if (!d) return;
-    let vals: string[] = [];
+    // values gathered for each debug print (one in a raster procedure can come in between another's)
+    const vals = new Map<number, string[]>();
     const bp = c.addBreakpoint('exec', d.at);
     bp.log = () => {
       const it = d.items[c.cpu.y];
       if (!it) return;
       const ax = c.cpu.a | c.cpu.x << 8;
-      if (it.kind === 'num') vals.push(String(ax > 32767 ? ax - 65536 : ax));
-      else if (it.kind === 'text') vals.push(petsciiText(c.ram.subarray(ax + 1, ax + 1 + c.ram[ax])));
+      const mine = vals.get(it.site) ?? [];
+      vals.set(it.site, mine);
+      if (it.kind === 'num') mine.push(String(ax > 32767 ? ax - 65536 : ax));
+      else if (it.kind === 'text') mine.push(petsciiText(c.ram.subarray(ax + 1, ax + 1 + c.ram[ax])));
       else {
         const site = d.sites[it.site];
         let k = 0;
-        const text = site.parts.map((p) => ('text' in p ? p.text : vals[k++] ?? '')).join('');
-        vals = [];
+        const text = site.parts.map((p) => ('text' in p ? p.text : mine[k++] ?? '')).join('');
+        vals.delete(it.site);
         const where = this.isProject && site.script !== undefined ? `${this.proj.scripts[site.script]?.name} ${site.line}` : `${site.line}`;
         this.debugLine(`${where}: ${text}`);
       }
     };
     this.dbgIds.push(bp.id);
+  }
+
+  /** Another program is starting: take this one's breakpoints and debug print log point out of the debugger. */
+  dropDebug(): void {
+    for (const id of this.dbgIds) this.app.c64.removeBreakpoint(id);
+    this.dbgIds = [];
+    this.bpAt.clear();
   }
 
   private debugLine(text: string): void {

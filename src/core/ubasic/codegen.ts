@@ -464,7 +464,7 @@ class Gen {
           break;
         }
         case 'sample': {
-          const d = decodeSample(data, s.rate);
+          const d = decodeSample(data, s.rate, s.path);
           if (typeof d === 'string') this.err(`"${s.path}" ${d}`, s);
           if (d.bytes.length > SAMPLE_MAX) {
             const secs = (d.bytes.length / d.rate).toFixed(1);
@@ -692,7 +692,7 @@ class Gen {
       }
     }
     // what a raster procedure may do
-    const okCmd = new Set<CmdOp>(['setchar', 'setcolour', 'fill', 'screen', 'charset', 'mode', 'scrollx', 'scrolly', 'columns', 'rows', 'copy', 'fillmem', 'sys', 'resetTimer']);
+    const okCmd = new Set<CmdOp>(['setchar', 'setcolour', 'screen', 'charset', 'scrollx', 'scrolly', 'columns', 'rows', 'copy', 'fillmem', 'sys', 'resetTimer']);
     const why = (s: Stmt): string | null => {
       switch (s.k) {
         case 'print': case 'cls': case 'input': return 'print or clear the screen (printing takes far too long and gets mixed up with the program\'s own)';
@@ -700,10 +700,15 @@ class Gen {
         case 'forever': return 'loop forever';
         case 'end': return 'end the program';
         case 'gosub': return 'use gosub';
+        case 'goto': return 'use goto (it would leave the interrupt half done)';
         case 'volume': case 'voiceGate': case 'voiceSet': case 'play': case 'stopMusic': case 'sound': case 'filter': case 'playTune': return 'make sounds (the frame work plays them)';
         case 'move': case 'animate': case 'stopSprite': return 'move, glide or animate sprites (sprite x(n) = … works)';
         case 'showPicture': return 'show a picture';
-        case 'cmd': return okCmd.has(s.op) ? null : s.op === 'reverse' ? 'print' : 'draw on the bitmap';
+        case 'cmd': return okCmd.has(s.op) ? null : s.op === 'reverse' ? 'print'
+          : s.op === 'waitRaster' ? 'wait'
+          : s.op === 'mode' ? 'change the mode (mode clears the screen; for a split screen poke $D011, $D016 and $D018)'
+          : s.op === 'fill' ? 'use fill (it shares its work space with the program: use fillmem, or char() and charcolour())'
+          : 'draw on the bitmap';
         case 'spriteSet': return s.prop === 'speedx' || s.prop === 'speedy' ? 'set a sprite\'s speed' : null;
         case 'assign': return s.target.name.endsWith('$') ? 'use text' : null;
         case 'disk': return 'use the disk';
@@ -724,7 +729,7 @@ class Gen {
             : e.k === 'call' && (TEXT_BUILTINS.has(e.name) || ['len', 'val', 'asc', 'instr'].includes(e.name)) ? 'use text'
             : e.k === 'call' && e.name === 'point' ? 'read the bitmap'
             : e.k === 'call' && ['$exists', '$derr', '$dmsg$'].includes(e.name) ? 'use the disk'
-            : e.k === 'call' && e.name.startsWith('$u') ? 'send Ultimate commands' : null;
+            : e.k === 'call' && e.name === '$utime$' ? 'send Ultimate commands' : null;
           if (bad) this.err(`"${n}" runs on a raster line, so it can't ${bad}`, e);
         });
       });
@@ -1770,6 +1775,14 @@ class Gen {
         if (v !== undefined && (v < 0 || v > RASTER_MAX)) this.err(`Raster lines for "on raster" go from 0 to ${RASTER_MAX} (the text area is lines 51 to 250; the program's frame work has line ${FRAME_LINE})`, s.at);
         const info = this.routines.get(s.name)!;
         this.ev(s.at);
+        if (v === undefined) {
+          // a worked-out line past 255 is the bottom line, below 0 the top one (not the low byte)
+          const ok = a.fresh(), neg = a.fresh();
+          a.op('CPX', 'imm', 0); a.op('BEQ', 'rel', ok); a.op('BMI', 'rel', neg);
+          a.op('LDA', 'imm', RASTER_MAX); a.op('BNE', 'rel', ok);
+          a.label(neg); a.op('LDA', 'imm', 0);
+          a.label(ok);
+        }
         a.op('LDX', 'imm', { l: info.label, part: 'lo' }); a.op('LDY', 'imm', { l: info.label, part: 'hi' });
         this.jsr('rsplit');
         return;
@@ -1807,10 +1820,13 @@ class Gen {
         }
         const v = foldConst(s.e);
         if (v !== undefined && (v < 1 || v > 7)) this.err('Sample channels go from 1 to 7 (stop samples stops them all)', s.e);
-        this.ev(s.e); this.jsr('sstop');
+        if (v !== undefined) { a.op('LDA', 'imm', v); this.jsr('sstop'); return; }
+        this.ev(s.e); this.jsr('sstopv');
         return;
       }
       case 'ultimate': {
+        // ultimate time$ sends a command of its own, which would replace this one half built
+        for (const x of s.items) walkExpr(x, (e) => { if (e.k === 'call' && e.name === '$utime$') this.err('ultimate time$ sends a command of its own: keep it in a text variable first (t$ = ultimate time$), then use t$ here', e); });
         this.jsr('uclear');
         for (const x of s.items) {
           if (isText(x)) {
@@ -1829,6 +1845,9 @@ class Gen {
       case 'reu': {
         const c = foldConst(s.args[1]);
         if (c !== undefined && (c < 0 || c > 255)) this.err('REU banks go from 0 to 255 (64 KB each: 256 make 16 MB)', s.args[1]);
+        if (c === 0 && s.op !== 'fetch' && [...this.includes.values()].some((x) => x.sample)) {
+          this.warnings.push(new UBError('The program\'s samples are in REU bank 0: this overwrites them. Use banks 1 and up for your own things', s.line, s.col));
+        }
         this.toArgs(s.args);
         a.op('LDA', 'imm', { store: 0x90, fetch: 0x91, swap: 0x92 }[s.op]); this.jsr('reudma');
         return;

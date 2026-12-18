@@ -898,9 +898,12 @@ class Parser {
         return { ...at, k: 'ultimate', items };
       }
       case 'palette': {
+        // palette reset / palette colour(c) = …; anything else isn't this command (a procedure called palette, say)
+        const nx = this.peek();
+        if (nx.t !== 'id' || !['reset', 'colour', 'color'].includes(String(nx.v))) return null;
         this.p++;
         if (this.acceptId('reset')) return { ...at, k: 'ultimate', items: [num(4), num(0x54)] };
-        if (!this.acceptId('colour') && !this.acceptId('color')) this.err('Expected palette colour(c) = red, green, blue (each 0-255), or palette reset');
+        this.p++;
         const c = this.bracketed('a colour (0-15)');
         this.expectOp('=', '"=" and the red, green and blue (each 0-255): palette colour(C_BLUE) = 0, 0, 170');
         const r = this.expr(); this.expectOp(',', '"," between red, green and blue');

@@ -14,6 +14,7 @@ import { KeyboardMatrix } from './keyboard';
 import { D64, asciiToPetscii } from './d64';
 import { UltimateCommandInterface } from './uci';
 import { UltimateAudio, SAMPLER_REU_BASE } from './sampler';
+import { VirtualDrive } from './vdrive';
 
 export interface RomSet { basic: Uint8Array; kernal: Uint8Array; chargen: Uint8Array; dos1541?: Uint8Array }
 
@@ -116,6 +117,8 @@ export class C64 implements CpuBus, VicMemory {
    * that hardware is switched on, so the UI can say a program wants it.
    */
   ultimateUse = { reu: false, turbo: false, uci: false, audio: false };
+  /** sampler channels whose start address was set in REU memory (how a program playing samples looks) */
+  private samplerArmed = 0;
   uci = new UltimateCommandInterface();
   sampler = new UltimateAudio();
   keyboard = new KeyboardMatrix();
@@ -242,6 +245,9 @@ export class C64 implements CpuBus, VicMemory {
     this.drive = new Drive1541(this.iec);
     this.tape.onPulse = () => this.cia1.flag();
     this.uci.machine = this;
+    this.vdrive.disk = () => this.vdisk;
+    this.vdrive.onWrite = () => { this.vdiskDirty = true; };
+    this.vdrive.onLog = (m) => this.onLog(m);
     this.sampler.onIrq = (a) => this.setIrq(8, a);
     this.sampler.mem = (a) => {
       const reu = this.reu;
@@ -363,8 +369,9 @@ export class C64 implements CpuBus, VicMemory {
 
   reset(): void {
     this.codeMap?.fill(0);
-    this.vfiles?.clear(); this.vin = -1;
+    this.vdrive?.reset();
     this.ultimateUse = { reu: false, turbo: false, uci: false, audio: false };
+    this.samplerArmed = 0;
     this.cpuPortDir = 0x2f; this.cpuPortData = 0x37;
     this.cia1.reset(); this.cia2.reset();
     this.cia2.ports.writeA!(this.cia2.portAOut());
@@ -595,8 +602,8 @@ export class C64 implements CpuBus, VicMemory {
       return this.uci.read(addr);
     }
     if (this.isSid2(addr)) { this.syncSid(); return this.sid2!.read(addr); }
-    // looking for Ultimate Audio (Ultimate BASIC checks for it before it plays a sample)
-    if (addr >= 0xdf20 && !this.cart) this.ultimateUse.audio = true;
+    // looking for Ultimate Audio: its version byte (Ultimate BASIC checks these two before it plays a sample)
+    if ((addr === 0xdf2b || addr === 0xdf3f) && !this.cart) this.ultimateUse.audio = true;
     if (this.isSampler(addr)) { this.syncSid(); return this.sampler.read(addr); }
     if (this.reu) return this.reu.read(addr);
     const v = this.cart?.readIO2(addr);
@@ -653,7 +660,12 @@ export class C64 implements CpuBus, VicMemory {
     if (addr <= 0xdf1d && !this.cart?.usesIO2) {
       if (addr >= 0xdf02 && addr <= 0xdf0a) this.ultimateUse.reu = true;
       else if (addr >= 0xdf1c) this.ultimateUse.uci = true;
-    } else if (addr >= 0xdf20 && !this.cart && !this.isSid2(addr)) this.ultimateUse.audio = true;
+    } else if (addr >= 0xdf20 && !this.cart && !this.isSid2(addr)) {
+      // playing a sample: a channel's start address set in REU memory ($01xxxxxx), then its gate on
+      const ch = 1 << ((addr >> 5) & 7), reg = addr & 0x1f;
+      if (reg === 4) this.samplerArmed = v === 1 ? this.samplerArmed | ch : this.samplerArmed & ~ch;
+      else if (reg === 0 && v & 1 && this.samplerArmed & ch) this.ultimateUse.audio = true;
+    }
     if (this.config.uci && !this.cart && addr >= 0xdf1c && addr <= 0xdf1f) { this.uci.write(addr, v); return; }
     if (this.isSid2(addr)) { this.syncSid(); this.sid2!.write(addr, v); return; }
     if (this.isSampler(addr)) { this.syncSid(); this.sampler.write(addr, v); return; }
@@ -825,7 +837,7 @@ export class C64 implements CpuBus, VicMemory {
     this.rebuildBpFlags();
   }
   toggleExecBreakpoint(addr: number): void {
-    const bp = this.breakpoints.find((b) => b.kind === 'exec' && b.start === addr && b.end === addr && !b.temporary);
+    const bp = this.breakpoints.find((b) => b.kind === 'exec' && b.start === addr && b.end === addr && !b.temporary && !b.log);
     if (bp) this.removeBreakpoint(bp.id); else this.addBreakpoint('exec', addr);
   }
   rebuildBpFlags(): void {
@@ -863,12 +875,22 @@ export class C64 implements CpuBus, VicMemory {
     }
   }
 
-  private checkExecBp(pc: number): boolean {
+  /**
+   * Exec breakpoints at pc: true when one stops the machine (only when `canStop`). Log points run
+   * every time the program gets here, but not again when an RTI comes back to the same place (an
+   * interrupt taken just as the program got here: the check already ran then).
+   */
+  private checkExecBp(pc: number, canStop = true): boolean {
+    const back = this.cpu.lastOpcode === 0x40 && !this.cpu.lastWasInterrupt;
     for (const b of this.breakpoints) {
       if (!b.enabled || b.kind !== 'exec' || !inRange(pc, b.start, b.end)) continue;
+      if (b.log) {
+        if (back || (b.condition && !this.evalCondition(b.condition, 0))) continue;
+        b.hits++; b.log(); continue;
+      }
+      if (!canStop) continue;
       if (b.condition && !this.evalCondition(b.condition, 0)) continue;
       b.hits++;
-      if (b.log) { b.log(); continue; }
       if (b.temporary) this.removeBreakpoint(b.id);
       return true;
     }
@@ -942,7 +964,7 @@ export class C64 implements CpuBus, VicMemory {
     }
     if (this.stepCount > 0 && --this.stepCount === 0) this.stop = { kind: 'step' };
     if (this.drive.breakHit) { this.drive.breakHit = false; this.stop = { kind: 'drive-breakpoint', addr: this.drive.cpu.pc }; }
-    if (this.bpFlags[cpu.pc] & BP.EXEC && !this.stop && this.checkExecBp(cpu.pc)) this.stop = { kind: 'breakpoint', addr: cpu.pc };
+    if (this.bpFlags[cpu.pc] & BP.EXEC && this.checkExecBp(cpu.pc, !this.stop)) this.stop = { kind: 'breakpoint', addr: cpu.pc };
   }
 
   /** Run until the end of the current frame or a debugger stop. */
@@ -1230,17 +1252,28 @@ export class C64 implements CpuBus, VicMemory {
     if (fastDrive) {
       this.trapMap.set(0xf4a5, () => this.trapLoad());
       this.trapMap.set(0xf5ed, () => this.trapSave());
-      // reading files and the command channel (OPEN/CHKIN/CHRIN/CLRCHN/CLOSE), so programs can
-      // list the disk, read files and the drive's message without the emulated 1541
-      this.trapMap.set(0xf34a, () => this.trapOpen());
-      this.trapMap.set(0xf20e, () => this.trapChkin());
-      this.trapMap.set(0xf157, () => this.trapChrin());
-      this.trapMap.set(0xf333, () => this.trapClrchn());
-      this.trapMap.set(0xf291, () => this.trapClose());
-      // LISTEN / SECOND / UNLSN to drive 8: it's there (programs ask before reading from it)
-      this.trapMap.set(0xed0c, () => { if (this.cpu.a !== 8 || !this.vdisk) return false; this.vlisten = true; this.ram[0x90] = 0; this.rts(); return true; });
-      this.trapMap.set(0xedb9, () => { if (!this.vlisten) return false; this.rts(); return true; });
-      this.trapMap.set(0xedfe, () => { if (!this.vlisten) return false; this.vlisten = false; this.rts(); return true; });
+      // drive 8 on the serial bus: the KERNAL's TALK/LISTEN/SECOND/TKSA/CIOUT/ACPTR/UNTLK/UNLSN
+      // are answered by the virtual drive (vdrive.ts), so OPEN, GET#, INPUT#, PRINT#, CLOSE and the
+      // command channel all work through the KERNAL's own code. Other devices go out on the bus.
+      const bus = (fn: () => void) => () => { if (!this.vdrive.busy) return false; fn(); this.cpu.fc = 0; this.rts(); return true; };
+      const address = (talk: boolean) => () => {
+        if ((this.cpu.a & 0x1f) !== 8 || !this.vdisk) { if (this.vdrive.busy) { if (talk) this.vdrive.untalk(); else this.vdrive.unlisten(); } return false; }
+        if (talk) this.vdrive.talk(); else this.vdrive.listen();
+        this.cpu.fc = 0; this.rts(); return true;
+      };
+      this.trapMap.set(0xed09, address(true));
+      this.trapMap.set(0xed0c, address(false));
+      this.trapMap.set(0xedb9, bus(() => this.vdrive.second(this.cpu.a)));
+      this.trapMap.set(0xedc7, bus(() => this.vdrive.tksa(this.cpu.a)));
+      this.trapMap.set(0xeddd, bus(() => this.vdrive.ciout(this.cpu.a)));
+      this.trapMap.set(0xedef, bus(() => this.vdrive.untalk()));
+      this.trapMap.set(0xedfe, bus(() => this.vdrive.unlisten()));
+      this.trapMap.set(0xee13, bus(() => {
+        const [b, st] = this.vdrive.acptr();
+        const cpu = this.cpu;
+        cpu.a = b; cpu.fz = b === 0 ? 1 : 0; cpu.fn = b & 0x80 ? 1 : 0;
+        this.ram[0x90] |= st;
+      }));
     }
     for (const a of this.trapMap.keys()) this.trapAt[a] = 1;
   }
@@ -1262,93 +1295,8 @@ export class C64 implements CpuBus, VicMemory {
     return out;
   }
 
-  /** fast virtual drive: files open for reading (by logical file number), the one being read, the drive's message */
-  private vfiles = new Map<number, { data: Uint8Array; pos: number }>();
-  private vin = -1;
-  private vlisten = false;
-  private vstatus = '73,CBM DOS V2.6 1541,00,00';
-
-  private vdev(): boolean { return this.ram[0xba] === 8 && !!this.vdisk; }
-
-  private trapOpen(): boolean {
-    if (!this.vdev()) return false;
-    const lfn = this.ram[0xb8], sa = this.ram[0xb9] & 0x0f;
-    let name = this.fileName();
-    const text = (t: string) => Uint8Array.from([...t].map((c) => c.charCodeAt(0)));
-    let data: Uint8Array;
-    if (sa === 15) {
-      // a command: S(cratch) is all the virtual drive does; anything else just reads OK
-      const cmd = String.fromCharCode(...name);
-      const m = /^S\d?:(.+)$/.exec(cmd);
-      if (m) {
-        let n = 0;
-        for (const part of m[1].split(',')) {
-          let e;
-          while ((e = this.vdisk!.find(text(part)))) { this.vdisk!.deleteFile(e); n++; if (n > 200) break; }
-        }
-        if (n) this.vdiskDirty = true;
-        this.vstatus = `01, FILES SCRATCHED,${String(n).padStart(2, '0')},00`;
-      } else if (cmd.length) this.vstatus = '00, OK,00,00';
-      data = text(this.vstatus + '\r');
-      this.vstatus = '00, OK,00,00';
-    } else {
-      if (name.length > 2 && name[1] === 0x3a) name = name.subarray(2);
-      const comma = name.indexOf(0x2c);
-      if (comma >= 0) name = name.subarray(0, comma);
-      if (name.length === 1 && name[0] === 0x24) { data = this.vdisk!.directoryListing(); this.vstatus = '00, OK,00,00'; }
-      else {
-        const e = this.vdisk!.find(name);
-        data = e ? this.vdisk!.readChain(e.track, e.sector) : new Uint8Array(0);
-        this.vstatus = e ? '00, OK,00,00' : '62,FILE NOT FOUND,00,00';
-      }
-    }
-    this.vfiles.set(lfn, { data, pos: 0 });
-    this.ram[0x90] = 0;
-    this.cpu.fc = 0;
-    this.rts();
-    return true;
-  }
-
-  private trapChkin(): boolean {
-    const lfn = this.cpu.x;
-    if (!this.vfiles.has(lfn)) return false;
-    this.vin = lfn;
-    this.ram[0x99] = 8;
-    this.cpu.fc = 0;
-    this.rts();
-    return true;
-  }
-
-  private trapChrin(): boolean {
-    if (this.vin < 0 || this.ram[0x99] !== 8) return false;
-    const f = this.vfiles.get(this.vin);
-    if (!f) return false;
-    const cpu = this.cpu;
-    if (f.pos >= f.data.length) { this.ram[0x90] = 0x42; cpu.a = 13; }
-    else {
-      cpu.a = f.data[f.pos++];
-      this.ram[0x90] = f.pos >= f.data.length ? 0x40 : 0;
-    }
-    cpu.fz = cpu.a === 0 ? 1 : 0; cpu.fn = cpu.a & 0x80 ? 1 : 0;
-    cpu.fc = 0;
-    this.rts();
-    return true;
-  }
-
-  private trapClrchn(): boolean {
-    if (this.vin >= 0) { this.vin = -1; if (this.ram[0x99] === 8) this.ram[0x99] = 0; }
-    return false;
-  }
-
-  private trapClose(): boolean {
-    const lfn = this.cpu.a;
-    if (!this.vfiles.has(lfn)) return false;
-    this.vfiles.delete(lfn);
-    if (this.vin === lfn) { this.vin = -1; if (this.ram[0x99] === 8) this.ram[0x99] = 0; }
-    this.cpu.fc = 0;
-    this.rts();
-    return true;
-  }
+  /** the fast virtual drive's DOS (files, the command channel, its message) */
+  readonly vdrive = new VirtualDrive();
 
   private trapLoad(): boolean {
     const dev = this.ram[0xba];
@@ -1371,10 +1319,10 @@ export class C64 implements CpuBus, VicMemory {
       if (e) data = this.vdisk.readChain(e.track, e.sector);
     }
     if (!data || data.length < 2) {
-      this.vstatus = '62,FILE NOT FOUND,00,00';
+      this.vdrive.setStatus('62,FILE NOT FOUND,00,00');
       cpu.a = 4; cpu.fc = 1; this.rts(); return true; // FILE NOT FOUND
     }
-    this.vstatus = '00, OK,00,00';
+    this.vdrive.setStatus('00, OK,00,00');
     const sa = this.ram[0xb9];
     let addr = sa === 0 ? (this.ram[0xc3] | (this.ram[0xc4] << 8)) : (data[0] | (data[1] << 8));
     if (name.length === 1 && name[0] === 0x24 && sa === 0) addr = this.ram[0x2b] | (this.ram[0x2c] << 8);
@@ -1408,7 +1356,7 @@ export class C64 implements CpuBus, VicMemory {
     data[0] = start & 0xff; data[1] = start >> 8;
     for (let i = 0; i < len; i++) data[i + 2] = this.peek((start + i) & 0xffff);
     const err = this.vdisk.writeFile(name, data);
-    this.vstatus = err ? '72,DISK FULL,00,00' : '00, OK,00,00';
+    this.vdrive.setStatus(err ? '72,DISK FULL,00,00' : '00, OK,00,00');
     cpu.fc = err ? 1 : 0; cpu.a = err ? 0x1c : 0;
     this.ram[0x90] = 0;
     this.vdiskDirty = !err;
@@ -1481,6 +1429,7 @@ export class C64 implements CpuBus, VicMemory {
       turboRegs: { mhz: this.regMhz, badlines: this.regBadlines, on: this.regTurboOn },
       palette: this.uci.palette ? this.uci.palette.slice() : null,
       sampler: this.config.ultimateAudio ? this.sampler.saveState() : null,
+      vdrive: this.vdrive.saveState(),
     };
   }
 
@@ -1498,6 +1447,7 @@ export class C64 implements CpuBus, VicMemory {
     if (s.drive) { this.drive.loadState(s.drive); this.driveTarget = this.drive.clock; }
     if (s.reu && this.reu) this.reu.loadPages(s.reu.pages ?? s.reu.ram);
     if (s.sampler) this.sampler.loadState(s.sampler); else this.sampler.reset();
+    this.vdrive.loadState(s.vdrive);
     this.sampler.lastClock = this.cycles;
     if (s.cart && this.cart) { this.cart.bank = s.cart.bank; this.cart.exrom = s.cart.exrom; this.cart.game = s.cart.game; this.cart.ram.set(s.cart.ram); }
     this.tape.loadState(s.tape);

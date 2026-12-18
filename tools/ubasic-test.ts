@@ -1383,6 +1383,41 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
       && screen(c).includes('P0') && screen(c).includes('2026/12/18 09:05:07'), JSON.stringify(pal) + '\n' + screen(c));
   });
 
+  tryIt('review fixes: a procedure called palette, stop sample with 0 in a variable, a command too long, no audio flag from a peek', () => {
+    const files = new Map([['a.wav', wav(tone(20000, 40), 8000)]]);
+    const src = `include sample "a.wav" as hum
+      x = peek($DF20)
+      palette 3
+      play sample hum channel 2
+      n = 0
+      stop sample n
+      ultimate command 1, $F0, "${'X'.repeat(80)}", "${'Y'.repeat(80)}", "${'Z'.repeat(80)}", "${'W'.repeat(20)}"
+      print "E"; ultimate error
+      print "END"
+      forever
+      end forever
+      procedure palette(c)
+        print "P"; c
+      end procedure`;
+    const c = runF(src, files, ult, 'END');
+    const plain = runF('x = peek($DF20) + peek($DF21)\nprint "END"', new Map(), { reuSize: 512 }, 'END');
+    const sc = screen(c);
+    check('review fixes: a procedure called palette, stop sample with 0 in a variable, a command too long, no audio flag from a peek',
+      sc.includes('P3') && c.sampler.ch[1].active && sc.includes('E252') && !plain.ultimateUse.audio, JSON.stringify({ ch2: c.sampler.ch[1].active, audio: plain.ultimateUse.audio }) + '\n' + sc);
+  });
+
+  tryIt('a command the interface never finishes times out after seconds, even at 48 MHz', () => {
+    const r = compile('speed 48\nultimate command 4, 1\nprint "E"; ultimate error\nprint "END"');
+    const c = new C64(); c.loadRoms(roms); c.applyConfig({ uci: true, turboControl: 'registers' }); c.hardReset(); c.updateTraps();
+    const read = c.uci.read.bind(c.uci);
+    c.uci.read = (addr: number) => ((addr & 3) === 0 ? 0x10 : read(addr)); // busy for ever
+    attachMedia(c, 't.prg', r.prg, true);
+    let at = -1;
+    for (let i = 0; i < 1200 && at < 0; i++) { c.runFrame(); if (i > 150 && screen(c).includes('END')) at = i; }
+    const sc = screen(c);
+    check('a command the interface never finishes times out after seconds, even at 48 MHz', at > 150 + 400 && sc.includes('E254'), `ended at frame ${at}\n${sc}`);
+  });
+
   const err = (name: string, src: string, want: RegExp, files?: Map<string, Uint8Array>) => {
     try { compile(src, { files }); check(name, false, 'compiled without an error'); }
     catch (e) { check(name, e instanceof UBError && want.test(e.message), String(e)); }
@@ -1397,10 +1432,140 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
   err('stop sample: channels 1 to 7', 'stop sample 9', /1 to 7/);
   err('play sample options', 'include sample "a.wav" as s\nplay sample s louder', /channel n, volume v/, one);
   err('command bytes are 0 to 255', 'ultimate command 4, 300', /0 to 255/);
-  err('palette needs colour(c) =', 'palette 1, 2', /palette colour/);
+  err('palette without colour or reset is a procedure call', 'palette 1, 2', /Unknown command "palette"/);
   err('ultimate reply$ is text', 'poke 1024, ultimate reply$', /is text/);
   err('a raster procedure can\'t play samples', 'include sample "a.wav" as s\non raster 100 call r\nforever\nend forever\nprocedure r\nplay sample s\nend procedure', /can't play samples/, one);
   err('a raster procedure can\'t send Ultimate commands', 'on raster 100 call r\nforever\nend forever\nprocedure r\npalette reset\nend procedure', /can't send Ultimate commands/);
+  err('ultimate time$ inside an ultimate command', 'ultimate command 1, $F0, ultimate time$', /keep it in a text variable first/);
+  err('an MP3 file is not a sample', 'include sample "x.mp3" as s', /is an MP3 file/, new Map([['x.mp3', Uint8Array.from([0x49, 0x44, 0x33, 3, 0, 0, 0, 0])]]));
+  err('raw sample bytes need a raw name', 'include sample "x.dat" as s', /need a name ending/, new Map([['x.dat', Uint8Array.from([1, 2, 3])]]));
+  err('an empty WAV with a rate', 'include sample "e.wav" as s rate 8000', /has no sound/, new Map([['e.wav', wav([], 8000)]]));
+  tryIt('reu store to bank 0 warns when there are samples', () => {
+    const r = compile('include sample "a.wav" as s\nreu store 1024 to 0, 0 length 10\nreu store 1024 to 1, 0 length 10', { files: one });
+    check('reu store to bank 0 warns when there are samples', r.warnings.length === 1 && /bank 0/.test(r.warnings[0].message) && r.warnings[0].line === 2, r.warnings.map((w) => w.message).join('; '));
+  });
+}
+
+// ---------------------------------------------------------------- fixes after the review of 6d-6f
+{
+  const tryIt = (name: string, fn: () => void) => { try { fn(); } catch (e) { check(name, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); } };
+  /** compile, start, run `n` frames after the start; `each` runs before every frame */
+  const runN = (src: string, n: number, each?: (c: C64, i: number) => void) => {
+    const r = compile(src);
+    const c = new C64(); c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    attachMedia(c, 't.prg', r.prg, true);
+    for (let i = 0; i < 150 + n; i++) { each?.(c, i - 150); const st = c.runFrame(); if (st) throw new Error('stopped: ' + JSON.stringify(st)); }
+    return { c, r };
+  };
+
+  tryIt('a raster procedure moving itself down runs once a frame and the frame work goes on', () => {
+    for (const step of [1, 4, 12]) {
+      const src = `y = 60
+        on raster y call bar
+        forever
+          poke $C000, timer
+          poke $C001, n
+        end forever
+        procedure bar
+          shared n, y
+          n = n + 1
+          y = y + ${step}
+          if y > 200 then y = 60
+          on raster y call bar
+        end procedure`;
+      const { c } = runN(src, 100);
+      const t0 = c.ram[0xc000], n0 = c.ram[0xc001];
+      frames(c, 50);
+      const dt = (c.ram[0xc000] - t0) & 0xff, dn = (c.ram[0xc001] - n0) & 0xff;
+      check(`a raster procedure moving itself down ${step} a frame runs once a frame and the frame work goes on`, dt >= 48 && dt <= 52 && dn >= 48 && dn <= 52, `timer +${dt}, calls +${dn} in 50 frames`);
+    }
+  });
+
+  tryIt('on raster again and again from the program loses no interrupts', () => {
+    const src = `on raster 100 call bar
+      forever
+        on raster 100 call bar
+        poke $C000, timer
+        poke $C001, n
+      end forever
+      procedure bar
+        shared n
+        n = n + 1
+      end procedure`;
+    const { c } = runN(src, 60);
+    const t0 = c.ram[0xc000], n0 = c.ram[0xc001];
+    frames(c, 50);
+    const dt = (c.ram[0xc000] - t0) & 0xff, dn = (c.ram[0xc001] - n0) & 0xff;
+    check('on raster again and again from the program loses no interrupts', dt >= 48 && dt <= 52 && dn >= 48 && dn <= 52, `timer +${dt}, calls +${dn} in 50 frames`);
+  });
+
+  tryIt('a worked-out raster line past 255 is the bottom line', () => {
+    const src = `y = 300
+      on raster y call p
+      forever
+      end forever
+      procedure p
+        poke $C000, peek($D012)
+      end procedure`;
+    const { c } = runN(src, 30);
+    check('a worked-out raster line past 255 is the bottom line', c.ram[0xc000] >= 250 && c.ram[0xc000] <= 252, `ran at line ${c.ram[0xc000]}`);
+  });
+
+  tryIt('a log point runs once per visit, even when an interrupt comes just then', () => {
+    const src = `n = 0
+      forever
+        call p
+      end forever
+      procedure p
+        shared n
+        n = n + 1
+      end procedure`;
+    const r = compile(src);
+    const at = r.labels.find((l) => l.name === 'p')?.addr;
+    const nv = r.labels.find((l) => l.name === 'n')!.addr;
+    const c = new C64(); c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    let logs = 0;
+    attachMedia(c, 't.prg', r.prg, true);
+    frames(c, 150);
+    if (at === undefined) throw new Error('no label for p');
+    const bp = c.addBreakpoint('exec', at);
+    bp.log = () => { logs++; };
+    const n0 = c.ram[nv] | (c.ram[nv + 1] << 8);
+    frames(c, 100);
+    const n1 = c.ram[nv] | (c.ram[nv + 1] << 8);
+    const calls = (n1 - n0) & 0xffff;
+    check('a log point runs once per visit, even when an interrupt comes just then', Math.abs(logs - calls) <= 1, `log points ${logs}, calls ${calls}`);
+  });
+
+  const err = (name: string, src: string, want: RegExp) => compileError(name, src, want);
+  const proc = (body: string) => `on raster 100 call r\nforever\nend forever\nprocedure r\n${body}\nend procedure`;
+  err('a raster procedure can\'t fill', proc('fill 0, 0, 1, 1, 81, 1'), /can't use fill/);
+  err('a raster procedure can\'t change the mode', proc('mode M_BITMAP'), /can't change the mode/);
+  err('a raster procedure can\'t goto', 'label top\n' + proc('goto top'), /can't use goto/);
+  err('wait raster in a raster procedure says wait', proc('wait raster 100'), /can't wait/);
+
+  // the fast virtual drive, through BASIC (what the true 1541 gives)
+  const basicDisk = (name: string, prog: string, want: string[]) => tryIt(`fast drive: ${name}`, () => {
+    const c = new C64(); c.loadRoms(roms); c.applyConfig({ trueDrive: false }); c.hardReset(); c.updateTraps();
+    const d = D64.blank('TESTDISK', 'T1');
+    const t = (x: string) => Uint8Array.from([...x].map((ch) => ch.charCodeAt(0)));
+    d.writeFile(t('T'), Uint8Array.from([1, 8, 65, 66, 67, 13, 68, 69, 70, 13]));
+    d.writeFile(t('S'), t('HELLO\rWORLD\r'), 1);
+    c.insertDisk(d.data, 't.d64');
+    frames(c, 150);
+    for (const l of prog.split('\n')) { c.typeText(l + '\n'); frames(c, 4 + (l.length >> 2)); }
+    c.typeText('\x93RUN\n');
+    for (let i = 0; i < 400 && !screen(c).includes('DONE'); i++) frames(c, 1);
+    const sc = screen(c);
+    check(`fast drive: ${name}`, want.every((w) => sc.includes(w)) && !/\?[A-Z ]+ERROR/.test(sc), sc);
+  });
+  // (BASIC lines up to 80 characters; the programs print DO;NE at the end, which their listing doesn't show)
+  basicDisk('GET# reads the bytes', '10 OPEN 2,8,2,"T":FOR I=1 TO 6:GET#2,A$\n20 PRINT ASC(A$+CHR$(0));:NEXT:CLOSE 2\n30 PRINT "DO";"NE"', [' 1  8  65  66  67  13']);
+  basicDisk('the command channel gives each message once', '10 OPEN 15,8,15:OPEN 2,8,2,"NOPE"\n20 INPUT#15,E,E$:PRINT "A";E;E$\n30 INPUT#15,E,E$:PRINT "B";E;E$\n40 CLOSE 2:CLOSE 15:PRINT "DO";"NE"', ['A 62 FILE NOT FOUND', 'B 0 OK']);
+  basicDisk('PRINT# writes a file, INPUT# reads it', '10 OPEN 2,8,2,"W,S,W":PRINT#2,"HI":CLOSE 2\n20 OPEN 2,8,2,"W":INPUT#2,A$:CLOSE 2\n30 PRINT "GOT ";A$:PRINT "DO";"NE"', ['GOT HI']);
+  basicDisk('PRINT#15 commands', '10 OPEN 15,8,15:PRINT#15,"R0:NEW=S"\n20 INPUT#15,E,E$:PRINT E;E$\n30 OPEN 2,8,2,"NEW":INPUT#2,A$:PRINT A$\n40 CLOSE 2:CLOSE 15:PRINT "DO";"NE"', [' 0 OK', 'HELLO']);
+  basicDisk('a file left open, then CLR, then another device', '10 OPEN 1,8,2,"S"\n20 CLR:OPEN 1,3:PRINT#1,"SCREEN OK":CLOSE 1\n30 PRINT "DO";"NE"', ['SCREEN OK']);
+  basicDisk('a file that is there already', '10 OPEN 2,8,2,"S,S,W":OPEN 15,8,15\n20 INPUT#15,E,E$:PRINT E;E$\n30 CLOSE 2:CLOSE 15:PRINT "DO";"NE"', [' 63 FILE EXISTS']);
 }
 
 if (process.argv.includes('--prg')) writeFileSync('ubasic-test.prg', compile('border C_RED').prg);

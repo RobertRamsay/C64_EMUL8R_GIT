@@ -184,18 +184,24 @@ export const DISK_ROUTINES: Record<string, RoutineDef> = {
   },
 
   // ------------------------------------------------------------ Ultimate 64
-  /** speed: A = MHz, the fastest speed of the Ultimate's that isn't above it ($D031 bits 0-3) */
+  /**
+   * speed: A/X = MHz, the fastest speed of the Ultimate's that isn't above it ($D031 bits 0-3), and
+   * the turbo enable bit ($D030 bit 0) on above 1 MHz, for an Ultimate set to "Turbo Enable Bit"
+   * (a C64's VIC-II ignores $D030). Below 1 (or negative) is 1 MHz, above 255 is 64.
+   */
   tspeed: {
     deps: [], emit: (a) => {
       const table = a.fresh(), l = a.fresh(), found = a.fresh(), go = a.fresh(), big = a.fresh();
       a.bss('rt_ttmp', 1);
-      a.op('CPX', 'imm', 0); a.op('BEQ', 'rel', go);
+      a.op('CPX', 'imm', 0); a.op('BEQ', 'rel', go); a.op('BPL', 'rel', big);
+      a.op('LDA', 'imm', 1); a.op('BNE', 'rel', go);
       a.label(big); a.op('LDA', 'imm', 255);
       a.label(go);
       a.op('LDX', 'imm', 15);
       a.label(l); a.op('CMP', 'abx', table); a.op('BCS', 'rel', found); a.op('DEX'); a.op('BPL', 'rel', l); a.op('LDX', 'imm', 0);
       a.label(found); a.op('STX', 'abs', 'rt_ttmp');
       a.op('LDA', 'abs', 0xd031); a.op('AND', 'imm', 0x80); a.op('ORA', 'abs', 'rt_ttmp'); a.op('STA', 'abs', 0xd031);
+      a.op('LDA', 'abs', 'rt_ttmp'); a.op('CMP', 'imm', 1); a.op('LDA', 'imm', 0xfe); a.op('ADC', 'imm', 0); a.op('STA', 'abs', 0xd030);
       a.op('RTS');
       a.label(table); a.bytes(...TURBO_MHZ);
     },

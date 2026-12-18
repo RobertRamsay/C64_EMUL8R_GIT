@@ -818,6 +818,8 @@ export class App {
   attach(name: string, data: Uint8Array, autostart: boolean, path?: string, fromArchive?: ArchiveSource): void {
     if (!this.c64.hasRoms) { toast('Load ROMs first', true); return; }
     if (isArchive(data)) { void this.attachArchive(name, data, autostart, path); return; }
+    // a program starting (or a snapshot): the last Ultimate BASIC program's breakpoints and debug print go
+    if (autostart || detectMedia(name, data) === 'snapshot') this.ubEditor?.dropDebug();
     try {
       if (path) {
         window.host.dirname(path).then((d: string) => { this.settings.ui.lastDir = d; });
@@ -1194,7 +1196,7 @@ export class App {
    */
   setUltimateMode(on: boolean): void {
     const audio = on && this.c64.ultimateUse.audio;
-    this.setMachine(on ? { reuSize: 16384, uci: true, turboControl: 'registers', ...(audio ? { ultimateAudio: true } : {}) } : { reuSize: 0, turboControl: 'manual', turbo: 1 }, true,
+    this.setMachine(on ? { reuSize: 16384, uci: true, turboControl: 'registers', ...(audio ? { ultimateAudio: true } : {}) } : { reuSize: 0, turboControl: 'manual', turbo: 1, ultimateAudio: false }, true,
       on ? `Ultimate 64 mode on: 16 MB REU, turbo registers, command interface${audio ? ', Ultimate Audio' : ''}` : 'Ultimate 64 mode off: stock C64');
   }
 

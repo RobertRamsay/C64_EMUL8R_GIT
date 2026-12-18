@@ -125,6 +125,16 @@ export const ULTIMATE_ROUTINES: Record<string, RoutineDef> = {
     },
   },
 
+  /** stop channel A/X when it's 1-7 (a value worked out while running: 0 doesn't mean all) */
+  sstopv: {
+    deps: ['sstop'], emit: (a) => {
+      const out = a.fresh();
+      a.op('CPX', 'imm', 0); a.op('BNE', 'rel', out); a.op('CMP', 'imm', 0); a.op('BEQ', 'rel', out);
+      a.op('JMP', 'abs', 'rt_sstop');
+      a.label(out); a.op('RTS');
+    },
+  },
+
   /** stop the channels that last started sample A */
   sstopid: {
     deps: ['sstop'], emit: (a) => {
@@ -172,19 +182,20 @@ export const ULTIMATE_ROUTINES: Record<string, RoutineDef> = {
   /** start a new command */
   uclear: {
     deps: [], emit: (a) => {
-      a.bss('rt_ucl', 1);
-      a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_ucl'); a.op('RTS');
+      a.bss('rt_ucl', 1); a.bss('rt_uover', 1);
+      a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_ucl'); a.op('STA', 'abs', 'rt_uover'); a.op('RTS');
     },
   },
 
-  /** add byte A to the command */
+  /** add byte A to the command (past 255 bytes it notes that the command is too long) */
   uput: {
     deps: [], emit: (a) => {
-      a.bss('rt_ucl', 1); a.bss('rt_ucmd', 255);
-      const out = a.fresh();
-      a.op('LDY', 'abs', 'rt_ucl'); a.op('CPY', 'imm', 255); a.op('BCS', 'rel', out);
-      a.op('STA', 'aby', 'rt_ucmd'); a.op('INC', 'abs', 'rt_ucl');
-      a.label(out); a.op('RTS');
+      a.bss('rt_ucl', 1); a.bss('rt_ucmd', 255); a.bss('rt_uover', 1);
+      const room = a.fresh();
+      a.op('LDY', 'abs', 'rt_ucl'); a.op('CPY', 'imm', 255); a.op('BCC', 'rel', room);
+      a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_uover'); a.op('RTS');
+      a.label(room);
+      a.op('STA', 'aby', 'rt_ucmd'); a.op('INC', 'abs', 'rt_ucl'); a.op('RTS');
     },
   },
 
@@ -202,28 +213,43 @@ export const ULTIMATE_ROUTINES: Record<string, RoutineDef> = {
     },
   },
 
-  /** send the command and collect the reply and the status */
+  /**
+   * Send the command and collect the reply and the status. Waits are timed in frames (the
+   * raster counter going round), not loop passes, so they last as long at 48 MHz as at 1 MHz:
+   * about 10 seconds, then the command is aborted.
+   */
   uexec: {
     deps: [], emit: (a) => {
-      a.bss('rt_ucl', 1); a.bss('rt_ucmd', 255); a.bss('rt_ulen', 1); a.bss('rt_ubuf', 255);
-      a.bss('rt_ustat', 81); a.bss('rt_ucode', 1); a.bss('rt_ut', 2);
+      a.bss('rt_ucl', 1); a.bss('rt_ucmd', 255); a.bss('rt_ulen', 1); a.bss('rt_ubuf', 255); a.bss('rt_uover', 1);
+      a.bss('rt_ustat', 81); a.bss('rt_ucode', 1); a.bss('rt_ut', 2); a.bss('rt_ulast', 1);
       const have = a.fresh(), idle = a.fresh(), tick = a.fresh(), ready = a.fresh(), send = a.fresh(), push = a.fresh();
       const wait = a.fresh(), w = a.fresh(), got = a.fresh(), data = a.fresh(), stat = a.fresh(), ack = a.fresh(), code = a.fresh();
-      const none = a.fresh(), late = a.fresh(), say = a.fresh(), msgs = a.fresh(), nodig = a.fresh(), stuck = a.fresh(), wtick = a.fresh();
-      const NONE = ascii('NO COMMAND INTERFACE'), LATE = ascii('NO ANSWER');
+      const none = a.fresh(), late = a.fresh(), say = a.fresh(), msgs = a.fresh(), nodig = a.fresh(), refused = a.fresh(), long = a.fresh();
+      const ok = a.fresh(), fits = a.fresh(), taken = a.fresh();
+      const NONE = ascii('NO COMMAND INTERFACE'), LATE = ascii('NO ANSWER'), REFUSED = ascii('COMMAND REFUSED'), LONG = ascii('COMMAND TOO LONG');
+      /** start the clock */
+      const clock0 = () => { a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_ut'); a.op('STA', 'abs', { l: 'rt_ut', off: 1 }); a.op('LDA', 'abs', 0xd012); a.op('STA', 'abs', 'rt_ulast'); };
+      /** count each time the raster counter's low byte goes back down (twice a frame); after about 10 seconds, go to `out` */
+      const clock = (again: string, out: string) => {
+        a.op('LDA', 'abs', 0xd012); a.op('CMP', 'abs', 'rt_ulast'); a.op('STA', 'abs', 'rt_ulast'); a.op('BCS', 'rel', again);
+        a.op('INC', 'abs', 'rt_ut'); a.op('BNE', 'rel', again);
+        a.op('INC', 'abs', { l: 'rt_ut', off: 1 }); a.op('LDA', 'abs', { l: 'rt_ut', off: 1 }); a.op('CMP', 'imm', 4); a.op('BCC', 'rel', again);
+        a.op('JMP', 'abs', out);
+      };
       a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_ulen'); a.op('STA', 'abs', 'rt_ustat'); a.op('STA', 'abs', 'rt_ucode');
       a.op('LDA', 'abs', CMD); a.op('CMP', 'imm', 0xc9); a.op('BEQ', 'rel', have); a.op('JMP', 'abs', none);
       a.label(have);
+      a.op('LDA', 'abs', 'rt_uover'); a.op('BEQ', 'rel', fits); a.op('JMP', 'abs', long);
+      a.label(fits);
       // to the idle state: accept what an earlier command left, wait out a busy one
       a.op('LDA', 'imm', 0x08); a.op('STA', 'abs', CTRL);
-      a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_ut'); a.op('STA', 'abs', { l: 'rt_ut', off: 1 });
+      clock0();
       a.label(idle);
       a.op('LDA', 'abs', CTRL); a.op('AND', 'imm', 0x30); a.op('BEQ', 'rel', ready);
       a.op('CMP', 'imm', 0x10); a.op('BEQ', 'rel', tick);
       a.op('LDA', 'imm', 0x02); a.op('STA', 'abs', CTRL);
       a.label(tick);
-      a.op('INC', 'abs', 'rt_ut'); a.op('BNE', 'rel', idle); a.op('INC', 'abs', { l: 'rt_ut', off: 1 }); a.op('BNE', 'rel', idle);
-      a.label(stuck); a.op('LDA', 'imm', 0x04); a.op('STA', 'abs', CTRL);
+      clock(idle, late);
       a.label(ready);
       a.op('LDX', 'imm', 0);
       a.label(send);
@@ -232,13 +258,15 @@ export const ULTIMATE_ROUTINES: Record<string, RoutineDef> = {
       a.label(push);
       a.op('LDA', 'imm', 0x01); a.op('STA', 'abs', CTRL);
       a.label(wait);
-      a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_ut'); a.op('STA', 'abs', { l: 'rt_ut', off: 1 });
+      clock0();
       a.label(w);
       a.op('LDA', 'abs', CTRL); a.op('AND', 'imm', 0x30); a.op('CMP', 'imm', 0x10); a.op('BNE', 'rel', got);
-      a.op('INC', 'abs', 'rt_ut'); a.op('BNE', 'rel', w); a.op('INC', 'abs', { l: 'rt_ut', off: 1 }); a.op('BNE', 'rel', w);
-      a.label(wtick);
-      a.op('LDA', 'imm', 0x04); a.op('STA', 'abs', CTRL); a.op('JMP', 'abs', late);
+      clock(w, late);
       a.label(got);
+      // still idle with the error flag up: the interface didn't take the command
+      a.op('CMP', 'imm', 0); a.op('BNE', 'rel', taken);
+      a.op('LDA', 'abs', CTRL); a.op('AND', 'imm', 0x08); a.op('BEQ', 'rel', taken); a.op('JMP', 'abs', refused);
+      a.label(taken);
       // the reply (up to 255 bytes are kept), then the status (up to 80)
       a.label(data);
       const keep = a.fresh();
@@ -262,16 +290,21 @@ export const ULTIMATE_ROUTINES: Record<string, RoutineDef> = {
       a.op('LDA', 'abs', { l: 'rt_ustat', off: 2 }); a.op('SEC'); a.op('SBC', 'imm', 0x30); a.op('CMP', 'imm', 10); a.op('BCS', 'rel', nodig);
       a.op('CLC'); a.op('ADC', 'abs', 'rt_ucode'); a.op('STA', 'abs', 'rt_ucode');
       a.label(nodig); a.op('RTS');
-      // no command interface / no answer: say so
-      a.label(none); a.op('LDA', 'imm', 255); a.op('LDY', 'imm', 0); a.op('LDX', 'imm', NONE.length); a.op('JMP', 'abs', say);
-      a.label(late); a.op('LDA', 'imm', 254); a.op('LDY', 'imm', NONE.length); a.op('LDX', 'imm', LATE.length);
+      // no command interface / no answer (abort it) / refused / too long: say so
+      const msg = (lbl: string, n: number, off: number, len: number, pre?: () => void) => {
+        a.label(lbl); pre?.(); a.op('LDA', 'imm', n); a.op('LDY', 'imm', off); a.op('LDX', 'imm', len); a.op('JMP', 'abs', say);
+      };
+      msg(none, 255, 0, NONE.length);
+      msg(late, 254, NONE.length, LATE.length, () => { a.op('LDA', 'imm', 0x04); a.op('STA', 'abs', CTRL); });
+      msg(refused, 253, NONE.length + LATE.length, REFUSED.length, () => { a.op('LDA', 'imm', 0x08); a.op('STA', 'abs', CTRL); });
+      msg(long, 252, NONE.length + LATE.length + REFUSED.length, LONG.length);
       a.label(say);
       a.op('STA', 'abs', 'rt_ucode'); a.op('STX', 'abs', 'rt_ustat'); a.op('LDX', 'imm', 0);
       const cp = a.fresh();
       a.label(cp);
       a.op('LDA', 'aby', msgs); a.op('STA', 'abx', { l: 'rt_ustat', off: 1 }); a.op('INY'); a.op('INX'); a.op('CPX', 'abs', 'rt_ustat'); a.op('BNE', 'rel', cp);
-      a.op('RTS');
-      a.label(msgs); a.bytes(...NONE, ...LATE);
+      a.label(ok); a.op('RTS');
+      a.label(msgs); a.bytes(...NONE, ...LATE, ...REFUSED, ...LONG);
     },
   },
 
@@ -310,7 +343,7 @@ export const ULTIMATE_ROUTINES: Record<string, RoutineDef> = {
 };
 
 export const ULTIMATE_NOTES: Record<string, string> = {
-  sprobe: 'is Ultimate Audio there?', splay: 'plays a sample', sstop: 'stops a sample channel', sstopid: 'stops a sample wherever it plays',
+  sprobe: 'is Ultimate Audio there?', splay: 'plays a sample', sstop: 'stops a sample channel', sstopv: 'stops a sample channel (a worked-out number)', sstopid: 'stops a sample wherever it plays',
   srate: 'samples a second to the player\'s divider', uclear: 'starts an Ultimate command', uput: 'adds a byte to the command',
   uputs: 'adds text to the command', uexec: 'sends the command, reads the reply and status', ureptext: 'the reply as text',
   ustatext: 'the status as text', ubyte: 'a byte of the reply',
@@ -322,10 +355,10 @@ export const SAMPLE_MAX = 40000;
 /**
  * A sound file to what the sample player plays: signed 8-bit mono bytes. Takes WAV files
  * (8, 16, 24 or 32-bit PCM or 32-bit float, mono or stereo; stereo is mixed) or raw signed
- * 8-bit bytes (rate 8000 unless said). `rate` resamples to that many samples a second.
- * Gives an error text for anything else.
+ * 8-bit bytes (rate 8000 unless said: a file named .raw, .pcm, .sam, .s8 or .bin). `rate`
+ * resamples to that many samples a second. Gives an error text for anything else.
  */
-export function decodeSample(data: Uint8Array, rate?: number): { bytes: Uint8Array; rate: number } | string {
+export function decodeSample(data: Uint8Array, rate?: number, name = ''): { bytes: Uint8Array; rate: number } | string {
   const tag = (o: number) => String.fromCharCode(...data.subarray(o, o + 4));
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let pcm: Float32Array, from: number;
@@ -361,10 +394,15 @@ export function decodeSample(data: Uint8Array, rate?: number): { bytes: Uint8Arr
     }
     from = hz;
   } else {
+    const kind = tag(0) === 'RIFF' ? 'a RIFF file that isn\'t a WAV' : tag(0) === 'FORM' ? 'an AIFF or IFF file' : tag(0) === 'OggS' ? 'an Ogg file'
+      : tag(0) === 'fLaC' ? 'a FLAC file' : tag(0).startsWith('ID3') || (data[0] === 0xff && (data[1] & 0xe0) === 0xe0) ? 'an MP3 file' : '';
+    if (kind) return `is ${kind}: save it as a WAV file (8 or 16-bit PCM) first`;
+    if (name && !/\.(raw|pcm|sam|s8|bin)$/i.test(name)) return 'isn\'t a WAV file. Raw sample bytes (signed 8-bit) need a name ending .raw, .pcm, .sam, .s8 or .bin';
     // raw: signed 8-bit
     pcm = Float32Array.from(data, (b) => (b << 24 >> 24) / 128);
     from = rate ?? 8000;
   }
+  if (!pcm.length) return 'has no sound in it';
   const to = rate ?? from;
   let out = pcm;
   if (to !== from) {
