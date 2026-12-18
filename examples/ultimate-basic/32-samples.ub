@@ -1,0 +1,58 @@
+// 32 SAMPLES: THE ULTIMATE'S SAMPLE PLAYER
+//
+// An Ultimate 64 (or an Ultimate-II+ cartridge) plays recorded sounds,
+// samples, by itself on 7 channels while the program goes on.
+//   include sample "boom.wav" as boom    a WAV file (made 8-bit mono)
+//   play sample boom                     play it (on the next channel round)
+//   play sample laser pan 0 rate 6000    on the left, slower and deeper
+//   play sample hum channel 7 loop       round and round until stopped
+//   stop sample hum / stop samples       stop it / stop all of them
+// The samples go into the REU when the program starts. The player has
+// to be switched on: "Ultimate Audio" in the Ultimate's menu, or
+// Ultimate 64 mode in the emulator (it asks when a program wants it).
+
+include sample "boom.wav" as boom
+include sample "laser.wav" as laser
+include sample "hum.wav" as hum
+
+cls
+print "SAMPLES ON THE ULTIMATE"
+print
+print "  B   BOOM (A DIFFERENT PITCH EACH TIME)"
+print "  L   LASER (LEFT, MIDDLE, RIGHT)"
+print "  H   HUM ON OR OFF (A LOOP)"
+print "  F1  SIX BOOMS AT ONCE"
+print "  S   STOP EVERYTHING"
+print
+if not is ultimate then print "NOT AN ULTIMATE: YOU WON'T HEAR THEM"
+
+humming = 0
+side = 0
+forever
+  k = key
+  if k = K_B then play sample boom rate 6000 + rnd(4000)
+  if k = K_L then
+    play sample laser pan side
+    side = side + 5
+    if side > 15 then side = 0
+  end if
+  if k = K_H then
+    if humming then
+      stop sample hum
+      humming = 0
+    else
+      play sample hum channel 7 volume 40 loop
+      humming = 1
+    end if
+  end if
+  if k = K_F1 then
+    // one on each channel from 1 to 6: deeper on the left, higher on the right
+    for i = 1 to 6
+      play sample boom channel i rate 3000 + i * 1000 pan (i - 1) * 3 volume 24
+    next
+  end if
+  if k = K_S then
+    stop samples
+    humming = 0
+  end if
+end forever

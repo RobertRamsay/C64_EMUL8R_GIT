@@ -1,0 +1,48 @@
+// 33 ULTIMATE COMMANDS: THE CLOCK, THE PALETTE AND MORE
+//
+// An Ultimate has a command interface: the program sends it a command
+// and reads what comes back.
+//   print ultimate time$                  its clock
+//   palette colour(C_BLUE) = 0, 0, 255    change how a colour looks
+//   palette reset                         and back as it was
+//   ultimate command 4, 1                 any command (from the Ultimate's
+//                                         command interface documentation)
+//   ultimate reply$, ultimate reply(n), ultimate status$, ultimate error
+// "Command Interface" has to be on in the Ultimate's menu; in the
+// emulator, Ultimate 64 mode.
+
+cls
+// command 1 of the control target (4): who are you?
+ultimate command 4, 1
+if ultimate error then
+  print "NO ULTIMATE COMMANDS HERE:"
+  print ultimate status$
+  end
+end if
+print "HELLO, "; ultimate reply$
+ultimate command 1, 1
+print "ITS DOS: "; ultimate reply$
+print
+print "THE CLOCK SAYS "; ultimate time$
+print
+
+// the palette: 3 bytes (red, green, blue) for each of the 16 colours
+ultimate command 4, $51
+c = C_BLUE * 3
+print "BLUE IS RED "; ultimate reply(c); ", GREEN "; ultimate reply(c + 1); ", BLUE "; ultimate reply(c + 2)
+print
+print "NOW BLUE TURNS ORANGE AND BACK..."
+background C_BLUE
+for r = 1 to 3
+  for i = 0 to 255 step 8
+    palette colour(C_BLUE) = i, i / 2, 255 - i
+    wait frame
+  next
+  for i = 255 to 0 step -8
+    palette colour(C_BLUE) = i, i / 2, 255 - i
+    wait frame
+  next
+next
+palette reset
+background C_BLACK
+print "DONE: THE TIME IS NOW "; mid$(ultimate time$, 12, 8)

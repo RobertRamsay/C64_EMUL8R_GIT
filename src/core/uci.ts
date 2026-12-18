@@ -6,6 +6,8 @@
 //   $52 SET_PALETTE        + 48 RGB bytes (colour 0 R,G,B .. colour 15)
 //   $53 SET_PALETTE_COLOR  + index r g b
 //   $54 RESET_PALETTE      back to the palette chosen in the settings
+// and of the DOS targets ($01, $02): IDENTIFY, GET_TIME ($26: the PC's clock,
+// "yyyy/mm/dd hh:mm:ss", with the day first when the format byte is 1) and ECHO ($F0).
 // The runtime palette is machine state: a reset keeps it, as on the Ultimate.
 
 import type { C64 } from './c64';
@@ -23,6 +25,8 @@ export class UltimateCommandInterface {
   palette: number[] | null = null;
   /** Host hooks: the palette the screen uses without a runtime one, and change notification. */
   basePalette: () => number[] = () => new Array(48).fill(0);
+  /** the clock GET_TIME reads (tests set a fixed one) */
+  now: () => Date = () => new Date();
   onPalette: (rgb: number[] | null) => void = () => {};
 
   /** Set (48 RGB bytes) or clear the runtime palette, from the host or a snapshot. Notifies only on a change. */
@@ -67,7 +71,16 @@ export class UltimateCommandInterface {
     this.cmd = [];
     this.state = 2;
     if (target === 4 && command >= 0x51 && command <= 0x54) { this.paletteCommand(msg); return; }
-    if (command === 0x01) { // IDENTIFY (any target)
+    const dos = target === 1 || target === 2;
+    if (dos && command === 0x26) { // GET_TIME [format]
+      const d = this.now(), p = (n: number) => String(n).padStart(2, '0');
+      const t = `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+      this.resp = enc((msg[2] === 1 ? `${['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][d.getDay()]} ` : '') + t);
+      this.stat = enc('00,OK');
+    } else if (dos && command === 0xf0) { // ECHO
+      this.resp = msg.slice();
+      this.stat = enc('00,OK');
+    } else if (command === 0x01) { // IDENTIFY (any target)
       const id = target === 4 ? 'C64EMUL8R ULTIMATE CONTROL V1.0' : target === 1 || target === 2 ? 'ULTIMATE-II DOS V1.2' : 'C64EMUL8R';
       this.resp = enc(id);
       this.stat = enc('00,OK');

@@ -226,7 +226,11 @@ Fractions use a whole part plus a hidden 1/256 part per sprite. At 50 frames/s,
 ### Ultimate features
 `speed 48`, `badlines on/off`, `reu store a to bank, place length n`, `reu fetch bank, place
 to a length n`, `reu swap a with bank, place length n`, `reu size` (64 KB banks), `is ultimate`;
-later: `sample play` (Ultimate Audio), `uci command …`.
+`include sample "f.wav" as s [rate r]`, `play sample s [channel n] [volume v] [pan p] [rate r]
+[loop]`, `stop sample n / name`, `stop samples` (Ultimate Audio); `ultimate command target,
+command, …` with `ultimate reply$`, `ultimate reply(n)`, `ultimate reply size`,
+`ultimate status$`, `ultimate error`; `ultimate time$`, `palette colour(c) = r, g, b`,
+`palette reset` (command interface).
 Using these marks the program as needing an Ultimate 64 (the existing
 "needs an Ultimate 64" pop-up).
 
@@ -423,7 +427,8 @@ interrupts, disk, Ultimate commands, source-level debugging.
     register, example, "Try it" (runs just the example) and "Put in my program", see also.
 - Stage 5, projects and scripts: done (section 6).
 - Stage 6 is in parts: 6a screen and graphics, 6b text variables, 6c includes (charset, picture,
-  map, data, SID), 6d raster interrupts, mouse, paddles, 6e disk, Ultimate features, debugging (all done).
+  map, data, SID), 6d raster interrupts, mouse, paddles, 6e disk, Ultimate features, debugging,
+  6f samples and Ultimate commands (all done).
 - Stage 6a, screen and graphics: done.
   - Text screen: `char(x, y)`, `charcolour(x, y)` (set and read), `fill x, y, w, h, char, colour`,
     `reverse on/off`, `screen on/off`, `charset upper/lower`.
@@ -518,6 +523,27 @@ interrupts, disk, Ultimate commands, source-level debugging.
     program's names go into the debugger's labels.
   - Machine code in `disk-rt.ts`. Examples 29 (high scores on disk), 30 (Ultimate 64 speed and
     REU), 31 (debugging).
+- Stage 6f, samples and Ultimate commands: done.
+  - `include sample`: WAV (8/16/24/32-bit PCM or float, mono or stereo, mixed) or raw signed
+    8-bit, made signed 8-bit mono; `rate r` resamples (linear). Up to 40000 bytes each, 64 KB
+    in all. The bytes sit with the program and the startup code copies them into REU bank 0
+    (one after another), where the sample player reads them ($01000000 + offset).
+  - `play sample`: channel registers at $DF20 + (c - 1) * 32: stop (control 0, so the gate edge
+    restarts it), volume, pan, start, length, divider (6.25 MHz / rate - 1; a rate in a variable
+    is divided at run time), loop points A = 0 and B = the length, then control = gate (+ repeat).
+    No channel = the next one round (1-7). Before touching the registers the runtime checks the
+    player is there (odd registers read $10): an REU's registers mirror through $DF20-$DFFF, and
+    writing them would start transfers. No "is it still playing": the player only tells through
+    its interrupt, which a running program can't take.
+  - Commands: the runtime gathers the bytes (up to 255) and sends them by the register handshake
+    (idle, bytes to $DF1D, push, wait while busy, read data and status, accept; "more data" goes
+    round again). The reply keeps 255 bytes; `ultimate error` is the status's number, 255 with no
+    command interface, 254 when it didn't answer. Letters a-z in replies are shown as capitals.
+  - The emulator's command interface also answers the DOS targets' GET_TIME ($26, the PC's
+    clock) and ECHO ($F0). Reading or writing $DF20-$DFFF marks the program as wanting Ultimate
+    Audio: the status bar says NEEDS ULTIMATE and Ultimate 64 mode switches it on too.
+  - Machine code in `ultimate-rt.ts`. Examples 32 (samples: boom.wav, laser.wav, hum.wav, made
+    for it) and 33 (the clock, the palette, any command).
 
 ## 14. Where the code goes (`code at`)
 

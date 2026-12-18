@@ -18,6 +18,7 @@ import { LIB_FOR, LIB_NAMES, libRoutines } from './lib';
 import { TEXT_MAX, TEXT_SIZE } from './text-rt';
 import { TEXT_BUILTINS, type Target } from './parser';
 import { FRAME_LINE, RASTER_MAX } from './input-rt';
+import { decodeSample, sampleDivider, SAMPLE_MAX } from './ultimate-rt';
 
 export interface CompileResult {
   /** the .prg file: load address then bytes */
@@ -120,7 +121,7 @@ function withLibrary(prog: Program): Program {
 type Simple = { imm: number } | { mem: Operand };
 
 interface Include {
-  kind: 'data' | 'map' | 'charset' | 'picture' | 'music';
+  kind: 'data' | 'map' | 'charset' | 'picture' | 'music' | 'sample';
   label: string;
   size: number;
   at: Pos;
@@ -130,6 +131,8 @@ interface Include {
   fixed?: number;
   picture?: 'koala' | 'art';
   tune?: { init: number; play: number; songs: number; name: string };
+  /** a sample: its rate, where it goes in the REU (bank 0) and its number (1 up) */
+  sample?: { rate: number; reu: number; id: number };
 }
 
 interface RInfo { r: Routine; label: string; params: string[]; locals: Set<string>; shared: Set<string>; calls: { name: string; at: Pos }[] }
@@ -460,6 +463,21 @@ class Gen {
           inc.size = body.length;
           break;
         }
+        case 'sample': {
+          const d = decodeSample(data, s.rate);
+          if (typeof d === 'string') this.err(`"${s.path}" ${d}`, s);
+          if (d.bytes.length > SAMPLE_MAX) {
+            const secs = (d.bytes.length / d.rate).toFixed(1);
+            this.err(`"${s.path}" is ${d.bytes.length} bytes (${secs} seconds at ${d.rate} a second): up to ${SAMPLE_MAX} fit. Make it shorter, or lower its rate: include sample "${s.path}" as ${s.name} rate 8000`, s);
+          }
+          const reu = [...this.includes.values()].reduce((n, x) => n + (x.sample ? x.size : 0), 0);
+          if (reu + d.bytes.length > 0x10000) this.err('The samples come to more than 64 KB (REU bank 0): make some shorter or lower their rate', s);
+          inc.bytes = d.bytes;
+          inc.size = d.bytes.length;
+          inc.sample = { rate: d.rate, reu, id: [...this.includes.values()].filter((x) => x.sample).length + 1 };
+          if (d.rate > 22050) this.warnings.push(new UBError(`"${s.path}" plays at ${d.rate} samples a second, which takes a lot of memory: rate 11025 or 8000 sounds fine for most effects`, s.line, s.col));
+          break;
+        }
         case 'music': {
           const h = String.fromCharCode(...data.subarray(0, 4));
           if (h !== 'PSID' && h !== 'RSID') this.err(`"${s.path}" isn't a SID tune (a .sid file starts with PSID)`, s);
@@ -689,6 +707,8 @@ class Gen {
         case 'spriteSet': return s.prop === 'speedx' || s.prop === 'speedy' ? 'set a sprite\'s speed' : null;
         case 'assign': return s.target.name.endsWith('$') ? 'use text' : null;
         case 'disk': return 'use the disk';
+        case 'playSample': case 'stopSample': return 'play samples';
+        case 'ultimate': return 'send Ultimate commands';
       }
       return null;
     };
@@ -703,7 +723,8 @@ class Gen {
             : e.k === 'key' ? 'read the keyboard (key)'
             : e.k === 'call' && (TEXT_BUILTINS.has(e.name) || ['len', 'val', 'asc', 'instr'].includes(e.name)) ? 'use text'
             : e.k === 'call' && e.name === 'point' ? 'read the bitmap'
-            : e.k === 'call' && ['$exists', '$derr', '$dmsg$'].includes(e.name) ? 'use the disk' : null;
+            : e.k === 'call' && ['$exists', '$derr', '$dmsg$'].includes(e.name) ? 'use the disk'
+            : e.k === 'call' && e.name.startsWith('$u') ? 'send Ultimate commands' : null;
           if (bad) this.err(`"${n}" runs on a raster line, so it can't ${bad}`, e);
         });
       });
@@ -761,6 +782,15 @@ class Gen {
       a.op('LDA', 'imm', 0x40); a.op('STA', 'abs', 'rt_msel');
     }
     if (this.usesDisk) { a.bss('rt_dev', 1); a.op('LDA', 'imm', 8); a.op('STA', 'abs', 'rt_dev'); }
+    // samples go into REU bank 0, where the Ultimate's sample player reads them
+    for (const inc of this.includes.values()) {
+      if (!inc.sample) continue;
+      a.bss('rt_av', 12);
+      const set = (off: number, v: Operand) => { a.op('LDA', 'imm', v); a.op('STA', 'abs', { l: 'rt_av', off }); };
+      set(0, { l: inc.label, part: 'lo' }); set(1, { l: inc.label, part: 'hi' }); set(2, 0);
+      set(4, inc.sample.reu & 0xff); set(5, inc.sample.reu >> 8); set(6, inc.size & 0xff); set(7, inc.size >> 8);
+      a.op('LDA', 'imm', 0x90); this.jsr('reudma');
+    }
     if (this.usesIrq) a.op('JSR', 'abs', this.use('irqon'));
   }
 
@@ -860,7 +890,7 @@ class Gen {
   /** The address label of a plain variable. */
   private inc(name: string, at: Pos, kind: Include['kind']): Include {
     const f = this.includes.get(name);
-    const what = { charset: 'character set', picture: 'picture', music: 'tune', data: 'data', map: 'map' }[kind];
+    const what = { charset: 'character set', picture: 'picture', music: 'tune', data: 'data', map: 'map', sample: 'sample' }[kind];
     if (!f) this.err(`There's no ${what} called "${name}". Include it first: include ${kind} "file" as ${name}`, at);
     if (f.kind !== kind) this.err(`"${name}" isn't a ${what}`, at);
     return f;
@@ -991,6 +1021,12 @@ class Gen {
           case '$dmsg$':
             this.jsr('dstatus'); this.copyText('rt_dmsg', dst);
             return;
+          case '$utime$':
+            this.jsr('uclear'); a.op('LDA', 'imm', 1); this.jsr('uput'); a.op('LDA', 'imm', 0x26); this.jsr('uput'); this.jsr('uexec');
+            this.jsr('ureptext'); this.copyText('rt_urt', dst);
+            return;
+          case '$urep$': this.jsr('ureptext'); this.copyText('rt_urt', dst); return;
+          case '$ustat$': this.jsr('ustatext'); this.copyText('rt_ust2', dst); return;
           case 'str$':
             if (isText(args[0])) this.err('str$ turns a number into text; this is text already', args[0]);
             this.ev(args[0]); this.jsr('tstr'); this.copyText('rt_numbuf', dst);
@@ -1263,6 +1299,7 @@ class Gen {
     const rnd = (n: Expr): Expr => ({ line: e.line, col: e.col, k: 'call', name: 'rnd', args: [n] });
     const textArgs = new Set(['len', 'val', 'asc', 'instr', '$cmp', 'choose', '$address', '$size', '$exists']);
     if (e.name === '$dmsg$') this.err('disk message$ is text: print it, or keep it in a text variable (m$ = disk message$)', e);
+    if (['$urep$', '$ustat$', '$utime$'].includes(e.name)) this.err(`ultimate ${e.name.slice(2)} is text: print it, or keep it in a text variable`, e);
     if (TEXT_BUILTINS.has(e.name) || (e.name === 'choose' && isText(e))) this.err(`"${e.name}" gives text, but a number is needed here`, e);
     if (!textArgs.has(e.name) && !this.routines.has(e.name)) {
       for (const x of args) if (isText(x)) this.err('This is text, but a number is needed here. val(…) reads a number from text', x);
@@ -1325,6 +1362,9 @@ class Gen {
       case '$derr': this.jsr('dstatus'); a.op('LDA', 'abs', 'rt_dcode'); a.op('LDX', 'imm', 0); return;
       case '$reusize': this.jsr('reusize'); return;
       case '$isult': this.jsr('isult'); return;
+      case '$uerr': this.use('uexec'); a.op('LDA', 'abs', 'rt_ucode'); a.op('LDX', 'imm', 0); return;
+      case '$ulen': this.use('uexec'); a.op('LDA', 'abs', 'rt_ulen'); a.op('LDX', 'imm', 0); return;
+      case '$ubyte': this.ev(args[0]); this.jsr('ubyte'); return;
       case '$mousex': case '$mousey': {
         const v = e.name === '$mousex' ? 'rt_mx' : 'rt_my';
         a.op('PHP'); a.op('SEI'); a.op('LDA', 'abs', v); a.op('LDX', 'abs', { l: v, off: 1 }); a.op('PLP');
@@ -1735,6 +1775,57 @@ class Gen {
         return;
       }
       case 'disk': return this.diskStmt(s);
+      case 'playSample': {
+        const inc = this.inc(s.name, s, 'sample');
+        const smp = inc.sample!;
+        const check = (e: Expr | undefined, lo: number, hi: number, what: string) => {
+          const v = e && foldConst(e);
+          if (v !== undefined && (v < lo || v > hi)) this.err(`${what} go from ${lo} to ${hi}`, e!);
+        };
+        check(s.ch, 1, 7, 'Sample channels'); check(s.vol, 0, 63, 'Sample volumes (32 is the sample as it is)'); check(s.pan, 0, 15, 'Pans (0 left, 8 the middle, 15 right)');
+        const rate = s.rate && foldConst(s.rate);
+        if (rate !== undefined && (rate < 100 || rate > 65535)) this.err('Sample rates go from 100 to 65535 (samples a second)', s.rate!);
+        const num = (v: number): Expr => ({ line: s.line, col: s.col, k: 'num', v });
+        const variable = s.rate && rate === undefined;
+        this.toArgs([s.ch ?? num(0), s.vol ?? num(32), s.pan ?? num(8), variable ? s.rate! : num(sampleDivider(rate ?? smp.rate))]);
+        if (variable) {
+          a.op('LDA', 'abs', { l: 'rt_av', off: 6 }); a.op('LDX', 'abs', { l: 'rt_av', off: 7 }); this.jsr('srate');
+          a.op('STA', 'abs', { l: 'rt_av', off: 6 }); a.op('STX', 'abs', { l: 'rt_av', off: 7 });
+        }
+        a.bss('rt_sp', 8);
+        [0, smp.reu >> 8, smp.reu & 0xff, inc.size >> 16, (inc.size >> 8) & 0xff, inc.size & 0xff, s.loop ? 1 : 0, smp.id]
+          .forEach((v, i) => { a.op('LDA', 'imm', v); a.op('STA', 'abs', { l: 'rt_sp', off: i }); });
+        this.jsr('splay');
+        return;
+      }
+      case 'stopSample': {
+        if (!s.e) { a.op('LDA', 'imm', 0); this.jsr('sstop'); return; }
+        const named = s.e.k === 'var' ? this.includes.get(s.e.name) : undefined;
+        if (named) {
+          if (!named.sample) this.err(`"${(s.e as Expr & { k: 'var' }).name}" isn't a sample`, s.e);
+          a.op('LDA', 'imm', named.sample.id); this.jsr('sstopid'); return;
+        }
+        const v = foldConst(s.e);
+        if (v !== undefined && (v < 1 || v > 7)) this.err('Sample channels go from 1 to 7 (stop samples stops them all)', s.e);
+        this.ev(s.e); this.jsr('sstop');
+        return;
+      }
+      case 'ultimate': {
+        this.jsr('uclear');
+        for (const x of s.items) {
+          if (isText(x)) {
+            const src = this.textSource(x);
+            this.setPtr(T1, src.label); this.jsr('uputs');
+            if (src.temp) this.release();
+          } else {
+            const v = foldConst(x);
+            if (v !== undefined && (v < 0 || v > 255)) this.err('Command bytes go from 0 to 255 (text in quotes goes as it is)', x);
+            this.ev(x); this.jsr('uput');
+          }
+        }
+        this.jsr('uexec');
+        return;
+      }
       case 'reu': {
         const c = foldConst(s.args[1]);
         if (c !== undefined && (c < 0 || c > 255)) this.err('REU banks go from 0 to 255 (64 KB each: 256 make 16 MB)', s.args[1]);
@@ -2355,6 +2446,9 @@ function exprsOf(s: Stmt): Expr[] {
     case 'onRaster': return [s.at];
     case 'disk': return [...(s.name ? [s.name] : []), ...s.args];
     case 'reu': return s.args;
+    case 'playSample': return [s.ch, s.vol, s.pan, s.rate].filter((x): x is Expr => !!x);
+    case 'stopSample': return s.e ? [s.e] : [];
+    case 'ultimate': return s.items;
     case 'debugPrint': return s.items.flatMap((i) => ('e' in i ? [i.e] : []));
     case 'watch': return s.targets.flatMap((t) => t.idx ?? []);
   }

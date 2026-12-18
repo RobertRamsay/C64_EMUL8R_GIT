@@ -141,7 +141,7 @@ export type Stmt = Pos & (
   | { k: 'spriteDefine'; frame: number; data: number[] }
   | { k: 'includeSprites'; path: string; frame: number }
   /** include data/map/charset/picture/music "file" as name */
-  | { k: 'includeFile'; kind: IncludeKind; path: string; name: string; width?: number }
+  | { k: 'includeFile'; kind: IncludeKind; path: string; name: string; width?: number; rate?: number }
   | { k: 'charsetUse'; name: string }
   | { k: 'showPicture'; name: string }
   | { k: 'playTune'; name: string; song?: Expr }
@@ -175,9 +175,15 @@ export type Stmt = Pos & (
   | { k: 'breakpoint' }
   | { k: 'watch'; targets: Target[] }
   | { k: 'debugPrint'; items: PrintItem[] }
+  /** play sample name [channel n] [volume v] [pan p] [rate hz] [loop] (Ultimate Audio) */
+  | { k: 'playSample'; name: string; ch?: Expr; vol?: Expr; pan?: Expr; rate?: Expr; loop: boolean }
+  /** stop sample n (a channel, or a sample's name) / stop samples (all) */
+  | { k: 'stopSample'; e?: Expr }
+  /** ultimate command a, b, "text"…: bytes (and texts) sent to the Ultimate's command interface */
+  | { k: 'ultimate'; items: Expr[] }
 );
 
-export type IncludeKind = 'data' | 'map' | 'charset' | 'picture' | 'music';
+export type IncludeKind = 'data' | 'map' | 'charset' | 'picture' | 'music' | 'sample';
 
 export type CmdOp = 'setchar' | 'setcolour' | 'fill' | 'reverse' | 'screen' | 'charset' | 'mode' | 'pen' | 'plot' | 'unplot'
   | 'line' | 'box' | 'fbox' | 'circle' | 'bclear' | 'waitRaster' | 'scrollx' | 'scrolly' | 'columns' | 'rows' | 'resetTimer'
@@ -240,7 +246,7 @@ export const RESERVED = new Set([
 /** Command words that still work as variable names (a command when not followed by = or "("). */
 export const COMMAND_WORDS = new Set(['fill', 'reverse', 'screen', 'charset', 'mode', 'pen', 'plot', 'unplot', 'line', 'box', 'filled', 'circle',
   'bitmap', 'scroll', 'columns', 'rows', 'reset', 'copy', 'sys', 'mouse',
-  'load', 'save', 'directory', 'disk', 'speed', 'badlines', 'reu', 'breakpoint', 'watch', 'debug']);
+  'load', 'save', 'directory', 'disk', 'speed', 'badlines', 'reu', 'breakpoint', 'watch', 'debug', 'ultimate', 'palette']);
 
 // ------------------------------------------------------------------ parser
 
@@ -559,6 +565,12 @@ class Parser {
       case 'stop':
         if (this.isId('sprite', this.peek())) { this.p += 2; return { ...at, k: 'stopSprite', n: this.expr() }; }
         if (this.isId('music', this.peek())) { this.p += 2; return { ...at, k: 'stopMusic' }; }
+        if (this.isId('samples', this.peek())) { this.p += 2; return { ...at, k: 'stopSample' }; }
+        if (this.isId('sample', this.peek())) {
+          this.p += 2;
+          if (this.atEol()) this.err('Which sample to stop: stop sample 2 (a channel, 1-7), stop sample boom (wherever it plays), or stop samples (all)');
+          return { ...at, k: 'stopSample', e: this.expr() };
+        }
         if (this.isId('raster', this.peek())) {
           this.p += 2;
           if (this.atEol()) return { ...at, k: 'stopRaster' };
@@ -610,6 +622,22 @@ class Parser {
           const n = this.name('the tune\'s name (from include music)').v;
           const song = this.acceptId('song') ? this.expr() : undefined;
           return { ...at, k: 'playTune', name: n, song };
+        }
+        if (this.acceptId('sample')) {
+          const name = this.name('the sample\'s name (from include sample)').v;
+          const s: Stmt & { k: 'playSample' } = { ...at, k: 'playSample', name, loop: false };
+          for (;;) {
+            if (this.acceptId('loop')) { s.loop = true; continue; }
+            if (this.isId('on') && this.isId('channel', this.peek())) this.p++;
+            const w2 = this.tok.t === 'id' ? String(this.tok.v) : '';
+            const key = ({ channel: 'ch', volume: 'vol', pan: 'pan', rate: 'rate' } as const)[w2 as 'channel'];
+            if (!key) break;
+            if (s[key]) this.err(`"${w2}" is there twice`);
+            this.p++; this.acceptOp('=');
+            s[key] = this.expr();
+          }
+          if (!this.atEol() && !this.isOp(':') && !this.isId('else')) this.err('After play sample and its name: channel n, volume v, pan p, rate r or loop');
+          return s;
         }
         const st = this.tok;
         if (st.t !== 'str') this.err('Put the notes in quotes, like: play "C4 E4 G4:20 R C5"');
@@ -758,16 +786,16 @@ class Parser {
           if (frame < 0 || frame > 255) this.err('Frame numbers go from 0 to 255');
           return { ...at, k: 'includeSprites', path: f.v, frame };
         }
-        const kinds: Record<string, IncludeKind> = { data: 'data', map: 'map', charset: 'charset', font: 'charset', picture: 'picture', music: 'music', tune: 'music' };
+        const kinds: Record<string, IncludeKind> = { data: 'data', map: 'map', charset: 'charset', font: 'charset', picture: 'picture', music: 'music', tune: 'music', sample: 'sample' };
         const kind = this.tok.t === 'id' ? kinds[this.tok.v] : undefined;
-        if (!kind) this.err('What to include: include sprites, include charset, include picture, include map, include data or include music, then the file name in quotes');
+        if (!kind) this.err('What to include: include sprites, include charset, include picture, include map, include data, include music or include sample, then the file name in quotes');
         this.p++;
         const f = this.tok;
         if (f.t !== 'str') this.err(`Put the file name in quotes, like: include ${kind} "file" as name`);
         this.p++;
         let name = kind === 'charset' ? 'font' : '';
         if (this.acceptId('as')) name = this.name(`a name for the ${kind}`).v;
-        else if (kind !== 'charset') this.err(`Give it a name to use in the program: include ${kind} "${f.v}" as ${kind === 'music' ? 'tune' : kind === 'picture' ? 'title' : kind === 'map' ? 'level' : 'table'}`);
+        else if (kind !== 'charset') this.err(`Give it a name to use in the program: include ${kind} "${f.v}" as ${kind === 'music' ? 'tune' : kind === 'picture' ? 'title' : kind === 'map' ? 'level' : kind === 'sample' ? 'boom' : 'table'}`);
         if (name.endsWith('$')) this.err('Included files have names without $');
         let width: number | undefined;
         if (kind === 'map') {
@@ -775,7 +803,12 @@ class Parser {
           width = this.constExpr('the map width');
           if (width < 1 || width > 1024) this.err('A map is 1 to 1024 wide');
         }
-        return { ...at, k: 'includeFile', kind, path: f.v, name, width };
+        let rate: number | undefined;
+        if (kind === 'sample' && this.acceptId('rate')) {
+          rate = this.constExpr('the sample rate');
+          if (rate < 1000 || rate > 48000) this.err('A sample rate is 1000 to 48000 (samples a second); 8000 is plenty for sound effects');
+        }
+        return { ...at, k: 'includeFile', kind, path: f.v, name, width, rate };
       }
       // eslint-disable-next-line no-fallthrough
       case 'asm': this.err('"asm" blocks come in a later version');
@@ -857,6 +890,23 @@ class Parser {
         return this.err('Expected reu store, reu fetch or reu swap');
       }
       case 'breakpoint': this.p++; return { ...at, k: 'breakpoint' };
+      case 'ultimate': {
+        if (!this.isId('command', this.peek())) return null;
+        this.p += 2;
+        const items: Expr[] = [];
+        do items.push(this.expr(true)); while (this.acceptOp(','));
+        return { ...at, k: 'ultimate', items };
+      }
+      case 'palette': {
+        this.p++;
+        if (this.acceptId('reset')) return { ...at, k: 'ultimate', items: [num(4), num(0x54)] };
+        if (!this.acceptId('colour') && !this.acceptId('color')) this.err('Expected palette colour(c) = red, green, blue (each 0-255), or palette reset');
+        const c = this.bracketed('a colour (0-15)');
+        this.expectOp('=', '"=" and the red, green and blue (each 0-255): palette colour(C_BLUE) = 0, 0, 170');
+        const r = this.expr(); this.expectOp(',', '"," between red, green and blue');
+        const g = this.expr(); this.expectOp(',', '"," between red, green and blue');
+        return { ...at, k: 'ultimate', items: [num(4), num(0x53), c, r, g, this.expr()] };
+      }
       case 'watch': {
         this.p++;
         const targets: Target[] = [];
@@ -1180,6 +1230,15 @@ class Parser {
     }
     if (w === 'reu' && this.isId('size', this.peek())) { this.p += 2; return { ...at, k: 'call', name: '$reusize', args: [] }; }
     if (w === 'is' && this.isId('ultimate', this.peek())) { this.p += 2; return { ...at, k: 'call', name: '$isult', args: [] }; }
+    if (w === 'ultimate' && this.peek().t === 'id' && ['reply$', 'status$', 'time$', 'error', 'reply'].includes(String(this.peek().v))) {
+      this.p += 2;
+      const d = String(this.toks[this.p - 1].v);
+      if (d === 'reply') {
+        if (this.acceptId('size')) return { ...at, k: 'call', name: '$ulen', args: [] };
+        return { ...at, k: 'call', name: '$ubyte', args: [this.bracketed('which byte of the reply (0 is the first)')] };
+      }
+      return { ...at, k: 'call', name: ({ 'reply$': '$urep$', 'status$': '$ustat$', 'time$': '$utime$', error: '$uerr' } as Record<string, string>)[d], args: [] };
+    }
     if (w === 'paddle' && this.isId('fire', this.peek())) {
       this.p += 2;
       return { ...at, k: 'call', name: '$pfire', args: [this.bracketed('a paddle number (1-4)')] };

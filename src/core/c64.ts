@@ -115,7 +115,7 @@ export class C64 implements CpuBus, VicMemory {
    * or sent the command interface something ($DF1C/$DF1D). Set whether or not
    * that hardware is switched on, so the UI can say a program wants it.
    */
-  ultimateUse = { reu: false, turbo: false, uci: false };
+  ultimateUse = { reu: false, turbo: false, uci: false, audio: false };
   uci = new UltimateCommandInterface();
   sampler = new UltimateAudio();
   keyboard = new KeyboardMatrix();
@@ -364,7 +364,7 @@ export class C64 implements CpuBus, VicMemory {
   reset(): void {
     this.codeMap?.fill(0);
     this.vfiles?.clear(); this.vin = -1;
-    this.ultimateUse = { reu: false, turbo: false, uci: false };
+    this.ultimateUse = { reu: false, turbo: false, uci: false, audio: false };
     this.cpuPortDir = 0x2f; this.cpuPortData = 0x37;
     this.cia1.reset(); this.cia2.reset();
     this.cia2.ports.writeA!(this.cia2.portAOut());
@@ -595,6 +595,8 @@ export class C64 implements CpuBus, VicMemory {
       return this.uci.read(addr);
     }
     if (this.isSid2(addr)) { this.syncSid(); return this.sid2!.read(addr); }
+    // looking for Ultimate Audio (Ultimate BASIC checks for it before it plays a sample)
+    if (addr >= 0xdf20 && !this.cart) this.ultimateUse.audio = true;
     if (this.isSampler(addr)) { this.syncSid(); return this.sampler.read(addr); }
     if (this.reu) return this.reu.read(addr);
     const v = this.cart?.readIO2(addr);
@@ -651,7 +653,7 @@ export class C64 implements CpuBus, VicMemory {
     if (addr <= 0xdf1d && !this.cart?.usesIO2) {
       if (addr >= 0xdf02 && addr <= 0xdf0a) this.ultimateUse.reu = true;
       else if (addr >= 0xdf1c) this.ultimateUse.uci = true;
-    }
+    } else if (addr >= 0xdf20 && !this.cart && !this.isSid2(addr)) this.ultimateUse.audio = true;
     if (this.config.uci && !this.cart && addr >= 0xdf1c && addr <= 0xdf1f) { this.uci.write(addr, v); return; }
     if (this.isSid2(addr)) { this.syncSid(); this.sid2!.write(addr, v); return; }
     if (this.isSampler(addr)) { this.syncSid(); this.sampler.write(addr, v); return; }

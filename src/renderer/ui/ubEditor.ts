@@ -43,12 +43,17 @@ import ex28 from '../../../examples/ultimate-basic/28-mouse-paint.ub';
 import ex29 from '../../../examples/ultimate-basic/29-disk-high-scores.ub';
 import ex30 from '../../../examples/ultimate-basic/30-ultimate-64.ub';
 import ex31 from '../../../examples/ultimate-basic/31-debugging.ub';
+import ex32 from '../../../examples/ultimate-basic/32-samples.ub';
+import ex33 from '../../../examples/ultimate-basic/33-ultimate-commands.ub';
+import boomWav from '../../../examples/ultimate-basic/boom.wav';
+import laserWav from '../../../examples/ultimate-basic/laser.wav';
+import humWav from '../../../examples/ultimate-basic/hum.wav';
 import mazeBin from '../../../examples/ultimate-basic/maze.bin';
 import coloursBin from '../../../examples/ultimate-basic/colours.bin';
 import rocketBin from '../../../examples/ultimate-basic/rocket.bin';
 
 /** files the bundled examples include (found by name while the program isn't saved) */
-const EXAMPLE_FILES: Record<string, Uint8Array> = { 'rocket.bin': rocketBin, 'maze.bin': mazeBin, 'colours.bin': coloursBin };
+const EXAMPLE_FILES: Record<string, Uint8Array> = { 'rocket.bin': rocketBin, 'maze.bin': mazeBin, 'colours.bin': coloursBin, 'boom.wav': boomWav, 'laser.wav': laserWav, 'hum.wav': humWav };
 
 const UB_FILTERS = [{ name: 'Ultimate BASIC program or project', extensions: ['ub', PROJECT_EXT, 'txt'] }];
 const PROGRAM_FILTERS = [{ name: 'Ultimate BASIC program', extensions: ['ub'] }];
@@ -117,6 +122,8 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '29 Disk: high scores kept on disk', text: ex29 },
   { name: '30 Ultimate 64: turbo speed and the REU', text: ex30 },
   { name: '31 Debugging: debug print, watch, breakpoint', text: ex31 },
+  { name: '32 Samples: the Ultimate’s sample player', text: ex32 },
+  { name: '33 Ultimate commands: the clock, the palette', text: ex33 },
 ];
 
 /** what well-known addresses are, for the machine code view */

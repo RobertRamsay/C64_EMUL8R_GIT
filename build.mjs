@@ -15,7 +15,7 @@ const copyStatic = () => {
 
 // the version shown in the toolbar and status bar comes from package.json
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
-const common = { define: { __APP_VERSION__: JSON.stringify(version) }, bundle: true, sourcemap: true, logLevel: 'info', target: 'es2022', loader: { '.prg': 'binary', '.ub': 'text', '.ubp': 'text', '.bin': 'binary' } };
+const common = { define: { __APP_VERSION__: JSON.stringify(version) }, bundle: true, sourcemap: true, logLevel: 'info', target: 'es2022', loader: { '.prg': 'binary', '.ub': 'text', '.ubp': 'text', '.bin': 'binary', '.wav': 'binary' } };
 const builds = [
   { ...common, entryPoints: ['src/main/main.ts'], outfile: 'dist/main/main.js', platform: 'node', format: 'cjs', external: ['electron'] },
   { ...common, entryPoints: ['src/main/preload.ts'], outfile: 'dist/main/preload.js', platform: 'node', format: 'cjs', external: ['electron'] },

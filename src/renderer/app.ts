@@ -1122,10 +1122,11 @@ export class App {
   private paintUltimateBadge(): void {
     const b = document.getElementById('st-ultimate') as HTMLButtonElement | null;
     if (!b) return;
-    if (!b.onclick) b.onclick = () => { if (!this.ultimateMode) this.setUltimateMode(true); else openSettings(this, 'ultimate'); };
+    if (!b.onclick) b.onclick = () => { if (!this.ultimateMode || b.classList.contains('warn')) this.setUltimateMode(true); else openSettings(this, 'ultimate'); };
     const cfg = this.c64.config, use = this.c64.ultimateUse, on = this.ultimateMode;
-    const used = [use.reu && 'REU', use.turbo && 'turbo', use.uci && 'command interface'].filter(Boolean) as string[];
-    const missing = [use.reu && !cfg.reuSize && 'an REU', use.turbo && cfg.turboControl === 'manual' && 'the turbo registers', use.uci && !cfg.uci && 'the command interface'].filter(Boolean) as string[];
+    const used = [use.reu && 'REU', use.turbo && 'turbo', use.uci && 'command interface', use.audio && cfg.ultimateAudio && 'Ultimate Audio'].filter(Boolean) as string[];
+    const missing = [use.reu && !cfg.reuSize && 'an REU', use.turbo && cfg.turboControl === 'manual' && 'the turbo registers', use.uci && !cfg.uci && 'the command interface',
+      use.audio && !cfg.ultimateAudio && 'Ultimate Audio'].filter(Boolean) as string[];
     const mhz = this.c64.cpuMhz;
     let text = '', tip = '', cls = '';
     if (missing.length) {
@@ -1171,7 +1172,7 @@ export class App {
         h('div', { class: 'modal-head' }, h('h2', {}, 'This program needs an Ultimate 64'), btn('', { icon: 'close', cls: 'icon small', onClick: () => close(false) })),
         h('div', { class: 'modal-page' },
           h('p', {}, `${name || 'The program'} uses ${missing.join(' and ')}, which ${missing.length > 1 ? 'are' : 'is'} switched off, so it may not run properly.`),
-          h('p', {}, 'Switch to Ultimate 64 mode (recommended)? That turns on a 16 MB REU, the turbo registers and the command interface, and restarts the program.'),
+          h('p', {}, `Switch to Ultimate 64 mode (recommended)? That turns on a 16 MB REU, the turbo registers${this.c64.ultimateUse.audio ? ', the command interface and Ultimate Audio (the sample player)' : ' and the command interface'}, and restarts the program.`),
           h('label', { class: 'row' }, remember, ' Don’t ask again (you can change this in Settings > Ultimate)')),
         h('div', { class: 'modal-foot' },
           btn('Not now', { onClick: () => close(false) }),
@@ -1187,10 +1188,14 @@ export class App {
     return m.reuSize === 16384 && m.uci && m.turboControl !== 'manual';
   }
 
-  /** One click to an Ultimate 64 (16 MB REU, turbo registers, command interface) or back to a stock C64. */
+  /**
+   * One click to an Ultimate 64 (16 MB REU, turbo registers, command interface, and Ultimate Audio
+   * when the program looked for it) or back to a stock C64.
+   */
   setUltimateMode(on: boolean): void {
-    this.setMachine(on ? { reuSize: 16384, uci: true, turboControl: 'registers' } : { reuSize: 0, turboControl: 'manual', turbo: 1 }, true,
-      on ? 'Ultimate 64 mode on: 16 MB REU, turbo registers, command interface' : 'Ultimate 64 mode off: stock C64');
+    const audio = on && this.c64.ultimateUse.audio;
+    this.setMachine(on ? { reuSize: 16384, uci: true, turboControl: 'registers', ...(audio ? { ultimateAudio: true } : {}) } : { reuSize: 0, turboControl: 'manual', turbo: 1 }, true,
+      on ? `Ultimate 64 mode on: 16 MB REU, turbo registers, command interface${audio ? ', Ultimate Audio' : ''}` : 'Ultimate 64 mode off: stock C64');
   }
 
   setReuSize(kb: number): void {

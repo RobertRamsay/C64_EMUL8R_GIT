@@ -9,6 +9,7 @@ import { attachMedia } from '../src/core/loaders';
 import { compile } from '../src/core/ubasic/codegen';
 import { UBError, includedFiles } from '../src/core/ubasic/parser';
 import { noteFreq } from '../src/core/ubasic/sound-rt';
+import { decodeSample, sampleDivider } from '../src/core/ubasic/ultimate-rt';
 import { CATALOGUE, entryFor, expandSnippet } from '../src/core/ubasic/catalogue';
 import { badScriptName, compileProject, readProject, writeProject, type Project } from '../src/core/ubasic/project';
 
@@ -639,7 +640,8 @@ compileError('unknown sprite setting', 'sprite size(0) = 2', /Unknown sprite set
   const bad: string[] = [];
   for (const en of CATALOGUE) {
     if (!en.example) continue;
-    try { compile(en.example); } catch (e) { bad.push(`${en.name}: ${e instanceof UBError ? e.message : String(e)}`); }
+    const exFiles = new Map(includedFiles(en.example).map((p) => [p, new Uint8Array(readFileSync(join('examples/ultimate-basic', p)))] as [string, Uint8Array]));
+    try { compile(en.example, { files: exFiles }); } catch (e) { bad.push(`${en.name}: ${e instanceof UBError ? e.message : String(e)}`); }
   }
   check(`every example in the command catalogue compiles (${CATALOGUE.filter((x) => x.example).length} examples)`, bad.length === 0, bad.join('\n'));
   const sn = expandSnippet('move sprite ${1:0} to ${2:160}, ${3:100}');
@@ -1257,6 +1259,148 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
   err('REU banks are 0 to 255', 'reu store 1024 to 300, 0 length 10', /0 to 255/);
   err('watch needs fixed places in a list', 'dim a(3)\nwatch a(i)', /fixed places/);
   err('a raster procedure can\'t use the disk', 'on raster 100 call r\nforever\nend forever\nprocedure r\nload "x"\nend procedure', /can't use the disk/);
+}
+
+// ---------------------------------------------------------------- samples and Ultimate commands (stage 6f)
+{
+  const tryIt = (name: string, fn: () => void) => { try { fn(); } catch (e) { check(name, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); } };
+  /** a WAV file: 16-bit (or 8-bit) PCM, mono or stereo */
+  const wav = (samples: number[], rate: number, bits = 16, chans = 1): Uint8Array => {
+    const bps = bits / 8, body = samples.length * bps;
+    const b = new Uint8Array(44 + body), v = new DataView(b.buffer);
+    const put = (o: number, t: string) => [...t].forEach((c, i) => { b[o + i] = c.charCodeAt(0); });
+    put(0, 'RIFF'); v.setUint32(4, 36 + body, true); put(8, 'WAVE'); put(12, 'fmt '); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, chans, true); v.setUint32(24, rate, true); v.setUint32(28, rate * bps * chans, true);
+    v.setUint16(32, bps * chans, true); v.setUint16(34, bits, true); put(36, 'data'); v.setUint32(40, body, true);
+    samples.forEach((x, i) => { if (bits === 8) b[44 + i] = Math.round(x * 127) + 128; else v.setInt16(44 + i * 2, Math.round(x * 32767), true); });
+    return b;
+  };
+  const tone = (n: number, period: number) => Array.from({ length: n }, (_, i) => Math.sin(i * 2 * Math.PI / period) * 0.8);
+  const runF = (src: string, files: Map<string, Uint8Array>, cfg: Partial<MachineConfig>, until: string, setup?: (c: C64) => void) => {
+    const r = compile(src, { files });
+    const c = new C64(); c.loadRoms(roms); c.applyConfig(cfg); c.hardReset(); c.updateTraps();
+    setup?.(c);
+    attachMedia(c, 't.prg', r.prg, true);
+    for (let i = 0; i < 400 && !(i > 150 && screen(c).includes(until)); i++) { const st = c.runFrame(); if (st) throw new Error('stopped: ' + JSON.stringify(st)); }
+    return c;
+  };
+  const ult = { ultimateAudio: true, reuSize: 512, uci: true };
+
+  tryIt('decodeSample: 16-bit, 8-bit, stereo, resampling, raw', () => {
+    const a = decodeSample(wav([0.5, -0.5, 1, -1], 8000), undefined);
+    const b = decodeSample(wav([0.5, -0.5], 8000, 8), undefined);
+    const st = decodeSample(wav([1, 0, -1, 0], 22050, 16, 2), undefined);
+    const rs = decodeSample(wav(tone(1000, 50), 16000), 8000);
+    const raw = decodeSample(Uint8Array.from([1, 255, 128]), undefined);
+    const bad = decodeSample(new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0, 87, 65, 86, 69]), undefined);
+    const ok = typeof a !== 'string' && [...a.bytes].join() === '64,193,127,129' && a.rate === 8000
+      && typeof b !== 'string' && b.bytes[0] === 64 && b.bytes[1] === 193
+      && typeof st !== 'string' && st.bytes.length === 2 && st.bytes[0] === 63 && st.bytes[1] === 193 && st.rate === 22050
+      && typeof rs !== 'string' && rs.bytes.length === 500 && rs.rate === 8000
+      && typeof raw !== 'string' && [...raw.bytes].join() === '1,255,129' && raw.rate === 8000
+      && typeof bad === 'string';
+    check('decodeSample: 16-bit, 8-bit, stereo, resampling, raw', ok, JSON.stringify({ a, b, st, rs: typeof rs === 'string' ? rs : rs.bytes.length, raw, bad }));
+  });
+
+  tryIt('play sample: into the REU, then on its channel with volume, pan, rate and loop', () => {
+    const files = new Map([['a.wav', wav(tone(800, 20), 8000)], ['b.wav', wav(tone(300, 30), 11025)]]);
+    const src = 'include sample "a.wav" as hit\ninclude sample "b.wav" as zap\nplay sample zap channel 3 volume 40 pan 2 loop\nplay sample hit\nprint "END"\nforever\nend forever';
+    const c = runF(src, files, ult, 'END');
+    const reu = (c as unknown as { reu: { ram: Uint8Array } }).reu.ram;
+    const a = decodeSample(files.get('a.wav')!, undefined) as { bytes: Uint8Array }, b = decodeSample(files.get('b.wav')!, undefined) as { bytes: Uint8Array };
+    const inReu = a.bytes.every((x, i) => reu[i] === x) && b.bytes.every((x, i) => reu[800 + i] === x);
+    const z = c.sampler.ch[2], h = c.sampler.ch[0];
+    const ok = inReu && z.active && z.volume === 40 && z.pan === 2 && z.start === 0x01000000 + 800 && z.length === 300 && z.rate === sampleDivider(11025) && (z.ctrl & 3) === 3
+      && h.length === 800 && h.volume === 32 && h.pan === 8 && h.rate === sampleDivider(8000) && (h.ctrl & 2) === 0 && c.ultimateUse.audio;
+    check('play sample: into the REU, then on its channel with volume, pan, rate and loop', ok,
+      JSON.stringify({ inReu, z: { ...z, value: 0 }, h: { start: h.start, length: h.length, rate: h.rate, ctrl: h.ctrl } }));
+  });
+
+  tryIt('play sample: channels go round, a rate in a variable, stop sample by name, channel and all', () => {
+    const files = new Map([['a.wav', wav(tone(20000, 40), 8000)]]);
+    const src = `include sample "a.wav" as hum
+      r = 4000
+      play sample hum
+      play sample hum rate r
+      play sample hum channel 5
+      poke $C000, 0
+      stop sample hum
+      print "MARKA"
+      wait frames 2
+      play sample hum channel 6
+      play sample hum channel 7
+      stop sample 6
+      print "MARKB"
+      wait frames 2
+      stop samples
+      print "END"
+      forever
+      end forever`;
+    const seen: Record<string, string> = {};
+    const c = runF(src, files, ult, 'END', (c) => {
+      const old = c.runFrame.bind(c);
+      c.runFrame = () => {
+        const st = old();
+        const act = c.sampler.ch.map((x) => (x.active ? 1 : 0)).join('');
+        const sc = screen(c);
+        if (sc.includes('MARKA') && !seen.a) seen.a = act;
+        if (sc.includes('MARKB') && !seen.b) seen.b = act;
+        return st;
+      };
+    });
+    const ok = c.sampler.ch[1].rate === 1561 && seen.a === '0000000' && seen.b === '0000001' && c.sampler.ch.every((x) => !x.active);
+    check('play sample: channels go round, a rate in a variable, stop sample by name, channel and all', ok, JSON.stringify({ rate: c.sampler.ch[1].rate, seen }));
+  });
+
+  tryIt('play sample without Ultimate Audio: nothing happens (the REU is left alone)', () => {
+    const files = new Map([['a.wav', wav(tone(100, 10), 8000)]]);
+    const c = runF('include sample "a.wav" as s\npoke $C000, 77\nplay sample s channel 1 volume 63\nprint "P"; peek($C000)\nprint "END"', files, { reuSize: 512 }, 'END');
+    check('play sample without Ultimate Audio: nothing happens (the REU is left alone)', screen(c).includes('P77') && c.sampler.ch.every((x) => !x.active) && c.ultimateUse.audio, screen(c));
+  });
+
+  tryIt('ultimate command: reply, status, error, reply size, reply bytes', () => {
+    const src = 'ultimate command 4, 1\nprint ultimate reply$\nprint ultimate status$\nprint "E"; ultimate error; "S"; ultimate reply size; "B"; ultimate reply(0); "X"; ultimate reply(200)\nultimate command 1, $F0, "HI"\nprint "R"; ultimate reply(1); ultimate reply(2); ultimate reply(3); ultimate reply size\nultimate command 4, $99\nprint "F"; ultimate error; ultimate status$\nprint "END"';
+    const c = runF(src, new Map(), ult, 'END');
+    const sc = screen(c);
+    check('ultimate command: reply, status, error, reply size, reply bytes',
+      ['C64EMUL8R ULTIMATE CONTROL V1.0', '00,OK', 'E0S31B67X0', 'R24072734', 'F21', 'UNKNOWN COMMAND', 'END'].every((w) => sc.includes(w)), sc);
+  });
+
+  tryIt('ultimate command with no command interface: error 255', () => {
+    const c = runF('ultimate command 4, 1\nprint "E"; ultimate error\nprint ultimate status$\nprint "END"', new Map(), {}, 'END');
+    check('ultimate command with no command interface: error 255', screen(c).includes('E255') && screen(c).includes('NO COMMAND INTERFACE'), screen(c));
+  });
+
+  tryIt('palette colour and palette reset; ultimate time$', () => {
+    let after: number[] | null = null;
+    const src = 'palette colour(C_BLUE) = 1, 2, 250\nprint "P"; ultimate error\nwait frames 2\npalette reset\nprint ultimate time$\nprint "END"';
+    const c = runF(src, new Map(), ult, 'END', (c) => {
+      c.uci.now = () => new Date(2026, 11, 18, 9, 5, 7);
+      c.uci.onPalette = (p) => { if (p) after = p.slice(); };
+    });
+    const pal = after as number[] | null;
+    check('palette colour and palette reset; ultimate time$', !!pal && pal[18] === 1 && pal[19] === 2 && pal[20] === 250 && c.uci.palette === null
+      && screen(c).includes('P0') && screen(c).includes('2026/12/18 09:05:07'), JSON.stringify(pal) + '\n' + screen(c));
+  });
+
+  const err = (name: string, src: string, want: RegExp, files?: Map<string, Uint8Array>) => {
+    try { compile(src, { files }); check(name, false, 'compiled without an error'); }
+    catch (e) { check(name, e instanceof UBError && want.test(e.message), String(e)); }
+  };
+  const one = new Map([['a.wav', wav(tone(100, 10), 8000)], ['big.wav', wav(tone(50000, 10), 8000)], ['x.wav', new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0, 87, 65, 86, 69])]]);
+  err('sample channels are 1 to 7', 'include sample "a.wav" as s\nplay sample s channel 8', /channels go from 1 to 7/, one);
+  err('sample volumes are 0 to 63', 'include sample "a.wav" as s\nplay sample s volume 64', /volumes/, one);
+  err('pans are 0 to 15', 'include sample "a.wav" as s\nplay sample s pan 16', /Pans/, one);
+  err('play sample needs an included sample', 'play sample nope', /no sample called "nope"/, one);
+  err('a sample that is too big', 'include sample "big.wav" as s', /up to 40000 fit/, one);
+  err('a file that is not a sound', 'include sample "x.wav" as s', /isn't a WAV file/, one);
+  err('stop sample: channels 1 to 7', 'stop sample 9', /1 to 7/);
+  err('play sample options', 'include sample "a.wav" as s\nplay sample s louder', /channel n, volume v/, one);
+  err('command bytes are 0 to 255', 'ultimate command 4, 300', /0 to 255/);
+  err('palette needs colour(c) =', 'palette 1, 2', /palette colour/);
+  err('ultimate reply$ is text', 'poke 1024, ultimate reply$', /is text/);
+  err('a raster procedure can\'t play samples', 'include sample "a.wav" as s\non raster 100 call r\nforever\nend forever\nprocedure r\nplay sample s\nend procedure', /can't play samples/, one);
+  err('a raster procedure can\'t send Ultimate commands', 'on raster 100 call r\nforever\nend forever\nprocedure r\npalette reset\nend procedure', /can't send Ultimate commands/);
 }
 
 if (process.argv.includes('--prg')) writeFileSync('ubasic-test.prg', compile('border C_RED').prg);
