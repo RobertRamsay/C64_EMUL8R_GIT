@@ -12,10 +12,10 @@ import { EFFECTS } from './sound-rt';
 
 export type Category =
   | 'Program' | 'Variables and maths' | 'Random numbers' | 'Decisions and loops' | 'Screen and text'
-  | 'Text' | 'Included files' | 'Graphics' | 'Raster and scrolling' | 'Sprites' | 'Sprite movement' | 'Collisions' | 'Input' | 'Sound' | 'Time and memory' | 'Named values';
+  | 'Text' | 'Included files' | 'Graphics' | 'Raster and scrolling' | 'Sprites' | 'Sprite movement' | 'Collisions' | 'Input' | 'Sound' | 'Time and memory' | 'Disk' | 'Ultimate 64' | 'Debugging' | 'Named values';
 
 export const CATEGORIES: Category[] = ['Program', 'Variables and maths', 'Random numbers', 'Decisions and loops', 'Screen and text',
-  'Text', 'Included files', 'Graphics', 'Raster and scrolling', 'Sprites', 'Sprite movement', 'Collisions', 'Input', 'Sound', 'Time and memory', 'Named values'];
+  'Text', 'Included files', 'Graphics', 'Raster and scrolling', 'Sprites', 'Sprite movement', 'Collisions', 'Input', 'Sound', 'Time and memory', 'Disk', 'Ultimate 64', 'Debugging', 'Named values'];
 
 export interface Entry {
   name: string;
@@ -174,6 +174,29 @@ export const CATALOGUE: Entry[] = [
   cmd('Time and memory', 'copy', 'copy from to to length n', 'Copies n bytes of memory from one address to another (overlapping is fine).', { range: 'addresses 0-65535, n 0-65535', example: "' copy the top line of the screen to the line below\ncopy 1024 to 1064 length 40", snip: 'copy ${1:from} to ${2:to} length ${3:n}' }),
   cmd('Time and memory', 'fill memory', 'fill memory at address length n with value', 'Fills n bytes of memory with one value.', { range: 'value 0-255', example: 'fill memory at 1024 length 40 with 81', snip: 'fill memory at ${1:address} length ${2:n} with ${3:value}' }),
   cmd('Time and memory', 'sys', 'sys address', 'Runs machine code at an address (it must end with RTS, $60, to come back).', { example: "poke 49152, 96   ' 96 is RTS: machine code that does nothing\nsys 49152", snip: 'sys ${1:address}' }),
+
+  // ---------------------------------------------------------------- disk
+  cmd('Disk', 'load', 'load "name" [to address]', 'Loads a file from the disk: to the address it was saved from, or to the one you give. Any drive works (8 unless you say: disk device). Afterwards disk error says whether it went well.', { reg: 'KERNAL LOAD $FFD5', example: 'dim scores(9)\nload "scores" to address of scores\nif disk error then print disk message$', snip: 'load "${1:name}" to ${2:address}' }),
+  cmd('Disk', 'save', 'save "name" from address length n', 'Saves n bytes of memory as a file. A file with the same name is replaced. With address of and size of, a list saves in one line.', { reg: 'KERNAL SAVE $FFD8', example: 'dim scores(9)\nscores(0) = 500\nsave "scores" from address of scores length size of scores\nprint disk message$', snip: 'save "${1:name}" from ${2:address} length ${3:n}' }),
+  cmd('Disk', 'directory', 'directory', 'Lists the disk on the screen: blocks, name and type of each file, as LOAD "$" and LIST would.', { example: 'directory' }),
+  fn('Disk', 'file exists', 'file exists("name")', 'True when the disk has a file of that name (* and ? work as wildcards).', { example: 'if file exists("scores") then print "FOUND"', snip: 'file exists("${1:name}")' }),
+  fn('Disk', 'disk error', 'disk error', 'The drive\'s message number: 0 = all fine, 62 = file not found, 72 = disk full, 26 = write protected, 5 = no drive answers. Reading it clears it.', { reg: 'the drive\'s command channel (15)', example: 'load "nothing"\nprint disk error' }),
+  fn('Disk', 'disk message$', 'disk message$', 'The drive\'s whole message as text, like "62,FILE NOT FOUND,00,00".', { example: 'load "nothing"\nprint disk message$' }),
+  cmd('Disk', 'disk device', 'disk device n', 'Which drive load, save, directory and the rest use: 8 unless you say.', { range: '8-30', example: 'disk device 9', snip: 'disk device ${1:8}' }),
+
+  // ---------------------------------------------------------------- Ultimate 64
+  cmd('Ultimate 64', 'speed', 'speed MHz', 'How fast an Ultimate 64 runs: 1 (a normal C64) up to 64 MHz. Other numbers go down to the nearest it has (1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48, 64). Its turbo control must be set to "U64 Turbo Registers". A normal C64 ignores it.', { range: '1-64', reg: '$D031 bits 0-3', example: 'speed 48\nfor i = 1 to 30000\nnext\nspeed 1', snip: 'speed ${1:48}' }),
+  cmd('Ultimate 64', 'badlines', 'badlines on/off', 'With badlines off, an Ultimate 64 doesn\'t pause the CPU on the lines where the VIC-II reads the screen: smoother timing at turbo speeds.', { reg: '$D031 bit 7', example: 'speed 48\nbadlines off' }),
+  cmd('Ultimate 64', 'reu store', 'reu store address to bank, place length n', 'Copies n bytes of C64 memory into the REU (RAM Expansion Unit: up to 16 MB in 64 KB banks, 0-255). Very fast: it doesn\'t use the CPU.', { range: 'bank 0-255, place 0-65535', reg: '$DF00-$DF0A (REU)', example: "' keep a copy of the screen\nreu store 1024 to 0, 0 length 1000", snip: 'reu store ${1:address} to ${2:bank}, ${3:0} length ${4:n}' }),
+  cmd('Ultimate 64', 'reu fetch', 'reu fetch bank, place to address length n', 'Copies n bytes from the REU back into C64 memory.', { range: 'bank 0-255, place 0-65535', reg: '$DF00-$DF0A (REU)', example: "reu store 1024 to 0, 0 length 1000\ncls\nreu fetch 0, 0 to 1024 length 1000", snip: 'reu fetch ${1:bank}, ${2:0} to ${3:address} length ${4:n}' }),
+  cmd('Ultimate 64', 'reu swap', 'reu swap address with bank, place length n', 'Swaps n bytes of C64 memory with the REU: each gets the other\'s.', { reg: '$DF00-$DF0A (REU)', example: 'reu swap 1024 with 1, 0 length 1000', snip: 'reu swap ${1:address} with ${2:bank}, ${3:0} length ${4:n}' }),
+  fn('Ultimate 64', 'reu size', 'reu size', 'How big the REU is, in 64 KB banks (16 MB = 256), or 0 when there isn\'t one.', { example: 'print reu size * 64; " KB REU"' }),
+  fn('Ultimate 64', 'is ultimate', 'is ultimate', 'True on an Ultimate 64 (its command interface or turbo registers answer), false on a normal C64.', { example: 'if is ultimate then speed 48' }),
+
+  // ---------------------------------------------------------------- debugging
+  cmd('Debugging', 'breakpoint', 'breakpoint', 'Run in the emulator, the program stops here and the debugger opens, showing this line. F9 carries on. On a real C64 it does nothing.', { example: 'x = 5\nbreakpoint\nprint x' }),
+  cmd('Debugging', 'watch', 'watch name[, name]', 'Puts variables (or fixed places in lists, like scores(0)) in the debugger\'s watch list, with their names, to see them change while the program runs. Nothing on a real C64.', { example: 'dim scores(9)\nwatch lives, scores(0)\nlives = 3', snip: 'watch ${1:name}' }),
+  cmd('Debugging', 'debug print', 'debug print things', 'Like print, but the values go to the editor\'s Debug print box (and the debugger\'s log) instead of the screen, with the line number. The C64\'s screen stays as it is. On a real C64 it does nothing.', { example: 'for i = 1 to 3\n  debug print "i = "; i\nnext', snip: 'debug print ${1:"x = "; x}' }),
 
   // ---------------------------------------------------------------- screen extras
   cmd('Screen and text', 'char', 'char(x, y) = code  /  char(x, y)', 'A character on the text screen at column x (0-39), row y (0-24): put one there, or read which one is there (a screen code: 1 is A, 81 is a ball, 160 a solid block). Off the screen, reading gives -1.', { range: 'x 0-39, y 0-24, code 0-255', reg: '$0400-$07E7 (screen memory)', example: 'cls\nchar(20, 12) = 81', snip: 'char(${1:x}, ${2:y}) = ${3:81}' }),

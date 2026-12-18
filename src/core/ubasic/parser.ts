@@ -167,13 +167,21 @@ export type Stmt = Pos & (
   | { k: 'onRaster'; at: Expr; name: string }
   /** stop raster [name]: one procedure, or all of them */
   | { k: 'stopRaster'; name?: string }
+  /** load "f" [to a], save "f" from a length n, directory, disk device n */
+  | { k: 'disk'; op: 'load' | 'save' | 'directory' | 'device'; name?: Expr; args: Expr[] }
+  /** reu store/fetch/swap: args = c64 address, bank, offset, length */
+  | { k: 'reu'; op: 'store' | 'fetch' | 'swap'; args: Expr[] }
+  /** debugging: the emulator stops here / watches these / shows these values */
+  | { k: 'breakpoint' }
+  | { k: 'watch'; targets: Target[] }
+  | { k: 'debugPrint'; items: PrintItem[] }
 );
 
 export type IncludeKind = 'data' | 'map' | 'charset' | 'picture' | 'music';
 
 export type CmdOp = 'setchar' | 'setcolour' | 'fill' | 'reverse' | 'screen' | 'charset' | 'mode' | 'pen' | 'plot' | 'unplot'
   | 'line' | 'box' | 'fbox' | 'circle' | 'bclear' | 'waitRaster' | 'scrollx' | 'scrolly' | 'columns' | 'rows' | 'resetTimer'
-  | 'copy' | 'fillmem' | 'sys' | 'mousePort';
+  | 'copy' | 'fillmem' | 'sys' | 'mousePort' | 'speed' | 'badlines';
 
 export interface Param { name: string; def?: Expr }
 /** lib: part of the built-in library (written in Ultimate BASIC), not the user's program */
@@ -231,7 +239,8 @@ export const RESERVED = new Set([
 
 /** Command words that still work as variable names (a command when not followed by = or "("). */
 export const COMMAND_WORDS = new Set(['fill', 'reverse', 'screen', 'charset', 'mode', 'pen', 'plot', 'unplot', 'line', 'box', 'filled', 'circle',
-  'bitmap', 'scroll', 'columns', 'rows', 'reset', 'copy', 'sys', 'mouse']);
+  'bitmap', 'scroll', 'columns', 'rows', 'reset', 'copy', 'sys', 'mouse',
+  'load', 'save', 'directory', 'disk', 'speed', 'badlines', 'reu', 'breakpoint', 'watch', 'debug']);
 
 // ------------------------------------------------------------------ parser
 
@@ -340,8 +349,8 @@ class Parser {
   }
   private acceptOp(v: string): boolean { if (this.isOp(v)) { this.p++; return true; } return false; }
   private acceptId(v: string): boolean { if (this.isId(v)) { this.p++; return true; } return false; }
-  private expectId(v: string): void {
-    if (!this.isId(v)) this.err(`Expected "${v}" but found ${this.desc(this.tok)}`);
+  private expectId(v: string, what?: string): void {
+    if (!this.isId(v)) this.err(`Expected ${what ?? `"${v}"`} but found ${this.desc(this.tok)}`);
     this.p++;
   }
   private name(what: string): Tok & { t: 'id' } {
@@ -772,6 +781,10 @@ class Parser {
       case 'asm': this.err('"asm" blocks come in a later version');
     }
     if (w === 'charset' && this.peek().t === 'id' && !['upper', 'lower'].includes(String(this.peek().v))) { this.p++; return { ...at, k: 'charsetUse', name: this.name('a character set name').v }; }
+    if (COMMAND_WORDS.has(w) && !this.isOp('=', this.peek()) && !this.isOp('(', this.peek())) {
+      const c = this.command6e(w);
+      if (c) return { ...at, ...c } as Stmt;
+    }
     if ((COMMAND_WORDS.has(w) && !this.isOp('=', this.peek()) && !this.isOp('(', this.peek())) || ((w === 'char' || w === 'charcolour' || w === 'charcolor') && this.isOp('(', this.peek()))) {
       const c = this.command(w);
       if (c) return { ...at, ...c };
@@ -801,6 +814,66 @@ class Parser {
   private target(): Target {
     const t = this.name('a variable name');
     return { line: t.line, col: t.col, name: t.v };
+  }
+
+  /** Disk, Ultimate and debugging commands (null: not one of them). */
+  private command6e(w: string): Stmt | null {
+    const at = this.pos(this.tok);
+    const num = (v: number): Expr => ({ ...this.pos(this.tok), k: 'num', v });
+    switch (w) {
+      case 'load': {
+        this.p++;
+        const name = this.expr(true);
+        if (this.acceptId('to')) return { ...at, k: 'disk', op: 'load', name, args: [this.expr()] };
+        return { ...at, k: 'disk', op: 'load', name, args: [] };
+      }
+      case 'save': {
+        this.p++;
+        const name = this.expr(true);
+        this.expectId('from', '"from" and the address to save from: save "name" from address length n');
+        const a = this.expr();
+        this.expectId('length', '"length" and how many bytes: save "name" from address length n');
+        return { ...at, k: 'disk', op: 'save', name, args: [a, this.expr()] };
+      }
+      case 'directory': this.p++; return { ...at, k: 'disk', op: 'directory', args: [] };
+      case 'disk':
+        if (!this.isId('device', this.peek())) return null;
+        this.p += 2; this.acceptOp('=');
+        return { ...at, k: 'disk', op: 'device', args: [this.expr()] };
+      case 'speed': this.p++; this.acceptOp('='); return { ...at, k: 'cmd', op: 'speed', args: [this.expr()] };
+      case 'badlines':
+        this.p++;
+        if (this.acceptId('on')) return { ...at, k: 'cmd', op: 'badlines', args: [num(1)] };
+        if (this.acceptId('off')) return { ...at, k: 'cmd', op: 'badlines', args: [num(0)] };
+        return this.err('Expected badlines on or badlines off');
+      case 'reu': {
+        this.p++;
+        const how = this.tok.t === 'id' ? String(this.tok.v) : '';
+        const pair = (): Expr[] => { const b = this.expr(); this.expectOp(',', '"," between the REU bank and the place in it'); return [b, this.expr()]; };
+        const len = (): Expr => { this.expectId('length', '"length" and how many bytes'); return this.expr(); };
+        if (how === 'store') { this.p++; const a = this.expr(); this.expectId('to', '"to" and the REU bank, place: reu store address to bank, place length n'); const bo = pair(); return { ...at, k: 'reu', op: 'store', args: [a, ...bo, len()] }; }
+        if (how === 'fetch') { this.p++; const bo = pair(); this.expectId('to', '"to" and the address: reu fetch bank, place to address length n'); const a = this.expr(); return { ...at, k: 'reu', op: 'fetch', args: [a, ...bo, len()] }; }
+        if (how === 'swap') { this.p++; const a = this.expr(); this.expectId('with', '"with" and the REU bank, place: reu swap address with bank, place length n'); const bo = pair(); return { ...at, k: 'reu', op: 'swap', args: [a, ...bo, len()] }; }
+        return this.err('Expected reu store, reu fetch or reu swap');
+      }
+      case 'breakpoint': this.p++; return { ...at, k: 'breakpoint' };
+      case 'watch': {
+        this.p++;
+        const targets: Target[] = [];
+        do {
+          const t = this.target();
+          if (this.isOp('(')) t.idx = this.argList();
+          targets.push(t);
+        } while (this.acceptOp(','));
+        return { ...at, k: 'watch', targets };
+      }
+      case 'debug': {
+        if (!this.isId('print', this.peek())) return this.err('Expected debug print and what to show, like: debug print "x = "; x');
+        this.p += 2;
+        return { ...at, k: 'debugPrint', items: this.print().items };
+      }
+    }
+    return null;
   }
 
   private print(): { k: 'print'; at?: [Expr, Expr]; items: PrintItem[] } {
@@ -1094,6 +1167,19 @@ class Parser {
       if (d === 'left' || d === 'right') this.expectId('button');
       return { ...at, k: 'call', name: d === 'x' ? '$mousex' : d === 'y' ? '$mousey' : d === 'right' ? '$mouser' : '$mousel', args: [] };
     }
+    if (w === 'file' && this.isId('exists', this.peek())) {
+      this.p += 2;
+      this.expectOp('(');
+      const n = this.expr(true);
+      this.expectOp(')');
+      return { ...at, k: 'call', name: '$exists', args: [n] };
+    }
+    if (w === 'disk' && this.peek().t === 'id' && ['error', 'message$'].includes(String(this.peek().v))) {
+      this.p += 2;
+      return { ...at, k: 'call', name: this.toks[this.p - 1].v === 'error' ? '$derr' : '$dmsg$', args: [] };
+    }
+    if (w === 'reu' && this.isId('size', this.peek())) { this.p += 2; return { ...at, k: 'call', name: '$reusize', args: [] }; }
+    if (w === 'is' && this.isId('ultimate', this.peek())) { this.p += 2; return { ...at, k: 'call', name: '$isult', args: [] }; }
     if (w === 'paddle' && this.isId('fire', this.peek())) {
       this.p += 2;
       return { ...at, k: 'call', name: '$pfire', args: [this.bracketed('a paddle number (1-4)')] };

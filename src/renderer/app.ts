@@ -1583,7 +1583,7 @@ export class App {
   describeStop(r: StopReason): void {
     let msg = '';
     switch (r.kind) {
-      case 'breakpoint': msg = `Breakpoint at $${hex4(r.addr)}`; break;
+      case 'breakpoint': msg = this.ubEditor.breakpointHit(r.addr) ?? `Breakpoint at $${hex4(r.addr)}`; break;
       case 'watch': msg = `Watchpoint: ${r.write ? 'write' : 'read'} $${hex4(r.addr)} = $${r.value.toString(16).toUpperCase().padStart(2, '0')}`; break;
       case 'raster': msg = `Raster line ${r.line}`; break;
       case 'jam': msg = `CPU JAM at $${hex4(r.addr)}`; break;
@@ -1866,6 +1866,17 @@ export class App {
     this.settings.ui.autoSymbols = on;
     this.persist();
     void this.loadMediaSymbols(this.symbolMediaPath);
+  }
+
+  /** Names from a program just compiled (Ultimate BASIC): variables, procedures, runtime routines. They go with the next program loaded. */
+  addProgramSymbols(list: { addr: number; name: string }[]): void {
+    const labels = this.c64.labels;
+    for (const { addr, name } of list) {
+      if (this.mediaSymbols.has(addr)) continue;
+      this.mediaSymbols.set(addr, { label: name, previous: labels.get(addr) });
+      labels.set(addr, name);
+    }
+    this.debugger.refresh(true);
   }
 
   private async loadMediaSymbols(path?: string): Promise<void> {

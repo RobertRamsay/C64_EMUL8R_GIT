@@ -40,6 +40,9 @@ import ex25 from '../../../examples/ultimate-basic/25-text-guess-the-word.ub';
 import ex26 from '../../../examples/ultimate-basic/26-include-maze.ub';
 import ex27 from '../../../examples/ultimate-basic/27-raster-procedures.ub';
 import ex28 from '../../../examples/ultimate-basic/28-mouse-paint.ub';
+import ex29 from '../../../examples/ultimate-basic/29-disk-high-scores.ub';
+import ex30 from '../../../examples/ultimate-basic/30-ultimate-64.ub';
+import ex31 from '../../../examples/ultimate-basic/31-debugging.ub';
 import mazeBin from '../../../examples/ultimate-basic/maze.bin';
 import coloursBin from '../../../examples/ultimate-basic/colours.bin';
 import rocketBin from '../../../examples/ultimate-basic/rocket.bin';
@@ -111,6 +114,9 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '26 Included files: a maze from a map file', text: ex26 },
   { name: '27 Raster procedures: bars by themselves (on raster)', text: ex27 },
   { name: '28 Mouse and paddles: paint with a 1351', text: ex28 },
+  { name: '29 Disk: high scores kept on disk', text: ex29 },
+  { name: '30 Ultimate 64: turbo speed and the REU', text: ex30 },
+  { name: '31 Debugging: debug print, watch, breakpoint', text: ex31 },
 ];
 
 /** what well-known addresses are, for the machine code view */
@@ -210,6 +216,13 @@ export class UBEditor {
   private files = new Map<string, Uint8Array>();
   private tried = new Set<string>();
   private mcEl: HTMLElement;
+  /** debug print output (shown when there is some) */
+  private dbgEl!: HTMLElement;
+  private dbgLines: string[] = [];
+  private dbgPaint = 0;
+  /** what the last run set in the debugger: its breakpoints (by id) and where each breakpoint line is */
+  private dbgIds: number[] = [];
+  private bpAt = new Map<number, { line: number; script?: number }>();
   private memEl: HTMLElement;
   private mcBtn: HTMLButtonElement;
   private assist: UBAssist;
@@ -227,6 +240,7 @@ export class UBEditor {
     this.fileEl = h('span', { class: 'ub-file' });
     this.mcEl = h('div', { class: 'ub-mc' });
     this.memEl = h('div', { class: 'ub-mem' });
+    this.dbgEl = h('div', { class: 'ub-dbg', hidden: true });
     this.mcBtn = btn('Machine code', { cls: 'small', title: 'Show the 6502 machine code made from the line the cursor is on', onClick: () => this.setMc(!this.app.settings.ub.mc) });
     this.code = h('div', { class: 'ub-code' }, this.pre);
     this.assist = new UBAssist(() => this.ta, this.code, () => this.changed(), (name) => this.reference(name));
@@ -264,6 +278,7 @@ export class UBEditor {
       h('div', { class: 'ub-body' }, this.listEl, this.gutter, this.code),
       this.assist.hint,
       this.mcEl,
+      this.dbgEl,
       this.memEl,
       this.problemsEl,
       resize);
@@ -778,7 +793,78 @@ export class UBEditor {
       return;
     }
     this.app.attach(`${this.baseName()}.prg`, r.prg, true);
+    this.debugHooks(r);
     document.getElementById('screen-wrap')?.focus();
+  }
+
+  /**
+   * Debugging for the program just started: its names in the debugger, breakpoint lines as
+   * breakpoints, watch variables in the watch list, and a log point where debug print reports.
+   */
+  private debugHooks(r: ProjectResult): void {
+    const c = this.app.c64;
+    for (const id of this.dbgIds) c.removeBreakpoint(id);
+    this.dbgIds = [];
+    this.bpAt.clear();
+    this.app.addProgramSymbols(r.labels);
+    for (const b of r.breakpoints ?? []) {
+      this.dbgIds.push(c.addBreakpoint('exec', b.addr).id);
+      this.bpAt.set(b.addr, b);
+    }
+    if (r.watches?.length) void this.app.debugger.addProgramWatches(r.watches);
+    this.dbgLines = [];
+    this.paintDebug();
+    const d = r.debug;
+    if (!d) return;
+    let vals: string[] = [];
+    const bp = c.addBreakpoint('exec', d.at);
+    bp.log = () => {
+      const it = d.items[c.cpu.y];
+      if (!it) return;
+      const ax = c.cpu.a | c.cpu.x << 8;
+      if (it.kind === 'num') vals.push(String(ax > 32767 ? ax - 65536 : ax));
+      else if (it.kind === 'text') vals.push(petsciiText(c.ram.subarray(ax + 1, ax + 1 + c.ram[ax])));
+      else {
+        const site = d.sites[it.site];
+        let k = 0;
+        const text = site.parts.map((p) => ('text' in p ? p.text : vals[k++] ?? '')).join('');
+        vals = [];
+        const where = this.isProject && site.script !== undefined ? `${this.proj.scripts[site.script]?.name} ${site.line}` : `${site.line}`;
+        this.debugLine(`${where}: ${text}`);
+      }
+    };
+    this.dbgIds.push(bp.id);
+  }
+
+  private debugLine(text: string): void {
+    this.dbgLines.push(text);
+    if (this.dbgLines.length > 300) this.dbgLines.splice(0, this.dbgLines.length - 300);
+    this.app.debugger.log(`debug print, line ${text}`);
+    // at most one repaint a frame, however fast the program prints
+    if (!this.dbgPaint) this.dbgPaint = requestAnimationFrame(() => { this.dbgPaint = 0; this.paintDebug(); });
+  }
+
+  private paintDebug(): void {
+    const el = this.dbgEl;
+    el.hidden = !this.dbgLines.length;
+    if (el.hidden) { el.replaceChildren(); return; }
+    const list = h('div', { class: 'ub-dbg-list' }, ...this.dbgLines.slice(-120).map((l) => h('div', {}, l)));
+    el.replaceChildren(
+      h('div', { class: 'ub-dbg-head' }, h('span', {}, 'Debug print'), h('span', { class: 'tb-spacer' }),
+        btn('Clear', { cls: 'small', title: 'Clear the debug print output', onClick: () => { this.dbgLines = []; this.paintDebug(); } })),
+      list);
+    list.scrollTop = list.scrollHeight;
+  }
+
+  /** The emulator stopped at an address: if it's one of the program's breakpoints, show its line. */
+  breakpointHit(addr: number): string | undefined {
+    const b = this.bpAt.get(addr);
+    if (!b) return undefined;
+    if (!this.isOpen) this.toggle(true);
+    if (b.script !== undefined && b.script !== this.cur) this.show(b.script, false);
+    this.goTo(b.line, 1);
+    const where = this.isProject && b.script !== undefined ? `${this.proj.scripts[b.script]?.name}, line ${b.line}` : `line ${b.line}`;
+    return `Ultimate BASIC breakpoint: ${where} (F9 carries on)`;
   }
 
   /** The command reference, at a command's page if named. */
@@ -1001,4 +1087,11 @@ export class UBEditor {
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
   }
+}
+
+/** PETSCII (as programs print it) to readable text */
+function petsciiText(b: Uint8Array): string {
+  let out = '';
+  for (const c of b) out += c >= 0x20 && c < 0x60 ? String.fromCharCode(c) : c >= 0xc1 && c <= 0xda ? String.fromCharCode(c - 0x80) : c >= 0x61 && c <= 0x7a ? String.fromCharCode(c - 0x20) : '?';
+  return out;
 }

@@ -68,7 +68,7 @@ export function badScriptName(name: string, others: string[]): string | null {
 }
 
 /** Which commands may be outside a function or procedure in a script other than the start script. */
-const DECLARATIONS = new Set(['dim', 'spriteDefine', 'includeSprites']);
+const DECLARATIONS = new Set(['dim', 'spriteDefine', 'includeSprites', 'watch']);
 
 export interface ProjectResult extends CompileResult {
   /** each script's first line in the joined program, less one (by script index) */
@@ -122,6 +122,8 @@ export function compileProject(p: Project, opts: CompileOptions = {}): ProjectRe
       offsets,
       warnings: r.warnings.map((w) => moved(w, offsets, order)),
       lineMap: r.lineMap.map((m) => { const at = locate(m.line, offsets, order); return { ...m, script: at.script, line: at.line }; }),
+      breakpoints: r.breakpoints?.map((b) => { const at = locate(b.line, offsets, order); return { ...b, script: at.script, line: at.line }; }),
+      debug: r.debug && { ...r.debug, sites: r.debug.sites.map((d) => { const at = locate(d.line, offsets, order); return { ...d, script: at.script, line: at.line }; }) },
     };
   } catch (e) {
     if (e instanceof UBError) throw moved(e, offsets, order);

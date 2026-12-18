@@ -219,16 +219,21 @@ Fractions use a whole part plus a hidden 1/256 part per sprite. At 50 frames/s,
 | `vic bank n`, `sys addr`, `memory free` | misc |
 
 ### Disk
-`load "x" to addr`, `save "x" from addr length n`, `directory`, `file exists("x")`.
+`load "x" [to addr]`, `save "x" from addr length n` (replaces), `directory`, `file exists("x")`,
+`disk error` (the drive's number: 0 fine, 62 not found, 5 no drive), `disk message$`,
+`disk device n`.
 
 ### Ultimate features
-`speed 48`, `badlines off`, `reu store / fetch / swap`, `reu size`,
-`is ultimate`, `sample play "x.raw" voice n`, `uci command …` (later).
+`speed 48`, `badlines on/off`, `reu store a to bank, place length n`, `reu fetch bank, place
+to a length n`, `reu swap a with bank, place length n`, `reu size` (64 KB banks), `is ultimate`;
+later: `sample play` (Ultimate Audio), `uci command …`.
 Using these marks the program as needing an Ultimate 64 (the existing
 "needs an Ultimate 64" pop-up).
 
 ### Debugging
-`debug print x` (to the emulator log), `breakpoint`, `watch x` (Watch tab).
+`debug print …` (the editor's Debug print box and the debugger log), `breakpoint` (the
+debugger stops on that line), `watch x, list(3)` (the debugger's watch list). Nothing on a real
+C64: breakpoint and watch make no code, debug print is a JSR to an RTS.
 
 ## 5. Functions and procedures
 
@@ -418,7 +423,7 @@ interrupts, disk, Ultimate commands, source-level debugging.
     register, example, "Try it" (runs just the example) and "Put in my program", see also.
 - Stage 5, projects and scripts: done (section 6).
 - Stage 6 is in parts: 6a screen and graphics, 6b text variables, 6c includes (charset, picture,
-  map, data, SID), 6d raster interrupts, mouse, paddles (done), 6e disk, Ultimate features, debugging.
+  map, data, SID), 6d raster interrupts, mouse, paddles, 6e disk, Ultimate features, debugging (all done).
 - Stage 6a, screen and graphics: done.
   - Text screen: `char(x, y)`, `charcolour(x, y)` (set and read), `fill x, y, w, h, char, colour`,
     `reverse on/off`, `screen on/off`, `charset upper/lower`.
@@ -494,6 +499,25 @@ interrupts, disk, Ultimate commands, source-level debugging.
     mouse turns them (across: first paddle, up and down: second), buttons are their fire buttons.
   - Machine code in `input-rt.ts`. Examples 27 (moving colour bars with `on raster`) and 28
     (paint with the mouse).
+- Stage 6e, disk, Ultimate 64 and debugging: done.
+  - Disk through the KERNAL (any drive): LOAD/SAVE, and OPEN/CHKIN/CHRIN for the directory, the
+    command channel (`disk error`, `disk message$`, scratch before save) and `file exists`.
+    Before reading from a drive the runtime asks it to LISTEN: reading from a missing one would
+    wait for ever in the KERNAL's talk turnaround.
+  - The emulator's fast virtual drive now also handles OPEN/CHKIN/CHRIN/CLRCHN/CLOSE (reading
+    files, "$", the command channel, S: scratch) and LISTEN/SECOND/UNLSN for drive 8, and with
+    the 1541 switched off the serial bus no longer acts as if a drive answered (DEVICE NOT
+    PRESENT instead of a hang).
+  - Ultimate: `speed` writes $D031 bits 0-3 (the nearest speed down), `badlines` bit 7 (both
+    read-modify-write); REU DMA through $DF01-$DF0A; `reu size` finds where REU addresses wrap
+    (bytes put back); `is ultimate` = command interface ID $C9 at $DF1D, or $D031 reading back.
+  - Debugging: the compile result lists breakpoints (addresses + lines), watches (names +
+    addresses) and debug print items (Y = which value, A/X = number or text buffer). The editor
+    sets them in the debugger when it runs the program: breakpoints stop and show the line, a
+    log point (new: breakpoints with `log`, which don't stop) feeds the Debug print box, and the
+    program's names go into the debugger's labels.
+  - Machine code in `disk-rt.ts`. Examples 29 (high scores on disk), 30 (Ultimate 64 speed and
+    REU), 31 (debugging).
 
 ## 14. Where the code goes (`code at`)
 

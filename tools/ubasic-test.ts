@@ -3,7 +3,8 @@
 
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { C64 } from '../src/core/c64';
+import { C64, type MachineConfig } from '../src/core/c64';
+import { D64 } from '../src/core/d64';
 import { attachMedia } from '../src/core/loaders';
 import { compile } from '../src/core/ubasic/codegen';
 import { UBError, includedFiles } from '../src/core/ubasic/parser';
@@ -14,7 +15,9 @@ import { badScriptName, compileProject, readProject, writeProject, type Project 
 const candidates = [process.env.C64_ROMS, 'C:/Program Files (x86)/C64 Dev Machine/vice', 'C:/Program Files/GTK3VICE/', 'C:/Program Files/VICE'].filter(Boolean) as string[];
 const romDir = candidates.find((d) => existsSync(join(d, 'C64', 'kernal')));
 if (!romDir) throw new Error('No ROMs found; set C64_ROMS to a VICE directory');
+const dos1541 = join(romDir, 'DRIVES', 'dos1541');
 const roms = {
+  ...(existsSync(dos1541) ? { dos1541: readFileSync(dos1541) } : {}),
   basic: readFileSync(join(romDir, 'C64', 'basic')),
   kernal: readFileSync(join(romDir, 'C64', 'kernal')),
   chargen: readFileSync(join(romDir, 'C64', 'chargen')),
@@ -1127,6 +1130,133 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
   err('stop raster: only raster procedures', 'stop raster p\nprocedure p\nborder 1\nend procedure', /never runs on a raster line/);
   err('paddles are 1 to 4', 'x = paddle(5)', /Paddles are 1 to 4/);
   err('the mouse port is 1 or 2', 'mouse port 3', /mouse port is 1 or 2/);
+}
+
+// ---------------------------------------------------------------- disk, Ultimate, debugging (stage 6e)
+{
+  const tryIt = (name: string, fn: () => void) => { try { fn(); } catch (e) { check(name, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); } };
+  /** run until `until` shows on the screen (or `max` frames), with the machine set up first */
+  const runCfg = (src: string, cfg: Partial<MachineConfig>, until: string, max: number, setup?: (c: C64) => void): { c: C64; r: ReturnType<typeof compile> } => {
+    const r = compile(src);
+    const c = new C64(); c.loadRoms(roms); c.applyConfig(cfg); c.hardReset(); c.updateTraps();
+    setup?.(c);
+    attachMedia(c, 't.prg', r.prg, true);
+    for (let i = 0; i < max && !(i > 150 && screen(c).includes(until)); i++) { const st = c.runFrame(); if (st) throw new Error('stopped: ' + JSON.stringify(st)); }
+    return { c, r };
+  };
+  const diskProgram = `
+    dim a(4)
+    for i = 0 to 4
+      a(i) = i * 11
+    next
+    save "nums" from address of a length size of a
+    print "E"; disk error
+    if file exists("nums") then print "YES"
+    if not file exists("nope") then print "NO"
+    load "nope"
+    print "X"; disk error
+    dim b(4)
+    load "nums" to address of b
+    print "B"; b(3)
+    print disk message$
+    directory
+    print "END"`;
+  for (const trueDrive of [false, true]) {
+    if (trueDrive && !roms.dos1541) continue;
+    const what = trueDrive ? 'the emulated 1541' : 'the fast virtual drive';
+    tryIt(`disk: save, file exists, load, disk error, directory (${what})`, () => {
+      const { c } = runCfg(diskProgram, { trueDrive, driveEnabled: true }, 'END', trueDrive ? 50 * 90 : 400, (c) => c.insertDisk(D64.blank('TESTDISK', 'T1').data, 't.d64'));
+      const sc = screen(c);
+      const ok = ['E0', 'YES', 'NO', 'X62', 'B33', '00, OK', 'TESTDISK', 'NUMS', 'END'].every((w) => sc.includes(w));
+      check(`disk: save, file exists, load, disk error, directory (${what})`, ok, sc);
+    });
+  }
+  tryIt('disk: no drive gives disk error 5', () => {
+    const { c } = runCfg('disk device 9\nprint "E"; disk error\nprint disk message$\nprint "END"', { trueDrive: false }, 'END', 300);
+    check('disk: no drive gives disk error 5', screen(c).includes('E5') && screen(c).includes('NO DRIVE'), screen(c));
+  });
+
+  tryIt('speed and badlines on an Ultimate 64', () => {
+    const { c } = runCfg('speed 48\nbadlines off\nprint "END"', { turboControl: 'registers' }, 'END', 300);
+    check('speed and badlines on an Ultimate 64', c.cpuMhz === 48 && !c.badlineStalls, `mhz ${c.cpuMhz} stalls ${c.badlineStalls}`);
+  });
+  tryIt('speed rounds down to a speed the Ultimate has', () => {
+    const { c } = runCfg('speed 30\nprint "END"', { turboControl: 'registers' }, 'END', 300);
+    check('speed rounds down to a speed the Ultimate has', c.cpuMhz === 24, `mhz ${c.cpuMhz}`);
+  });
+  tryIt('reu size, store, fetch and swap', () => {
+    const src = `
+      print "S"; reu size
+      for i = 0 to 9
+        poke $C000 + i, i + 100
+      next
+      reu store $C000 to 3, 100 length 10
+      reu fetch 3, 100 to $C100 length 10
+      poke $C200, 7
+      reu swap $C200 with 3, 100 length 1
+      print "F"; peek($C105); "W"; peek($C200)
+      print "END"`;
+    const { c } = runCfg(src, { reuSize: 512 }, 'END', 300);
+    const reu = (c as unknown as { reu: { ram: Uint8Array } }).reu.ram;
+    check('reu size, store, fetch and swap', screen(c).includes('S8') && screen(c).includes('F105W100') && reu[3 * 65536 + 100] === 7 && reu[3 * 65536 + 101] === 101, screen(c));
+  });
+  tryIt('reu size is 0 without one, 256 banks for 16 MB', () => {
+    const a = runCfg('print "S"; reu size\nprint "END"', {}, 'END', 300).c;
+    const b = runCfg('print "S"; reu size\nprint "END"', { reuSize: 16384 }, 'END', 300).c;
+    check('reu size is 0 without one, 256 banks for 16 MB', screen(a).includes('S0') && screen(b).includes('S256'), screen(a) + '\n' + screen(b));
+  });
+  tryIt('is ultimate', () => {
+    const src = 'if is ultimate then print "U64" else print "C64"\nprint "END"';
+    const a = runCfg(src, {}, 'END', 300).c;
+    const b = runCfg(src, { uci: true }, 'END', 300).c;
+    check('is ultimate', screen(a).includes('C64') && screen(b).includes('U64'), screen(a) + '\n' + screen(b));
+  });
+
+  tryIt('breakpoint, watch and debug print', () => {
+    const src = `
+      score = 5
+      watch score, a(2)
+      dim a(3)
+      breakpoint
+      border 1
+      name$ = "ZED"
+      for i = 1 to 3
+        debug print "i="; i; " score "; score * i, name$
+      next
+      print "END"`;
+    const r = compile(src);
+    const line6 = r.lineMap.find((m) => m.line === 6)!.addr;
+    const okBp = r.breakpoints?.length === 1 && r.breakpoints[0].addr === line6 && r.breakpoints[0].line === 5;
+    const score = r.labels.find((l) => l.name === 'score')!.addr;
+    const arr = r.labels.find((l) => l.name === 'a()')!.addr;
+    const okWatch = r.watches?.length === 2 && r.watches[0].addr === score && r.watches[1].addr === arr + 4 && r.watches[1].name === 'a(2)';
+    // run it with the log point the editor would set
+    const c = new C64(); c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    const lines: string[] = [];
+    let vals: string[] = [];
+    const d = r.debug!;
+    const bp = c.addBreakpoint('exec', d.at);
+    bp.log = () => {
+      const it = d.items[c.cpu.y];
+      const ax = c.cpu.a | c.cpu.x << 8;
+      if (it.kind === 'num') vals.push(String(ax > 32767 ? ax - 65536 : ax));
+      else if (it.kind === 'text') vals.push(String.fromCharCode(...c.ram.subarray(ax + 1, ax + 1 + c.ram[ax])));
+      else { let k = 0; lines.push(d.sites[it.site].parts.map((p) => ('text' in p ? p.text : vals[k++])).join('')); vals = []; }
+    };
+    attachMedia(c, 't.prg', r.prg, true);
+    frames(c, 200);
+    check('breakpoint, watch and debug print', okBp && okWatch && lines.join('|') === 'i=1 score 5 ZED|i=2 score 10 ZED|i=3 score 15 ZED' && screen(c).includes('END'),
+      JSON.stringify({ okBp, okWatch, lines, bps: r.breakpoints, w: r.watches }));
+  });
+
+  const err = (name: string, src: string, want: RegExp) => compileError(name, src, want);
+  err('save needs from and length', 'save "x" 1024', /"from"/);
+  err('load needs a text name', 'load 5', /text is needed/);
+  err('drives are 8 to 30', 'disk device 4', /8 to 30/);
+  err('speeds are 1 to 64 MHz', 'speed 100', /1 to 64 MHz/);
+  err('REU banks are 0 to 255', 'reu store 1024 to 300, 0 length 10', /0 to 255/);
+  err('watch needs fixed places in a list', 'dim a(3)\nwatch a(i)', /fixed places/);
+  err('a raster procedure can\'t use the disk', 'on raster 100 call r\nforever\nend forever\nprocedure r\nload "x"\nend procedure', /can't use the disk/);
 }
 
 if (process.argv.includes('--prg')) writeFileSync('ubasic-test.prg', compile('border C_RED').prg);

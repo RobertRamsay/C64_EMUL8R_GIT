@@ -85,6 +85,8 @@ export interface Breakpoint {
   condition?: string;
   temporary?: boolean;
   hits: number;
+  /** a log point: called when reached, and the machine keeps running (Ultimate BASIC's debug print) */
+  log?: () => void;
 }
 
 export class C64 implements CpuBus, VicMemory {
@@ -216,8 +218,11 @@ export class C64 implements CpuBus, VicMemory {
     this.cia2 = new CIA6526('CIA2', {
       readA: (out) => {
         let v = out & 0x3f;
-        if (!this.iec.clk) v |= 0x40;
-        if (!this.iec.data) v |= 0x80;
+        // with the 1541 switched off (fast virtual drive) nothing else is on the bus: no device
+        // answers ATN, so the KERNAL says DEVICE NOT PRESENT instead of waiting for ever
+        const drive = this.drive.enabled;
+        if (!(drive ? this.iec.clk : this.iec.c64Clk)) v |= 0x40;
+        if (!(drive ? this.iec.data : this.iec.c64Data)) v |= 0x80;
         return v;
       },
       readB: (out) => out,
@@ -358,6 +363,7 @@ export class C64 implements CpuBus, VicMemory {
 
   reset(): void {
     this.codeMap?.fill(0);
+    this.vfiles?.clear(); this.vin = -1;
     this.ultimateUse = { reu: false, turbo: false, uci: false };
     this.cpuPortDir = 0x2f; this.cpuPortData = 0x37;
     this.cia1.reset(); this.cia2.reset();
@@ -860,6 +866,7 @@ export class C64 implements CpuBus, VicMemory {
       if (!b.enabled || b.kind !== 'exec' || !inRange(pc, b.start, b.end)) continue;
       if (b.condition && !this.evalCondition(b.condition, 0)) continue;
       b.hits++;
+      if (b.log) { b.log(); continue; }
       if (b.temporary) this.removeBreakpoint(b.id);
       return true;
     }
@@ -1221,6 +1228,17 @@ export class C64 implements CpuBus, VicMemory {
     if (fastDrive) {
       this.trapMap.set(0xf4a5, () => this.trapLoad());
       this.trapMap.set(0xf5ed, () => this.trapSave());
+      // reading files and the command channel (OPEN/CHKIN/CHRIN/CLRCHN/CLOSE), so programs can
+      // list the disk, read files and the drive's message without the emulated 1541
+      this.trapMap.set(0xf34a, () => this.trapOpen());
+      this.trapMap.set(0xf20e, () => this.trapChkin());
+      this.trapMap.set(0xf157, () => this.trapChrin());
+      this.trapMap.set(0xf333, () => this.trapClrchn());
+      this.trapMap.set(0xf291, () => this.trapClose());
+      // LISTEN / SECOND / UNLSN to drive 8: it's there (programs ask before reading from it)
+      this.trapMap.set(0xed0c, () => { if (this.cpu.a !== 8 || !this.vdisk) return false; this.vlisten = true; this.ram[0x90] = 0; this.rts(); return true; });
+      this.trapMap.set(0xedb9, () => { if (!this.vlisten) return false; this.rts(); return true; });
+      this.trapMap.set(0xedfe, () => { if (!this.vlisten) return false; this.vlisten = false; this.rts(); return true; });
     }
     for (const a of this.trapMap.keys()) this.trapAt[a] = 1;
   }
@@ -1240,6 +1258,94 @@ export class C64 implements CpuBus, VicMemory {
     const out = new Uint8Array(len);
     for (let i = 0; i < len; i++) out[i] = this.peek((ptr + i) & 0xffff);
     return out;
+  }
+
+  /** fast virtual drive: files open for reading (by logical file number), the one being read, the drive's message */
+  private vfiles = new Map<number, { data: Uint8Array; pos: number }>();
+  private vin = -1;
+  private vlisten = false;
+  private vstatus = '73,CBM DOS V2.6 1541,00,00';
+
+  private vdev(): boolean { return this.ram[0xba] === 8 && !!this.vdisk; }
+
+  private trapOpen(): boolean {
+    if (!this.vdev()) return false;
+    const lfn = this.ram[0xb8], sa = this.ram[0xb9] & 0x0f;
+    let name = this.fileName();
+    const text = (t: string) => Uint8Array.from([...t].map((c) => c.charCodeAt(0)));
+    let data: Uint8Array;
+    if (sa === 15) {
+      // a command: S(cratch) is all the virtual drive does; anything else just reads OK
+      const cmd = String.fromCharCode(...name);
+      const m = /^S\d?:(.+)$/.exec(cmd);
+      if (m) {
+        let n = 0;
+        for (const part of m[1].split(',')) {
+          let e;
+          while ((e = this.vdisk!.find(text(part)))) { this.vdisk!.deleteFile(e); n++; if (n > 200) break; }
+        }
+        if (n) this.vdiskDirty = true;
+        this.vstatus = `01, FILES SCRATCHED,${String(n).padStart(2, '0')},00`;
+      } else if (cmd.length) this.vstatus = '00, OK,00,00';
+      data = text(this.vstatus + '\r');
+      this.vstatus = '00, OK,00,00';
+    } else {
+      if (name.length > 2 && name[1] === 0x3a) name = name.subarray(2);
+      const comma = name.indexOf(0x2c);
+      if (comma >= 0) name = name.subarray(0, comma);
+      if (name.length === 1 && name[0] === 0x24) { data = this.vdisk!.directoryListing(); this.vstatus = '00, OK,00,00'; }
+      else {
+        const e = this.vdisk!.find(name);
+        data = e ? this.vdisk!.readChain(e.track, e.sector) : new Uint8Array(0);
+        this.vstatus = e ? '00, OK,00,00' : '62,FILE NOT FOUND,00,00';
+      }
+    }
+    this.vfiles.set(lfn, { data, pos: 0 });
+    this.ram[0x90] = 0;
+    this.cpu.fc = 0;
+    this.rts();
+    return true;
+  }
+
+  private trapChkin(): boolean {
+    const lfn = this.cpu.x;
+    if (!this.vfiles.has(lfn)) return false;
+    this.vin = lfn;
+    this.ram[0x99] = 8;
+    this.cpu.fc = 0;
+    this.rts();
+    return true;
+  }
+
+  private trapChrin(): boolean {
+    if (this.vin < 0 || this.ram[0x99] !== 8) return false;
+    const f = this.vfiles.get(this.vin);
+    if (!f) return false;
+    const cpu = this.cpu;
+    if (f.pos >= f.data.length) { this.ram[0x90] = 0x42; cpu.a = 13; }
+    else {
+      cpu.a = f.data[f.pos++];
+      this.ram[0x90] = f.pos >= f.data.length ? 0x40 : 0;
+    }
+    cpu.fz = cpu.a === 0 ? 1 : 0; cpu.fn = cpu.a & 0x80 ? 1 : 0;
+    cpu.fc = 0;
+    this.rts();
+    return true;
+  }
+
+  private trapClrchn(): boolean {
+    if (this.vin >= 0) { this.vin = -1; if (this.ram[0x99] === 8) this.ram[0x99] = 0; }
+    return false;
+  }
+
+  private trapClose(): boolean {
+    const lfn = this.cpu.a;
+    if (!this.vfiles.has(lfn)) return false;
+    this.vfiles.delete(lfn);
+    if (this.vin === lfn) { this.vin = -1; if (this.ram[0x99] === 8) this.ram[0x99] = 0; }
+    this.cpu.fc = 0;
+    this.rts();
+    return true;
   }
 
   private trapLoad(): boolean {
@@ -1263,8 +1369,10 @@ export class C64 implements CpuBus, VicMemory {
       if (e) data = this.vdisk.readChain(e.track, e.sector);
     }
     if (!data || data.length < 2) {
+      this.vstatus = '62,FILE NOT FOUND,00,00';
       cpu.a = 4; cpu.fc = 1; this.rts(); return true; // FILE NOT FOUND
     }
+    this.vstatus = '00, OK,00,00';
     const sa = this.ram[0xb9];
     let addr = sa === 0 ? (this.ram[0xc3] | (this.ram[0xc4] << 8)) : (data[0] | (data[1] << 8));
     if (name.length === 1 && name[0] === 0x24 && sa === 0) addr = this.ram[0x2b] | (this.ram[0x2c] << 8);
@@ -1298,6 +1406,7 @@ export class C64 implements CpuBus, VicMemory {
     data[0] = start & 0xff; data[1] = start >> 8;
     for (let i = 0; i < len; i++) data[i + 2] = this.peek((start + i) & 0xffff);
     const err = this.vdisk.writeFile(name, data);
+    this.vstatus = err ? '72,DISK FULL,00,00' : '00, OK,00,00';
     cpu.fc = err ? 1 : 0; cpu.a = err ? 0x1c : 0;
     this.ram[0x90] = 0;
     this.vdiskDirty = !err;

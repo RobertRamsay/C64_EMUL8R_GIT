@@ -594,7 +594,25 @@ export class DebuggerUI {
   private notesViews = new Set<HTMLTextAreaElement>();
 
   /** switches the notes to those of a newly loaded program (saving the old ones first) */
-  async setProgram(path?: string): Promise<void> {
+  /** the last setProgram, so watches added for a new program aren't wiped by its loading */
+  private programReady: Promise<void> = Promise.resolve();
+
+  setProgram(path?: string): Promise<void> {
+    this.programReady = this.loadProgram(path);
+    return this.programReady;
+  }
+
+  /** Watches a program asks for (Ultimate BASIC "watch"); they're not saved with the notes. */
+  async addProgramWatches(list: { addr: number; size: 1 | 2; name: string }[]): Promise<void> {
+    await this.programReady;
+    for (const w of list) {
+      const old = this.watches.get(w.addr);
+      if (!old || old.size !== w.size) this.watches.set(w.addr, { size: w.size, value: readValue(this.app.c64.ram, w.addr, w.size) });
+    }
+    this.renderWatchRows();
+  }
+
+  private async loadProgram(path?: string): Promise<void> {
     if (this.notesFile && path === this.notesProgram) return;
     await this.flushNotes();
     this.notesProgram = path;

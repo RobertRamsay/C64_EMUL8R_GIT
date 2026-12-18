@@ -1,0 +1,57 @@
+// 29 DISK: A HIGH SCORE TABLE THAT IS KEPT ON DISK
+//
+// save "name" from address length n    keeps some memory as a file
+// load "name" to address               reads it back
+// file exists("name"), directory       what's on the disk
+// disk error, disk message$            how it went (0 / "00, OK,00,00")
+//
+// A list keeps its numbers next to each other in memory, so
+// "address of" and "size of" save or load a whole list in one go.
+// Put a disk in drive 8 first (in the emulator: drag a .d64 onto the
+// screen, or File > New blank disk).
+
+dim scores(4)
+
+cls
+print "HIGH SCORES"
+print
+if file exists("scores") then
+  load "scores" to address of scores
+  print "LOADED FROM DISK"
+else
+  if disk error = 5 then
+    print "NO DRIVE ANSWERS: PUT A DISK IN DRIVE 8"
+    end
+  end if
+  // no table yet: start one
+  for i = 0 to 4
+    scores(i) = (5 - i) * 100
+  next
+  print "A NEW TABLE"
+end if
+
+// a new score goes in its place, the lower ones move down
+score = random(1, 600)
+print "YOUR SCORE: "; score
+place = 5
+for i = 4 to 0 step -1
+  if score > scores(i) then place = i
+next
+if place < 5 then
+  for i = 4 to place + 1 step -1
+    scores(i) = scores(i - 1)
+  next
+  scores(place) = score
+  print "THAT'S PLACE "; place + 1; "!"
+end if
+
+print
+for i = 0 to 4
+  print i + 1; ". "; scores(i)
+next
+
+save "scores" from address of scores length size of scores
+print
+print "SAVED: "; disk message$
+print
+directory

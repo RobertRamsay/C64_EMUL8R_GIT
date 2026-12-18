@@ -50,7 +50,18 @@ export interface CompileResult {
   moveTo?: number;
   /** included files that sit at fixed addresses (character sets, tunes) */
   blobs?: { from: number; to: number; what: string }[];
+  /** "breakpoint" lines: the emulator's debugger stops at these addresses */
+  breakpoints?: { addr: number; line: number; script?: number }[];
+  /** "watch" variables, for the debugger's watch list */
+  watches?: { name: string; addr: number; size: 1 | 2 }[];
+  /** "debug print": when the CPU reaches `at`, Y says which value A/X is (see DebugItem) */
+  debug?: { at: number; items: DebugItem[]; sites: DebugSite[] };
 }
+
+/** a value "debug print" passes: a number (A/X), a text (A/X = its buffer) or the end of the line */
+export interface DebugItem { site: number; kind: 'num' | 'text' | 'end' }
+/** one debug print: its line and what it shows (fixed text, or the next value) */
+export interface DebugSite { line: number; script?: number; parts: ({ text: string } | { value: true })[] }
 
 const ORG = 0x0801;
 const START = 0x080d; // after "10 SYS2061"
@@ -164,6 +175,11 @@ class Gen {
   /** included files at fixed addresses (tunes, character sets) */
   private blobs: { from: number; bytes: Uint8Array; what: string }[] = [];
   private usesTune = false;
+  /** debugging: breakpoints and watches (labels until linked), debug print values */
+  private bps: { label: string; line: number }[] = [];
+  private watchList: { name: string; label: string; off: number; size: 1 | 2 }[] = [];
+  private dbgItems: DebugItem[] = [];
+  private dbgSites: DebugSite[] = [];
   /** on raster: the procedures that run on raster lines */
   private rasterProcs = new Set<string>();
   /** everything that runs in raster interrupts (raster procedures and what they call) */
@@ -173,6 +189,7 @@ class Gen {
   private irqAv = false;
   private irqAll = false;
   private usesRaster = false;
+  private usesDisk = false;
   private usesMouse = false;
   /** note tables for play, emitted with the text */
   private tunes: { label: string; bytes: number[] }[] = [];
@@ -316,6 +333,9 @@ class Gen {
     return {
       prg, start: this.org, codeEnd, end, image, loaderEnd, basicOff: this.basicOff, lineMap: this.lineMap, labels, warnings: this.warnings, bitmap: this.usesBitmap,
       blobs: this.blobs.map((b) => ({ from: b.from, to: b.from + b.bytes.length, what: b.what })),
+      breakpoints: this.bps.map((b) => ({ addr: a.labels.get(b.label)!, line: b.line })),
+      watches: this.watchList.map((w) => ({ name: w.name, addr: a.labels.get(w.label)! + w.off, size: w.size })),
+      debug: this.dbgItems.length ? { at: a.labels.get('rt_dbg')!, items: this.dbgItems, sites: this.dbgSites } : undefined,
       sprites: spr && spr.to > spr.from ? { from: spr.from, to: spr.to } : undefined,
     };
   }
@@ -567,6 +587,8 @@ class Gen {
     look(this.prog.main);
     this.prog.routines.forEach((r) => look(r.body));
     const rasterUse = (body: Stmt[]) => walk(body, (s) => {
+      if (s.k === 'disk') this.usesDisk = true;
+      walkExprs(s, (e) => { if (e.k === 'call' && ['$exists', '$derr', '$dmsg$'].includes(e.name)) this.usesDisk = true; });
       if (s.k === 'onRaster') { this.usesRaster = true; this.rasterProcs.add(s.name); }
       if (s.k === 'stopRaster') this.usesRaster = true;
       walkExprs(s, (e) => { if (e.k === 'call' && e.name.startsWith('$mouse')) this.usesMouse = true; });
@@ -666,6 +688,7 @@ class Gen {
         case 'cmd': return okCmd.has(s.op) ? null : s.op === 'reverse' ? 'print' : 'draw on the bitmap';
         case 'spriteSet': return s.prop === 'speedx' || s.prop === 'speedy' ? 'set a sprite\'s speed' : null;
         case 'assign': return s.target.name.endsWith('$') ? 'use text' : null;
+        case 'disk': return 'use the disk';
       }
       return null;
     };
@@ -675,10 +698,12 @@ class Gen {
         const no = why(s);
         if (no) this.err(`"${n}" runs on a raster line, so it can't ${no}. Keep raster procedures short: colours, scrolling, sprite places, pokes`, s);
         walkExprs(s, (e) => {
+          if (s.k === 'debugPrint' && e.k === 'str') return;
           const bad = e.k === 'str' || (e.k === 'var' && e.name.endsWith('$')) ? 'use text'
             : e.k === 'key' ? 'read the keyboard (key)'
             : e.k === 'call' && (TEXT_BUILTINS.has(e.name) || ['len', 'val', 'asc', 'instr'].includes(e.name)) ? 'use text'
-            : e.k === 'call' && e.name === 'point' ? 'read the bitmap' : null;
+            : e.k === 'call' && e.name === 'point' ? 'read the bitmap'
+            : e.k === 'call' && ['$exists', '$derr', '$dmsg$'].includes(e.name) ? 'use the disk' : null;
           if (bad) this.err(`"${n}" runs on a raster line, so it can't ${bad}`, e);
         });
       });
@@ -735,6 +760,7 @@ class Gen {
       a.op('LDA', 'imm', 160); a.op('STA', 'abs', 'rt_mx'); a.op('LDA', 'imm', 100); a.op('STA', 'abs', 'rt_my');
       a.op('LDA', 'imm', 0x40); a.op('STA', 'abs', 'rt_msel');
     }
+    if (this.usesDisk) { a.bss('rt_dev', 1); a.op('LDA', 'imm', 8); a.op('STA', 'abs', 'rt_dev'); }
     if (this.usesIrq) a.op('JSR', 'abs', this.use('irqon'));
   }
 
@@ -746,6 +772,39 @@ class Gen {
    * frame entry, which goes on to the frame work below. A procedure that took long enough for the
    * next entry's line to go by runs that one straight away rather than missing it.
    */
+  /** load, save, directory, disk device */
+  private diskStmt(s: Stmt & { k: 'disk' }): void {
+    const a = this.a;
+    const named = (fn: () => void) => {
+      this.needText(s.name!);
+      const src = this.textSource(s.name!);
+      this.setPtr(T1, src.label); fn();
+      if (src.temp) this.release();
+    };
+    switch (s.op) {
+      case 'device': {
+        const v = foldConst(s.args[0]);
+        if (v !== undefined && (v < 8 || v > 30)) this.err('Drives are numbered 8 to 30 (8 is the usual one)', s.args[0]);
+        this.ev(s.args[0]); a.op('STA', 'abs', 'rt_dev');
+        return;
+      }
+      case 'directory': this.jsr('ddir'); return;
+      case 'load': {
+        const to = s.args[0] ? foldConst(s.args[0]) : undefined;
+        if (to !== undefined && to < 0x0400) this.warnings.push(new UBError(`Loading to ${hex4(to & 0xffff)}: below $0400 are the C64's own work areas`, s.line, s.col));
+        if (s.args[0]) this.toArgs(s.args);
+        a.bss('rt_av', 12);
+        a.op('LDA', 'imm', s.args[0] ? 1 : 0); a.op('STA', 'abs', { l: 'rt_av', off: 2 });
+        named(() => this.jsr('dload'));
+        return;
+      }
+      case 'save':
+        this.toArgs(s.args);
+        named(() => this.jsr('dsave'));
+        return;
+    }
+  }
+
   private irqTap(name: string, mode: string, arg?: Operand): void {
     const label = typeof arg === 'string' ? arg : typeof arg === 'object' ? arg.l : undefined;
     if (name === 'JSR') {
@@ -928,6 +987,9 @@ class Gen {
               this.ev(args[2]); a.op('STA', 'zp', T4); a.op('STX', 'zp', T4 + 1);
               this.setPtr(T0, dst); a.op('LDA', 'zp', T4); a.op('LDX', 'zp', T4 + 1); this.jsr('tleft');
             }
+            return;
+          case '$dmsg$':
+            this.jsr('dstatus'); this.copyText('rt_dmsg', dst);
             return;
           case 'str$':
             if (isText(args[0])) this.err('str$ turns a number into text; this is text already', args[0]);
@@ -1199,7 +1261,8 @@ class Gen {
     const num = (v: number): Expr => ({ line: e.line, col: e.col, k: 'num', v });
     const bin = (op: string, l: Expr, r: Expr): Expr => ({ line: e.line, col: e.col, k: 'bin', op, l, r });
     const rnd = (n: Expr): Expr => ({ line: e.line, col: e.col, k: 'call', name: 'rnd', args: [n] });
-    const textArgs = new Set(['len', 'val', 'asc', 'instr', '$cmp', 'choose', '$address', '$size']);
+    const textArgs = new Set(['len', 'val', 'asc', 'instr', '$cmp', 'choose', '$address', '$size', '$exists']);
+    if (e.name === '$dmsg$') this.err('disk message$ is text: print it, or keep it in a text variable (m$ = disk message$)', e);
     if (TEXT_BUILTINS.has(e.name) || (e.name === 'choose' && isText(e))) this.err(`"${e.name}" gives text, but a number is needed here`, e);
     if (!textArgs.has(e.name) && !this.routines.has(e.name)) {
       for (const x of args) if (isText(x)) this.err('This is text, but a number is needed here. val(…) reads a number from text', x);
@@ -1252,6 +1315,16 @@ class Gen {
         this.release(Number(x.temp) + Number(y.temp));
         return;
       }
+      case '$exists': {
+        this.needText(args[0]);
+        const src = this.textSource(args[0]);
+        this.setPtr(T1, src.label); this.jsr('dexists');
+        if (src.temp) this.release();
+        return;
+      }
+      case '$derr': this.jsr('dstatus'); a.op('LDA', 'abs', 'rt_dcode'); a.op('LDX', 'imm', 0); return;
+      case '$reusize': this.jsr('reusize'); return;
+      case '$isult': this.jsr('isult'); return;
       case '$mousex': case '$mousey': {
         const v = e.name === '$mousex' ? 'rt_mx' : 'rt_my';
         a.op('PHP'); a.op('SEI'); a.op('LDA', 'abs', v); a.op('LDX', 'abs', { l: v, off: 1 }); a.op('PLP');
@@ -1661,6 +1734,57 @@ class Gen {
         this.jsr('rsplit');
         return;
       }
+      case 'disk': return this.diskStmt(s);
+      case 'reu': {
+        const c = foldConst(s.args[1]);
+        if (c !== undefined && (c < 0 || c > 255)) this.err('REU banks go from 0 to 255 (64 KB each: 256 make 16 MB)', s.args[1]);
+        this.toArgs(s.args);
+        a.op('LDA', 'imm', { store: 0x90, fetch: 0x91, swap: 0x92 }[s.op]); this.jsr('reudma');
+        return;
+      }
+      case 'breakpoint': {
+        const l = a.fresh('bp');
+        a.label(l);
+        this.bps.push({ label: l, line: s.line });
+        return;
+      }
+      case 'watch':
+        for (const t of s.targets) {
+          if (t.name.endsWith('$')) this.err('watch shows numbers: for text, use debug print', t);
+          if (t.idx) {
+            const arr = this.arrays.get(t.name);
+            if (!arr) this.err(`There's no list called "${t.name}"`, t);
+            const ix = t.idx.map((x) => foldConst(x));
+            if (ix.some((x) => x === undefined) || ix.length !== arr.dims.length) this.err('watch needs fixed places in a list, like watch scores(3)', t);
+            let off = 0;
+            ix.forEach((x, i) => { if (x! < 0 || x! > arr.dims[i]) this.err(`${x} is outside "${t.name}"`, t); off = off * (arr.dims[i] + 1) + x!; });
+            this.watchList.push({ name: `${t.name}(${ix.join(', ')})`, label: arr.label, off: off * 2, size: 2 });
+          } else this.watchList.push({ name: t.name, label: this.varLabel(t.name, t, false), off: 0, size: 2 });
+        }
+        return;
+      case 'debugPrint': {
+        const site = this.dbgSites.length;
+        const parts: DebugSite['parts'] = [];
+        this.dbgSites.push({ line: s.line, parts });
+        const item = (kind: DebugItem['kind']) => {
+          if (this.dbgItems.length >= 256) this.err('Too many debug print values (up to 256 in a program)', s);
+          a.op('LDY', 'imm', this.dbgItems.length); this.jsr('dbg');
+          this.dbgItems.push({ site, kind });
+        };
+        for (const it of s.items) {
+          if ('sep' in it) { if (it.sep === ',') parts.push({ text: ' ' }); continue; }
+          if (it.e.k === 'str') { parts.push({ text: it.e.v }); continue; }
+          parts.push({ value: true });
+          if (isText(it.e)) {
+            const src = this.textSource(it.e);
+            a.op('LDA', 'imm', { l: src.label, part: 'lo' }); a.op('LDX', 'imm', { l: src.label, part: 'hi' });
+            item('text');
+            if (src.temp) this.release();
+          } else { this.ev(it.e); item('num'); }
+        }
+        item('end');
+        return;
+      }
       case 'stopRaster': {
         if (!s.name) { this.jsr('rstopall'); return; }
         const info = this.routines.get(s.name)!;
@@ -1806,6 +1930,18 @@ class Gen {
         return;
       case 'copy': case 'fillmem': this.toArgs(s.args); this.jsr(s.op); return;
       case 'mousePort': a.op('LDA', 'imm', c(0) === 2 ? 0x80 : 0x40); a.op('STA', 'abs', 'rt_msel'); return;
+      case 'speed': {
+        const v = c(0);
+        if (v !== undefined && (v < 1 || v > 64)) this.err('The Ultimate 64 runs at 1 to 64 MHz (1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48 or 64)', s.args[0]);
+        this.ev(s.args[0]); this.jsr('tspeed');
+        return;
+      }
+      case 'badlines':
+        // $D031 bit 7 set: the CPU doesn't wait for the VIC-II's badlines
+        a.op('LDA', 'abs', 0xd031);
+        if (c(0)) a.op('AND', 'imm', 0x7f); else a.op('ORA', 'imm', 0x80);
+        a.op('STA', 'abs', 0xd031);
+        return;
       case 'sys': {
         const at = c(0);
         if (at !== undefined) { a.op('JSR', 'abs', at & 0xffff); return; }
@@ -2217,6 +2353,10 @@ function exprsOf(s: Stmt): Expr[] {
     case 'cmd': return s.args;
     case 'input': return s.target.idx ?? [];
     case 'onRaster': return [s.at];
+    case 'disk': return [...(s.name ? [s.name] : []), ...s.args];
+    case 'reu': return s.args;
+    case 'debugPrint': return s.items.flatMap((i) => ('e' in i ? [i.e] : []));
+    case 'watch': return s.targets.flatMap((t) => t.idx ?? []);
   }
   return [];
 }

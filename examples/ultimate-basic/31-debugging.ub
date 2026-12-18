@@ -1,0 +1,31 @@
+// 31 DEBUGGING: SEE INSIDE A RUNNING PROGRAM
+//
+// These work in the emulator; on a real C64 they do nothing at all.
+//   debug print ...   values go to the Debug print box under the editor
+//                     (with the line number), not onto the C64's screen
+//   watch name        the variable goes in the debugger's watch list
+//   breakpoint        the program stops here and the debugger opens on
+//                     this line: look around, then F9 carries on
+//
+// This program has a mistake: the ball should bounce at the edges of
+// row 12, but at the right it pops onto the next row for a moment.
+// Run it and read the Debug print box: which x does it reach?
+
+watch x, dx
+
+cls
+x = 10
+dx = 1
+for frame = 1 to 120
+  print at x, 12, " ";
+  x = x + dx
+  // the mistake: it should be "if x >= 39 or x <= 0"
+  if x > 39 or x <= 0 then dx = -dx
+  debug print "frame "; frame; ": x = "; x; ", dx = "; dx
+  print at x, 12, "O";
+  wait frames 2
+next
+
+// stop here to look at x and dx in the debugger
+breakpoint
+print at 0, 20, "X REACHED 40: ONE STEP TOO FAR"

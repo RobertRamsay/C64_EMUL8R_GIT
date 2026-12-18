@@ -1,0 +1,50 @@
+// 30 ULTIMATE 64: TURBO SPEED AND THE REU
+//
+// An Ultimate 64 can run much faster than a C64 and has up to 16 MB of
+// REU (RAM Expansion Unit) memory beside the C64's 64 KB.
+//   speed 48               run at 48 MHz (speed 1: a normal C64)
+//   badlines off           no pauses for the VIC-II at turbo speed
+//   reu store / fetch / swap   move memory to and from the REU, fast
+//   reu size, is ultimate  what this machine has
+// In the emulator: Ultimate > Ultimate 64 mode (it asks by itself when
+// a program uses these). On a normal C64 speed does nothing.
+
+cls
+if is ultimate then print "AN ULTIMATE 64" else print "A NORMAL C64"
+print "REU: "; reu size * 64; " KB"
+print
+
+// count for one second at 1 MHz, then at 48 MHz
+speed 1
+n = 0
+reset timer
+while timer < 50
+  n = n + 1
+end while
+print "1 MHZ:  "; n; " COUNTS A SECOND"
+
+speed 48
+badlines off
+n = 0
+reset timer
+while timer < 50
+  n = n + 1
+  if n > 30000 then exit
+end while
+print "48 MHZ: "; n; " COUNTS A SECOND"
+speed 1
+badlines on
+
+if reu size = 0 then end
+// keep the screen in the REU, clear it, then bring it back
+print
+print "THE SCREEN GOES INTO THE REU..."
+wait 1 seconds
+reu store 1024 to 0, 0 length 1000
+reu store 55296 to 0, 1000 length 1000
+cls
+print "...CLEARED. PRESS A KEY TO FETCH IT BACK"
+wait key
+reu fetch 0, 0 to 1024 length 1000
+reu fetch 0, 1000 to 55296 length 1000
+print at 0, 20, "BACK FROM THE REU!"
