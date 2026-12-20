@@ -48,19 +48,39 @@ export function unzip(z: Uint8Array, want?: (name: string) => boolean): ArchiveF
 const isJunk = (n: string) => /(^|\/)(__MACOSX\/|\._|\.DS_Store$|Thumbs\.db$)/i.test(n);
 const isMediaName = (n: string) => /\.(prg|p00|d64|g64|t64|tap|crt|sid|bin|reu|c64s)$/i.test(n);
 
-/** the C64 media files in a .zip / .7z (by name, and anything else the loaders recognise), in name order */
-export function unpackArchive(data: Uint8Array): ArchiveFile[] {
+/** Every non-junk, non-empty file in a .zip / .7z, in name order. */
+export function unpackArchiveAll(data: Uint8Array): ArchiveFile[] {
   let files: ArchiveFile[];
   if (isSevenZip(data)) {
     files = unpackSevenZip(data).filter((f) => f.data).map((f) => ({ name: f.path, data: f.data! }));
   } else {
     files = unzip(data, (n) => !isJunk(n));
   }
-  files = files.filter((f) => !isJunk(f.name) && f.data.length && (isMediaName(f.name) || detectMedia(f.name, f.data) !== 'unknown'));
-  return files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  return files
+    .filter((f) => !isJunk(f.name) && f.data.length)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+/** Keep only C64 media files from an unpacked file list. */
+export function filterMediaFiles(files: ArchiveFile[]): ArchiveFile[] {
+  return files.filter((f) => isMediaName(f.name) || detectMedia(f.name, f.data) !== 'unknown');
+}
+
+/** the C64 media files in a .zip / .7z (by name, and anything else the loaders recognise), in name order */
+export function unpackArchive(data: Uint8Array): ArchiveFile[] {
+  return filterMediaFiles(unpackArchiveAll(data));
 }
 
 export const shortName = (n: string) => n.split('/').pop() ?? n;
+export const archiveDir = (n: string) => { const i = n.lastIndexOf('/'); return i < 0 ? '' : n.slice(0, i); };
+
+/** Find an Ultimate .cfg file next to `mainName` (matching stem first, else a single .cfg in that folder). */
+export function findArchiveCfg(files: ArchiveFile[], mainName: string): ArchiveFile | null {
+  const dir = archiveDir(mainName).toLowerCase();
+  const stem = shortName(mainName).replace(/\.[^.]+$/, '').toLowerCase();
+  const cfgs = files.filter((f) => archiveDir(f.name).toLowerCase() === dir && /\.cfg$/i.test(f.name));
+  return cfgs.find((f) => shortName(f.name).replace(/\.[^.]+$/, '').toLowerCase() === stem) ?? (cfgs.length === 1 ? cfgs[0] : null);
+}
 
 /** How an archive is started: the file to run, the disks that go with it, an REU image to load first */
 export interface ArchivePlan {

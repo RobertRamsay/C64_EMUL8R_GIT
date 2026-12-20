@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inflateRaw } from '../src/core/inflate';
-import { isArchive, planArchive, shortName, unpackArchive } from '../src/core/archive';
+import { findArchiveCfg, isArchive, planArchive, shortName, unpackArchive, unpackArchiveAll } from '../src/core/archive';
 import { crc32 } from '../src/core/sevenzip';
 
 let fails = 0;
@@ -115,6 +115,18 @@ if (sevenZip) {
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 } else console.log('skip 7z (no 7-Zip installed)');
+
+const cfgBytes = new TextEncoder().encode('REU Size=16 MB\n');
+const u64Bytes = new Uint8Array([0x46, 0x55, 0x36, 0x34]);
+const ultZip = makeZip([
+  { name: 'GAME/game.prg', data: prg, deflate: false },
+  { name: 'GAME/game.u64', data: u64Bytes, deflate: true },
+  { name: 'GAME/game.cfg', data: cfgBytes, deflate: true },
+  { name: 'GAME/README.txt', data: readme, deflate: true },
+]);
+const ultAll = unpackArchiveAll(ultZip);
+const ultPlan = planArchive(unpackArchive(ultZip));
+check(ultAll.length === 4 && ultPlan?.main.name === 'GAME/game.prg' && findArchiveCfg(ultAll, ultPlan.main.name)?.name === 'GAME/game.cfg', 'unpackArchiveAll keeps .u64/.cfg and findArchiveCfg matches .cfg');
 
 console.log(fails ? `${fails} FAILED` : 'archive tests passed');
 process.exit(fails ? 1 : 0);

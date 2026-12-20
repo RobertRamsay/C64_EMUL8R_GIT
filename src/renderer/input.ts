@@ -28,10 +28,13 @@ export class InputManager {
   // ---- 1351 mouse: host mouse motion (while captured) moves its counters, left = fire, right = up
   private mouseFx = 0; private mouseFy = 0;
 
+  /** temporary session override (e.g. from an Ultimate .cfg Mouse Mode=Mouse), not saved */
+  mousePortOverride: 0 | 1 | 2 = 0;
+
   /** The control port the mouse is plugged into (0 = none). */
   get mousePort(): 0 | 1 | 2 {
     const p = this.settings.input.ports;
-    return p[1].includes('mouse') ? 1 : p[2].includes('mouse') ? 2 : 0;
+    return p[1].includes('mouse') ? 1 : p[2].includes('mouse') ? 2 : this.mousePortOverride;
   }
 
   /** The control port the paddles are plugged into (0 = none). */
@@ -228,6 +231,7 @@ export class InputManager {
         v |= this.devState.get(d) ?? 0;
         if (this.autofireDev.has(d) && this.autofirePhase()) v |= 16;
       }
+      if (this.mousePortOverride === p && !ports[p].includes('mouse')) v |= this.devState.get('mouse') ?? 0;
       return v & 0x1f;
     };
     this.c64.joy1 = portVal(1);

@@ -4,6 +4,7 @@
 
 import type { App } from '../app';
 import { D64, DirEntry } from '../../core/d64';
+import { ARCHIVE_EXTENSIONS } from '../../core/archive';
 import { MEDIA_EXTENSIONS, detectMedia } from '../../core/loaders';
 import { toast } from './dom';
 
@@ -65,7 +66,10 @@ export class UltimateMenu {
           ...this.inDisk.d64.directory().map((e) => ({ name: e.nameStr, isDir: false, size: e.blocks, kind: e.typeStr, entry: e }))];
       } else {
         const list: { name: string; isDir: boolean; size: number }[] = await window.host.listDir(this.path);
-        const files = list.filter((f) => f.isDir || MEDIA_EXTENSIONS.includes(f.name.toLowerCase().split('.').pop() ?? ''));
+        const files = list.filter((f) => {
+          const ext = f.name.toLowerCase().split('.').pop() ?? '';
+          return f.isDir || MEDIA_EXTENSIONS.includes(ext) || ARCHIVE_EXTENSIONS.includes(ext);
+        });
         files.sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })));
         this.items = [{ name: '..', isDir: true, size: 0, kind: 'up' }, ...files.map((f) => ({ ...f, kind: f.isDir ? 'DIR' : (f.name.split('.').pop() ?? '').toUpperCase() }))];
       }

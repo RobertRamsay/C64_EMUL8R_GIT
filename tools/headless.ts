@@ -25,6 +25,7 @@ import { engineInfo, chromiumYear } from '../src/renderer/perf';
 import { mergePads } from '../src/renderer/nativePads';
 import { isMovedOnly, findActors } from '../src/core/framediff';
 import { codeOverlap, immediateSource, parseColour, resolveField, rowsToSprite, spriteRows } from '../src/core/inspect';
+import { MemoryUciFs, parseUltimateCfg } from '../src/core/uci';
 
 const candidates = [
   process.env.C64_ROMS,
@@ -1038,7 +1039,91 @@ async function testTextMonitor(): Promise<void> {
   check('native joysticks merge into the gamepad list without duplicates', ok && ids, JSON.stringify(merged.map((p) => p?.id)));
 }
 
-testTextMonitor().then(() => {
+async function testUciDos(): Promise<void> {
+  const c = machine(false);
+  c.applyConfig({ reuSize: 512, uci: true });
+  const fs = new MemoryUciFs();
+  const payload = new Uint8Array(700).map((_, i) => (i * 7 + 3) & 0xff);
+  fs.addFile('/sub/data.u64', payload);
+  fs.homeDir = '/sub';
+  c.uci.setFs(fs);
+
+  const call = (bytes: number[]) => {
+    const packets: { resp: number[]; stat: string }[] = [];
+    for (const b of bytes) c.uci.write(0xdf1d, b);
+    c.uci.write(0xdf1c, 0x01); // PUSH_CMD
+    for (;;) {
+      const st = c.uci.read(0xdf1c);
+      const resp: number[] = [];
+      const stat: number[] = [];
+      while (c.uci.read(0xdf1c) & 0x80) resp.push(c.uci.read(0xdf1e));
+      while (c.uci.read(0xdf1c) & 0x40) stat.push(c.uci.read(0xdf1f));
+      packets.push({ resp, stat: String.fromCharCode(...stat) });
+      c.uci.write(0xdf1c, 0x02); // DATA_ACC
+      if ((st & 0x30) !== 0x30) break;
+    }
+    return packets;
+  };
+  const str = (s: string) => Array.from(s).map((ch) => ch.charCodeAt(0));
+
+  // GET_PATH, CD /, OPEN_DIR + READ_DIR multi-packet, CD sub, OPEN_FILE + LOAD_REU + READ_DATA (>512) + SAVE_REU
+  const p0 = call([1, 0x12]);
+  check('UCI DOS: initial cwd is homeDir', p0[0].stat === '00,OK' && String.fromCharCode(...p0[0].resp) === '/sub');
+  check('UCI DOS: CD / and OPEN_DIR + READ_DIR',
+    call([1, 0x11, 0x2f])[0].stat === '00,OK' &&
+    call([1, 0x13])[0].stat === '00,OK' &&
+    call([1, 0x14]).some((p) => p.resp[0] === 0x10 && String.fromCharCode(...p.resp.slice(1)) === 'sub'));
+
+  check('UCI DOS: CD sub + OPEN_FILE + LOAD_REU',
+    call([1, 0x11, ...str('sub')])[0].stat === '00,OK' &&
+    call([1, 0x02, 0x01, ...str('data.u64')])[0].stat === '00,OK' &&
+    call([1, 0x21, 0x00, 0x01, 0, 0, 100, 0, 0, 0])[0].stat === '00,OK' &&
+    c.reu!.ram[0x100] === payload[0] && c.reu!.ram[0x100 + 99] === payload[99]);
+
+  // Seek back to 0 and READ_DATA 700 bytes -> 2 packets (512 + 188)
+  call([1, 0x06, 0, 0, 0, 0]);
+  const rd = call([1, 0x04, 700 & 0xff, 700 >> 8]);
+  const rdAll = rd.flatMap((p) => p.resp);
+  check('UCI DOS: READ_DATA splits >512 bytes across DATA_MORE packets',
+    rd.length === 2 && rd[0].resp.length === 512 && rd[1].resp.length === 188 && rd[1].stat === '00,OK' &&
+    rdAll.every((v, i) => v === payload[i]));
+  call([1, 0x03]); // CLOSE_FILE
+
+  // SAVE_REU writes back to file and persists on CLOSE_FILE
+  call([1, 0x02, 0x0a, ...str('save.sta')]);
+  call([1, 0x22, 0x00, 0x01, 0, 0, 64, 0, 0, 0]);
+  call([1, 0x03]);
+  const saved = fs.getFileSync('/sub/save.sta');
+  check('UCI DOS: SAVE_REU writes file on close',
+    saved !== null && saved !== 'unloaded' && saved.data.length === 64 && saved.data[0] === payload[0] && saved.data[63] === payload[63]);
+
+  // Async host hook enters state=1 (BUSY) and transitions to state=2 once resolved
+  const remote = new Uint8Array([9, 8, 7, 6]);
+  const asyncFs = new MemoryUciFs({
+    listDir: async () => [{ name: 'async.u64', isDir: false, size: 4 }],
+    readFile: async (p) => (p === '/async.u64' ? remote : null),
+  });
+  c.uci.setFs(asyncFs);
+  for (const b of [1, 0x02, 0x01, ...str('async.u64')]) c.uci.write(0xdf1d, b);
+  c.uci.write(0xdf1c, 0x01);
+  const busyState = c.uci.read(0xdf1c) & 0x30;
+  await new Promise((r) => setTimeout(r, 20));
+  const doneState = c.uci.read(0xdf1c) & 0x30;
+  const openStat: number[] = [];
+  while (c.uci.read(0xdf1c) & 0x40) openStat.push(c.uci.read(0xdf1f));
+  c.uci.write(0xdf1c, 0x02);
+  const rdAsync = call([1, 0x04, 4, 0]);
+  check('UCI DOS: async host read sets BUSY then DATA_LAST',
+    busyState === 0x10 && doneState === 0x20 && String.fromCharCode(...openStat) === '00,OK' && rdAsync[0].resp.join() === '9,8,7,6');
+
+  // parseUltimateCfg
+  const cfg = parseUltimateCfg('[C64 and Cartridge Settings]\nRAM Expansion Unit=Enabled\nREU Size=16 MB\nCommand Interface=Enabled\nMap Ultimate Audio $DF20-DFFF=Enabled\n[U64 Specific Settings]\nTurbo Control=U64 Turbo Registers\nSystem Mode=PAL\nMouse Mode=Mouse\n');
+  check('parseUltimateCfg parses Ultimate 64 .cfg settings',
+    cfg.machine.reuSize === 16384 && cfg.machine.uci === true && cfg.machine.ultimateAudio === true &&
+    cfg.machine.turboControl === 'registers' && cfg.machine.video === 'PAL' && cfg.mousePort === 1);
+}
+
+testTextMonitor().then(testUciDos).then(() => {
   if (process.argv.includes('--dump')) writeFileSync('screen.txt', '');
   console.log(failures ? `${failures} test(s) failed` : 'all tests passed');
   process.exit(failures ? 1 : 0);

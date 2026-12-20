@@ -12,7 +12,8 @@ import { engineInfo, slowExplanation, type EngineInfo } from './perf';
 import { c64uSend, C64uError } from './c64u';
 import { attachMedia, detectMedia, loadReuImage, parseSid, reuCompanion, siblingReu, startSid, SidInfo, MEDIA_EXTENSIONS } from '../core/loaders';
 import { D64 } from '../core/d64';
-import { isArchive, planArchive, shortName, unpackArchive, type ArchiveFile } from '../core/archive';
+import { archiveDir, filterMediaFiles, findArchiveCfg, isArchive, planArchive, shortName, unpackArchiveAll, type ArchiveFile } from '../core/archive';
+import { MemoryUciFs, normUciPath, parseUltimateCfg, type UltimateCfgOverride } from '../core/uci';
 import { parseLabels } from '../core/monitor';
 import { BinaryMonitor } from '../core/binmon';
 import { deserializeState, serializeState } from '../core/snapshot';
@@ -594,11 +595,24 @@ export class App {
     window.addEventListener('dragover', (e) => e.preventDefault());
     window.addEventListener('drop', async (e) => {
       e.preventDefault(); dragDepth = 0; drop.hidden = true;
-      const f = e.dataTransfer?.files[0];
-      if (!f) return;
-      const data = new Uint8Array(await f.arrayBuffer());
-      const path = window.host.pathForFile(f);
-      this.attach(f.name, data, !e.shiftKey, path);
+      const list = Array.from(e.dataTransfer?.files ?? []);
+      if (!list.length) return;
+      const autostart = !e.shiftKey;
+      if (list.length === 1) {
+        const f = list[0];
+        const path = window.host.pathForFile(f);
+        if (path && await this.tryOpenDir(path, autostart)) return;
+        const data = new Uint8Array(await f.arrayBuffer());
+        await this.attach(f.name, data, autostart, path);
+        return;
+      }
+      // Multiple files dropped together (e.g. Ctrl+A in an unzipped game folder): pick the runnable one
+      const items = await Promise.all(list.map(async (f) => ({
+        name: f.name, path: window.host.pathForFile(f), data: new Uint8Array(await f.arrayBuffer()),
+      })));
+      const plan = planArchive(filterMediaFiles(items));
+      const pick = (plan && items.find((i) => i.name === plan.main.name)) ?? items[0];
+      await this.attach(pick.name, pick.data, autostart, pick.path);
     });
   }
 
@@ -661,7 +675,7 @@ export class App {
   async openDialog(autostart: boolean, filters?: { name: string; extensions: string[] }[]): Promise<void> {
     const f = await window.host.openFile({ filters, defaultPath: this.settings.ui.lastDir || undefined });
     if (!f) return;
-    this.attach(f.name, f.data, autostart, f.path);
+    await this.attach(f.name, f.data, autostart, f.path);
   }
 
   /** Options from the command line or a second launch (VICE-style or our own). */
@@ -671,9 +685,11 @@ export class App {
     if (a.file) this.launchDirect = a.debugStart ? { path: a.file, direct: a.entry ?? 'auto' } : null;
     if (a.binmon) await this.startBinaryMonitor(a.binmonAddress);
     // session overrides: they apply until settings are changed, and are not saved
-    if (a.reu !== undefined) this.c64.applyConfig({ reuSize: a.reu });
-    if (a.sid2 !== undefined) this.c64.applyConfig({ sid2Address: a.sid2 });
-    if (a.ultimateAudio) this.c64.applyConfig({ ultimateAudio: true });
+    this.cliOverrides = {};
+    if (a.reu !== undefined) this.cliOverrides.reuSize = a.reu;
+    if (a.sid2 !== undefined) this.cliOverrides.sid2Address = a.sid2;
+    if (a.ultimateAudio) this.cliOverrides.ultimateAudio = true;
+    if (Object.keys(this.cliOverrides).length) this.c64.applyConfig(this.cliOverrides);
     if (a.reuImage) {
       try {
         loadReuImage(this.c64, await window.host.readFile(a.reuImage));
@@ -687,9 +703,33 @@ export class App {
 
   async openPath(path: string, autostart: boolean): Promise<void> {
     try {
+      if (await this.tryOpenDir(path, autostart)) return;
       const data: Uint8Array = await window.host.readFile(path);
-      this.attach(path.split(/[\\/]/).pop() ?? path, data, autostart, path);
+      await this.attach(path.split(/[\\/]/).pop() ?? path, data, autostart, path);
     } catch (e) { toast('Cannot open ' + path + ': ' + (e as Error).message, true); }
+  }
+
+  /** If `path` is a folder (e.g. dragged onto the window), pick and start the C64 program inside it. */
+  private async tryOpenDir(path: string, autostart: boolean): Promise<boolean> {
+    let entries: { name: string; isDir: boolean; size: number }[];
+    try { entries = await window.host.listDir(path); } catch { return false; }
+    const sep = path.includes('\\') ? '\\' : '/';
+    const candidates: ArchiveFile[] = [];
+    let archivePick: { name: string; data: Uint8Array } | null = null;
+    for (const e of entries) {
+      if (e.isDir) continue;
+      if (!/\.(prg|p00|d64|g64|t64|tap|crt|sid|bin|c64s|reu|zip|7z)$/i.test(e.name)) continue;
+      try {
+        const data = await window.host.readFile(path + sep + e.name);
+        if (isArchive(data)) { if (!archivePick) archivePick = { name: e.name, data }; }
+        else candidates.push({ name: e.name, data });
+      } catch { /* skip unreadable */ }
+    }
+    const plan = planArchive(filterMediaFiles(candidates));
+    const pick = plan ? plan.main : archivePick;
+    if (!pick) { toast(`${path.split(/[\\/]/).pop() ?? path} holds no C64 program, disk, tape or cartridge`, true, 5000); return true; }
+    await this.attach(pick.name, pick.data, autostart, path + sep + pick.name);
+    return true;
   }
 
   /** -debugstart / -entry from the command line, for the file it named */
@@ -815,9 +855,72 @@ export class App {
     } catch (e) { toast('Cannot read REU image: ' + (e as Error).message, true); }
   }
 
-  attach(name: string, data: Uint8Array, autostart: boolean, path?: string, fromArchive?: ArchiveSource): void {
+  private cliOverrides: Partial<Settings['machine']> = {};
+  private sessionCfg: UltimateCfgOverride | null = null;
+
+  private applySessionCfg(cfg: UltimateCfgOverride | null): void {
+    const had = this.sessionCfg;
+    this.sessionCfg = cfg;
+    this.input.mousePortOverride = cfg?.mousePort ?? 0;
+    // no .cfg now or before: leave the machine as it is (an REU image loaded for this program stays in)
+    if (!cfg && !had) return;
+    const prevVideo = this.c64.config.video;
+    const next: Partial<Settings['machine']> = { ...this.settings.machine, ...this.cliOverrides, ...(cfg?.machine ?? {}) };
+    // an REU image already loaded keeps the REU it needs
+    const reu = this.c64.reu;
+    if (this.reuImage && reu && reu.sizeKB > (next.reuSize ?? 0)) next.reuSize = reu.sizeKB;
+    this.c64.applyConfig(next);
+    if (this.c64.config.video !== prevVideo) {
+      const m = this.c64.vic.model;
+      this.video.setGeometry(this.settings.video.border, m.visibleLines, m.firstVisibleLine);
+    }
+    this.c64.updateTraps();
+  }
+
+  private createHostUciFs(rootDir: string, sep: string): MemoryUciFs {
+    const hostPath = (uciPath: string) => {
+      const rel = uciPath.replace(/^\/+/, '');
+      return rel ? rootDir + sep + rel.split('/').join(sep) : rootDir;
+    };
+    return new MemoryUciFs({
+      listDir: async (uciPath) => {
+        try { return await window.host.listDir(hostPath(uciPath)); } catch { return null; }
+      },
+      readFile: async (uciPath) => {
+        try { return await window.host.readFile(hostPath(uciPath)); } catch { return null; }
+      },
+      writeFile: async (uciPath, fileData) => {
+        await window.host.writeFile(hostPath(uciPath), fileData);
+      },
+    });
+  }
+
+  private async prepareFolderSession(name: string, path?: string): Promise<void> {
+    if (!path) { this.applySessionCfg(null); this.c64.uci.setFs(null); return; }
+    const f = await this.folderNames(path);
+    if (!f) { this.applySessionCfg(null); this.c64.uci.setFs(null); return; }
+    const stem = name.replace(/\.[^.]+$/, '').toLowerCase();
+    const cfgs = f.names.filter((n) => /\.cfg$/i.test(n));
+    const media = f.names.filter((n) => /\.(prg|p00|d64|g64|t64|tap|crt)$/i.test(n));
+    const cfgName = cfgs.find((n) => n.replace(/\.[^.]+$/, '').toLowerCase() === stem) ?? (cfgs.length === 1 && media.length === 1 ? cfgs[0] : undefined);
+    let cfg: UltimateCfgOverride | null = null;
+    if (cfgName) {
+      try { cfg = parseUltimateCfg(await window.host.readText(f.dir + f.sep + cfgName)); } catch { /* ignore unreadable cfg */ }
+    }
+    this.applySessionCfg(cfg);
+    this.c64.uci.setFs(this.createHostUciFs(f.dir, f.sep));
+  }
+
+  async attach(name: string, data: Uint8Array, autostart: boolean, path?: string, fromArchive?: ArchiveSource): Promise<void> {
     if (!this.c64.hasRoms) { toast('Load ROMs first', true); return; }
-    if (isArchive(data)) { void this.attachArchive(name, data, autostart, path); return; }
+    if (isArchive(data)) { await this.attachArchive(name, data, autostart, path); return; }
+    if (!fromArchive && /\.(u64|cfg)$/i.test(name)) {
+      const f = path ? await this.folderNames(path) : null;
+      const prog = f && reuCompanion(name, f.names);
+      if (f && prog) { await this.openPath(f.dir + f.sep + prog, autostart); return; }
+      toast(`${name} is an Ultimate support file — open or drop the .prg or .zip instead`, true, 4500);
+      return;
+    }
     // a program starting (or a snapshot): the last Ultimate BASIC program's breakpoints and debug print go
     if (autostart || detectMedia(name, data) === 'snapshot') this.ubEditor?.dropDebug();
     try {
@@ -840,6 +943,7 @@ export class App {
         else toast(`${desc} loaded. Now start the program that uses it.`, false, 4000);
         return;
       }
+      if (!fromArchive) await this.prepareFolderSession(name, path);
       // autostarting other media removes a cartridge that would take over on reset
       if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) this.c64.attachCartridge(null);
       this.sidInfo = null;
@@ -881,8 +985,9 @@ export class App {
    * beside it, which is used instead of the archive's copy from then on.
    */
   private async attachArchive(name: string, data: Uint8Array, autostart: boolean, path?: string): Promise<void> {
-    let files: ArchiveFile[];
-    try { files = unpackArchive(data); } catch (e) { toast(`Cannot unpack ${name}: ${(e as Error).message}`, true, 5000); return; }
+    let allFiles: ArchiveFile[];
+    try { allFiles = unpackArchiveAll(data); } catch (e) { toast(`Cannot unpack ${name}: ${(e as Error).message}`, true, 5000); return; }
+    const files = filterMediaFiles(allFiles);
     const plan = planArchive(files);
     if (!plan) { toast(`${name} holds no C64 program, disk, tape or cartridge`, true, 5000); return; }
     const dir = path ? await window.host.dirname(path).catch(() => null) : null;
@@ -893,6 +998,32 @@ export class App {
       name, disks: plan.disks,
       savedPath: (disk) => (dir && /\.d64$/i.test(disk) ? `${dir}${sep}${stem}${multi ? ' - ' + disk.replace(/\.d64$/i, '') : ''} (saved).d64` : undefined),
     };
+    const cfgFile = findArchiveCfg(allFiles, plan.main.name);
+    this.applySessionCfg(cfgFile ? parseUltimateCfg(new TextDecoder().decode(cfgFile.data)) : null);
+    const savePrefix = dir ? `${dir}${sep}${stem} - ` : null;
+    const uciFs = new MemoryUciFs(savePrefix ? {
+      writeFile: async (uciPath, fileData) => {
+        const base = uciPath.split('/').pop()!;
+        await window.host.writeFile(savePrefix + base, fileData);
+      },
+    } : undefined);
+    for (const f of allFiles) uciFs.addFile('/' + f.name, f.data);
+    const home = normUciPath('/', archiveDir(plan.main.name));
+    uciFs.homeDir = home;
+    if (dir) {
+      try {
+        const list: { name: string; isDir: boolean }[] = await window.host.listDir(dir);
+        const pfx = `${stem} - `;
+        for (const e of list) {
+          if (e.isDir || !e.name.startsWith(pfx) || / \(saved\)\.d64$/i.test(e.name)) continue;
+          const savedName = e.name.slice(pfx.length);
+          if (savedName) {
+            try { uciFs.addFile(normUciPath(home, savedName), await window.host.readFile(dir + sep + e.name)); } catch { /* ignore */ }
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    this.c64.uci.setFs(uciFs);
     if (plan.reu && plan.kind !== 'reu') {
       try {
         const kb = loadReuImage(this.c64, plan.reu.data);
@@ -903,7 +1034,7 @@ export class App {
     this.archive = src;
     const main = shortName(plan.main.name);
     const isDisk = plan.kind === 'd64' || plan.kind === 'g64';
-    this.attach(main, isDisk ? await this.archiveDiskData(src, plan.main) : plan.main.data, autostart, path, src);
+    await this.attach(main, isDisk ? await this.archiveDiskData(src, plan.main) : plan.main.data, autostart, path, src);
     if (this.archive === src && files.length > 1) {
       const others = plan.disks.length > 1 ? `, ${plan.disks.length} disks (swap them from the Open menu)` : '';
       this.debugger.log(`${name}: started ${main}${others}. In it: ${files.map((f) => shortName(f.name)).join(', ')}`);
@@ -1125,7 +1256,8 @@ export class App {
     const b = document.getElementById('st-ultimate') as HTMLButtonElement | null;
     if (!b) return;
     if (!b.onclick) b.onclick = () => { if (!this.ultimateMode || b.classList.contains('warn')) this.setUltimateMode(true); else openSettings(this, 'ultimate'); };
-    const cfg = this.c64.config, use = this.c64.ultimateUse, on = this.ultimateMode;
+    const cfg = this.c64.config, use = this.c64.ultimateUse;
+    const on = this.ultimateMode || (cfg.reuSize === 16384 && cfg.uci && cfg.turboControl !== 'manual');
     const used = [use.reu && 'REU', use.turbo && 'turbo', use.uci && 'command interface', use.audio && cfg.ultimateAudio && 'Ultimate Audio'].filter(Boolean) as string[];
     const missing = [use.reu && !cfg.reuSize && 'an REU', use.turbo && cfg.turboControl === 'manual' && 'the turbo registers', use.uci && !cfg.uci && 'the command interface',
       use.audio && !cfg.ultimateAudio && 'Ultimate Audio'].filter(Boolean) as string[];
@@ -1211,6 +1343,9 @@ export class App {
    */
   setMachine(change: Partial<Settings['machine']>, restart: boolean, msg: string): void {
     Object.assign(this.settings.machine, change);
+    this.cliOverrides = {};
+    this.sessionCfg = null;
+    this.input.mousePortOverride = 0;
     this.persist();
     this.c64.applyConfig({ ...this.settings.machine });
     this.c64.updateTraps();

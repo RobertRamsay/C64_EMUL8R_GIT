@@ -1,6 +1,6 @@
 # Ultimate BASIC — design proposal
 
-Working name. Status (2026-12-17): stages 1-5 built (compiler, editor, sprites/input/sound, suggestions and reference, projects); see section 13.
+Working name. Status (2026-12-20): stages 1-6f built (compiler, editor, sprites/input/sound, suggestions and reference, projects, graphics/text/includes/raster/mouse/disk/Ultimate/samples/debugging); see section 13.
 
 A BASIC for the C64 that reads as close to plain English as possible and
 turns the hardware registers into simple words: `border C_WHITE`,

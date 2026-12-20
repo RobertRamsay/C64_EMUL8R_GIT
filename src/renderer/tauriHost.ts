@@ -96,7 +96,9 @@ if (T && !(window as unknown as { host?: HostApi }).host) {
       const path = payload.paths?.[0];
       const dt = new DataTransfer();
       if (path) {
-        const f = new File([await readFile(path)], path.split(/[\\/]/).pop() ?? path);
+        let bytes = new Uint8Array(0);
+        try { bytes = await readFile(path); } catch { /* directory drops are handled via listDir(path) */ }
+        const f = new File([bytes], path.split(/[\\/]/).pop() ?? path);
         dropPaths.set(f, path);
         dt.items.add(f);
       }
