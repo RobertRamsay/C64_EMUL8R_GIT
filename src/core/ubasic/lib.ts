@@ -15,36 +15,12 @@ procedure ub_fill(x, y, w, h, ch, col)
   next
 end procedure
 
-' line x1, y1 to x2, y2 (Bresenham: only adding and comparing)
-procedure ub_line(x1, y1, x2, y2)
-  dx = abs(x2 - x1)
-  dy = 0 - abs(y2 - y1)
-  sx = 1
-  if x1 > x2 then sx = -1
-  sy = 1
-  if y1 > y2 then sy = -1
-  e = dx + dy
-  forever
-    plot x1, y1
-    if x1 = x2 and y1 = y2 then exit
-    e2 = e + e
-    if e2 >= dy then
-      e = e + dy
-      x1 = x1 + sx
-    end if
-    if e2 <= dx then
-      e = e + dx
-      y1 = y1 + sy
-    end if
-  end forever
-end procedure
-
-' box x1, y1 to x2, y2
+' box x1, y1 to x2, y2 (line is machine code: rt_line)
 procedure ub_box(x1, y1, x2, y2)
-  ub_line x1, y1, x2, y1
-  ub_line x2, y1, x2, y2
-  ub_line x2, y2, x1, y2
-  ub_line x1, y2, x1, y1
+  line x1, y1 to x2, y1
+  line x2, y1 to x2, y2
+  line x2, y2 to x1, y2
+  line x1, y2 to x1, y1
 end procedure
 
 ' filled box x1, y1 to x2, y2
@@ -84,10 +60,10 @@ end procedure
 `;
 
 /** the library procedure behind a command */
-export const LIB_FOR: Partial<Record<CmdOp, string>> = { fill: 'ub_fill', line: 'ub_line', box: 'ub_box', fbox: 'ub_fbox', circle: 'ub_circle' };
+export const LIB_FOR: Partial<Record<CmdOp, string>> = { fill: 'ub_fill', box: 'ub_box', fbox: 'ub_fbox', circle: 'ub_circle' };
 
 /** what the machine code view calls them */
-export const LIB_NAMES: Record<string, string> = { ub_fill: 'fill (built in)', ub_line: 'line (built in)', ub_box: 'box (built in)', ub_fbox: 'filled box (built in)', ub_circle: 'circle (built in)' };
+export const LIB_NAMES: Record<string, string> = { ub_fill: 'fill (built in)', ub_box: 'box (built in)', ub_fbox: 'filled box (built in)', ub_circle: 'circle (built in)' };
 
 let parsed: Routine[] | null = null;
 

@@ -470,8 +470,10 @@ interrupts, disk, Ultimate commands, source-level debugging.
     (still the background colour), otherwise the colour RAM one is replaced.
     Plot and the screen cells are machine code (`gfx-rt.ts`); line, box, filled box, circle and
     fill are a small library written in Ultimate BASIC (`lib.ts`), compiled in only when used
-    (`ub_` names, kept out of the line map). Speed: plot about 300 cycles, a line about 600
-    cycles a pixel (a machine-code line would be a later speed-up).
+    (`ub_` names, kept out of the line map). Speed: plot about 300 cycles; `line` is
+    machine code now (rt_line, Bresenham with 16-bit values calling plot): about 440 cycles a
+    pixel, against 670 for the BASIC library version (box uses it too). A hires fast path that steps
+    the bitmap address instead of working it out for each pixel could roughly halve that again.
   - Layout: a program that would reach $2000 is built again with its code at $4000 (the
     loader moves it), and its sprite pictures go between the loader and the moved code
     (up to 30); `code at` inside $2000-$3FFF with a bitmap is refused. The memory bar shows

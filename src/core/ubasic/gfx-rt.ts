@@ -11,7 +11,10 @@
 //                byte and one from the colour RAM
 // Lines, boxes and circles are written in Ultimate BASIC (lib.ts) on top of plot.
 
-import type { Asm } from './asm';
+import type { Asm, Operand } from './asm';
+
+/** an operand `o` bytes further on (the high byte of a 16-bit value: off(x, 1)) */
+const off = (x: Operand, o: number): Operand => (typeof x === 'number' ? x + o : typeof x === 'string' ? { l: x, off: o } : { ...x, off: (x.off ?? 0) + o });
 
 const PTR = 0x57, T0 = 0xfb, T1 = 0xfd, T2 = 0x22, T3 = 0x24, T4 = 0x26;
 const CHROUT = 0xffd2;
@@ -325,6 +328,60 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
       a.op('LDA', 'abs', av(2)); a.op('BNE', 'rel', s2); a.op('DEC', 'abs', av(3)); a.label(s2); a.op('DEC', 'abs', av(2));
       a.op('JMP', 'abs', l);
       a.label(done); a.op('RTS');
+    },
+  },
+
+  /**
+   * line from (rt_av, rt_av+2) to (rt_av+4, rt_av+6), 16-bit signed: Bresenham in machine code, one
+   * rt_plot per pixel (the pen and plot mode as set). Points off the bitmap are skipped by plot.
+   */
+  line: {
+    deps: ['plot'], emit: (a) => {
+      a.bss(AV, 12);
+      for (const n of ['lx', 'ly', 'lx2', 'ly2', 'ldx', 'ldy', 'lsx', 'lsy', 'le', 'le2']) a.bss('rt_' + n, 2);
+      const v = (n: string, off = 0) => ({ l: 'rt_' + n, off });
+      const mov = (dst: Operand, src: Operand) => {
+        for (const o of [0, 1]) { a.op('LDA', 'abs', off(src, o)); a.op('STA', 'abs', off(dst, o)); }
+      };
+      const add = (dst: Operand, x: Operand, y: Operand) => {
+        a.op('CLC'); for (const o of [0, 1]) { a.op('LDA', 'abs', off(x, o)); a.op('ADC', 'abs', off(y, o)); a.op('STA', 'abs', off(dst, o)); }
+      };
+      const sub = (dst: Operand, x: Operand, y: Operand) => {
+        a.op('SEC'); for (const o of [0, 1]) { a.op('LDA', 'abs', off(x, o)); a.op('SBC', 'abs', off(y, o)); a.op('STA', 'abs', off(dst, o)); }
+      };
+      const neg = (n: Operand) => {
+        a.op('SEC'); for (const o of [0, 1]) { a.op('LDA', 'imm', 0); a.op('SBC', 'abs', off(n, o)); a.op('STA', 'abs', off(n, o)); }
+      };
+      const set = (n: Operand, val: number) => { a.op('LDA', 'imm', val & 0xff); a.op('STA', 'abs', off(n, 0)); a.op('LDA', 'imm', (val >> 8) & 0xff); a.op('STA', 'abs', off(n, 1)); };
+      /** branch to `to` when x - y < 0 (signed) */
+      const ifLess = (x: Operand, y: Operand, to: string) => {
+        const nv = a.fresh();
+        a.op('SEC'); a.op('LDA', 'abs', off(x, 0)); a.op('SBC', 'abs', off(y, 0)); a.op('LDA', 'abs', off(x, 1)); a.op('SBC', 'abs', off(y, 1));
+        a.op('BVC', 'rel', nv); a.op('EOR', 'imm', 0x80); a.label(nv); a.op('BMI', 'rel', to);
+      };
+      const xpos = a.fresh(), ydone = a.fresh(), loop = a.fresh(), notEnd = a.fresh(), skipX = a.fresh(), skipY = a.fresh(), dyPos = a.fresh();
+      mov(v('lx'), av(0)); mov(v('ly'), av(2)); mov(v('lx2'), av(4)); mov(v('ly2'), av(6));
+      // dx = |x2 - x1|, sx = +1 / -1
+      sub(v('ldx'), v('lx2'), v('lx')); set(v('lsx'), 1);
+      a.op('LDA', 'abs', v('ldx', 1)); a.op('BPL', 'rel', xpos); neg(v('ldx')); set(v('lsx'), 0xffff); a.label(xpos);
+      // dy = -|y2 - y1|, sy = +1 / -1
+      sub(v('ldy'), v('ly2'), v('ly')); set(v('lsy'), 0xffff);
+      a.op('LDA', 'abs', v('ldy', 1)); a.op('BMI', 'rel', ydone);
+      a.label(dyPos); neg(v('ldy')); set(v('lsy'), 1);
+      a.label(ydone);
+      add(v('le'), v('ldx'), v('ldy'));
+      a.label(loop);
+      mov(av(0), v('lx')); mov(av(2), v('ly')); a.op('JSR', 'abs', 'rt_plot');
+      // at the end point: done
+      for (const [p, q] of [['lx', 'lx2'], ['ly', 'ly2']]) for (const o of [0, 1]) { a.op('LDA', 'abs', v(p, o)); a.op('CMP', 'abs', v(q, o)); a.op('BNE', 'rel', notEnd); }
+      a.op('RTS');
+      a.label(notEnd);
+      add(v('le2'), v('le'), v('le'));
+      // e2 >= dy: step x
+      ifLess(v('le2'), v('ldy'), skipX); add(v('le'), v('le'), v('ldy')); add(v('lx'), v('lx'), v('lsx')); a.label(skipX);
+      // e2 <= dx: step y
+      ifLess(v('ldx'), v('le2'), skipY); add(v('le'), v('le'), v('ldx')); add(v('ly'), v('ly'), v('lsy')); a.label(skipY);
+      a.op('JMP', 'abs', loop);
     },
   },
 

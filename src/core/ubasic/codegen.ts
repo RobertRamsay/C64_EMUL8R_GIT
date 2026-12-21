@@ -2073,6 +2073,10 @@ class Gen {
       case 'plot': case 'unplot':
         this.toArgs(s.args); a.bss('rt_pmode', 1); a.op('LDA', 'imm', s.op === 'plot' ? 0 : 1); a.op('STA', 'abs', 'rt_pmode'); this.jsr('plot');
         return;
+      case 'line':
+        // machine code (rt_line): plot for every pixel, in the pen colour
+        this.toArgs(s.args); a.bss('rt_pmode', 1); a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_pmode'); this.jsr('line');
+        return;
       case 'bclear': this.jsr('bclear'); return;
       case 'waitRaster': {
         const v = c(0);

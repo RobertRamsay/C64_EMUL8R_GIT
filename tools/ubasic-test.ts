@@ -332,6 +332,39 @@ for (const addr of ['$C000', '$4000', '$0900']) {
   screenHas('...and still runs and returns to READY', src, ['BIG 1234 77', 'READY.']);
 }
 
+// line is machine code: exactly the pixels Bresenham's line gives, any direction, clipped at the edges
+{
+  const bres = (x1: number, y1: number, x2: number, y2: number) => {
+    const out = new Set<string>();
+    const dx = Math.abs(x2 - x1), dy = -Math.abs(y2 - y1), sx = x1 < x2 ? 1 : -1, sy = y1 < y2 ? 1 : -1;
+    let e = dx + dy;
+    for (;;) {
+      if (x1 >= 0 && x1 < 320 && y1 >= 0 && y1 < 200) out.add(`${x1},${y1}`);
+      if (x1 === x2 && y1 === y2) break;
+      const e2 = 2 * e;
+      if (e2 >= dy) { e += dy; x1 += sx; }
+      if (e2 <= dx) { e += dx; y1 += sy; }
+    }
+    return out;
+  };
+  const bad: string[] = [];
+  for (const l of [[0, 0, 319, 199], [319, 0, 0, 199], [50, 10, 60, 180], [200, 150, 20, 140], [160, 100, 160, 20], [-40, -30, 100, 120], [100, 100, 100, 100]] as const) {
+    const r = compile(`mode M_BITMAP\nline ${l[0]}, ${l[1]} to ${l[2]}, ${l[3]}\npoke 49152, 1\nforever : wait frame : end forever`);
+    const c = new C64();
+    c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    attachMedia(c, 'l.prg', r.prg, true);
+    for (let i = 0; i < 400 && c.ram[0xc000] !== 1; i++) c.runFrame();
+    const want = bres(l[0], l[1], l[2], l[3]);
+    let diff = 0;
+    for (let y = 0; y < 200; y++) for (let x = 0; x < 320; x++) {
+      const on = (c.ram[0x2000 + (y >> 3) * 320 + (x & ~7) + (y & 7)] >> (7 - (x & 7))) & 1;
+      if (!!on !== want.has(`${x},${y}`)) diff++;
+    }
+    if (diff || c.ram[0xc000] !== 1) bad.push(`${l.join(',')}: ${diff} pixels wrong`);
+  }
+  check('line (machine code) draws exactly Bresenham\'s pixels, any direction, clipped', bad.length === 0, bad.join('\n'));
+}
+
 // the second SID: voices 4-6 (sid2 at), fixed and from a variable, volume and filter on both chips
 {
   const src = 'sid2 at $D500\nvolume 12\nvoice wave(1) = W_SAW\nvoice note(1) = "C4"\nvoice on(1)\nvoice wave(4) = W_PULSE\nvoice pulse(4) = 2048\nvoice note(4) = "E4"\nvoice on(4)\n' +
