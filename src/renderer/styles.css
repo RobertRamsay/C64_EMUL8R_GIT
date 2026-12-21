@@ -637,3 +637,22 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-quick-row span { color: var(--muted); font-size: 12px; }
 .ub-mem-bar .bmp { background: #3f8fbf; }
 .ub-mem-bar .inc { background: #c060a0; }
+
+/* ------------------------------------------------------------ Ultimate BASIC picture editors (ubPixels.ts) */
+.ubpx-modal { width: auto; max-width: 96vw; }
+.ubpx-body { display: flex; gap: 18px; align-items: flex-start; }
+.ubpx-side { display: flex; flex-direction: column; gap: 10px; width: 300px; }
+.ubpx-grid { display: block; image-rendering: pixelated; cursor: crosshair; border: 1px solid var(--rim); border-radius: 4px; }
+.ubpx-pens { display: flex; flex-wrap: wrap; gap: 6px; }
+.ubpx-pen { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: rgba(255, 255, 255, .04); cursor: pointer; font-size: 12px; }
+.ubpx-pen.on { border-color: var(--accent); background: rgba(138, 127, 245, .18); }
+.ubpx-pen i { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, .5); display: inline-block; }
+.ubpx-tools { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.ubpx-note { font-size: 12px; opacity: .7; line-height: 1.4; }
+.ubpx-label { font-size: 12px; opacity: .8; margin-right: 4px; }
+.ubpx-prev-wrap { display: flex; align-items: center; gap: 8px; font-size: 11px; opacity: .8; }
+.ubpx-preview { width: 72px; height: 63px; image-rendering: pixelated; border: 1px solid var(--rim); }
+.ubpx-sheet-wrap { line-height: 0; }
+.ubpx-sheet { width: 256px; height: 256px; image-rendering: pixelated; cursor: pointer; border: 1px solid var(--rim); }
+.ubpx-info { font-size: 12px; opacity: .85; }
+.ubpx-status { font-size: 12px; opacity: .7; align-self: center; }

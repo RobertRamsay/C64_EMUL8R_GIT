@@ -368,7 +368,12 @@ in the debugger with variables by name in the Watch tab.
   `ub_compile` (any source, nothing runs), `ub_write_program` (refused over unsaved work unless
   forced, undoable with `c64_undo`) and `ub_run`. Commands in `src/renderer/mcp.ts`, tool list in
   `tools/c64-mcp/bridge.mjs`.
-- Later: character set editor link, like the sprite editor link.
+- Picture editors (built): with the cursor in a `sprite define` block the editor's **Draw frame n**
+  button opens a pixel editor (hires or multicolour, the same bytes either way) and writes the rows
+  back; on an `include charset` line **Edit character set** opens the set (256 characters, sheet
+  plus a big 8 x 8 editor, copy/paste, flips, shifts, start again from the C64's own letters) and
+  saves it back to its file (raw 2048 bytes, or 2050 with the load address it had). New, New
+  character set… makes one and adds the `include charset` line. `src/renderer/ui/ubPixels.ts`.
 
 ## 10. Free
 

@@ -11,6 +11,7 @@ import { disassemble } from '../../core/disasm';
 import { btn, dropdown, h, menuItem, toast } from './dom';
 import { UBAssist } from './ubAssist';
 import { openReference } from './ubReference';
+import { editCharset, editSpriteFrame, readCharset, type CharsetFile } from './ubPixels';
 import ex01 from '../../../examples/ultimate-basic/01-hello.ub';
 import ex02 from '../../../examples/ultimate-basic/02-colours.ub';
 import ex03 from '../../../examples/ultimate-basic/03-numbers.ub';
@@ -59,6 +60,33 @@ const UB_FILTERS = [{ name: 'Ultimate BASIC program or project', extensions: ['u
 const PROGRAM_FILTERS = [{ name: 'Ultimate BASIC program', extensions: ['ub'] }];
 const PROJECT_FILTERS = [{ name: 'Ultimate BASIC project', extensions: [PROJECT_EXT] }];
 const PRG_FILTERS = [{ name: 'C64 program', extensions: ['prg'] }];
+const CHARSET_FILTERS = [{ name: 'Character set', extensions: ['64c', 'bin', 'chr'] }];
+
+/** What the line the cursor is on can be edited with: a sprite frame's rows, or an included character set. */
+type DrawTarget =
+  | { kind: 'sprite'; frame: string; /** rows sit on lines first..end-1 (0-based) */ first: number; end: number; rows: string[]; indent: string }
+  | { kind: 'charset'; path: string; line: number };
+
+/** Find a sprite define block around line `at`, or an include charset on it. */
+export function drawTargetAt(lines: string[], at: number): DrawTarget | null {
+  const inc = /^\s*include\s+(?:charset|font)\s+"([^"]+)"/i.exec(lines[at] ?? '');
+  if (inc) return { kind: 'charset', path: inc[1], line: at };
+  const isEnd = (l: string) => /^\s*end\s+define\b/i.test(l);
+  for (let i = at; i >= 0; i--) {
+    const l = lines[i];
+    if (i < at && isEnd(l)) return null;
+    const m = /^\s*sprite\s+define\s+([^\s/']+)/i.exec(l);
+    if (!m) continue;
+    let end = i + 1;
+    while (end < lines.length && !isEnd(lines[end]) && !/^\s*sprite\s+define\b/i.test(lines[end])) end++;
+    if (end >= lines.length || !isEnd(lines[end]) || at > end) return null;
+    const body = lines.slice(i + 1, end);
+    const rows = body.filter((r) => r.trim());
+    if (rows.some((r) => /^\s*('|\/\/|;)/.test(r))) return null;
+    return { kind: 'sprite', frame: m[1], first: i + 1, end, rows: rows.map((r) => r.trim()), indent: /^\s*/.exec(rows[0] ?? '')?.[0] || '  ' };
+  }
+  return null;
+}
 
 const STARTER = `' Welcome to Ultimate BASIC!
 ' Press Ctrl+Enter (or F5) to run. Esc goes back to the C64.
@@ -225,6 +253,7 @@ export class UBEditor {
   private gutter: HTMLElement;
   private listEl: HTMLElement;
   private problemsEl: HTMLElement;
+  private drawBtn: HTMLButtonElement;
   private fileEl: HTMLElement;
   private problems: Problem[] = [];
   private checkTimer = 0;
@@ -259,6 +288,8 @@ export class UBEditor {
     this.memEl = h('div', { class: 'ub-mem' });
     this.dbgEl = h('div', { class: 'ub-dbg', hidden: true });
     this.mcBtn = btn('Machine code', { cls: 'small', title: 'Show the 6502 machine code made from the line the cursor is on', onClick: () => this.setMc(!this.app.settings.ub.mc) });
+    this.drawBtn = btn('Draw', { icon: 'sprite', cls: 'small', title: '', onClick: () => void this.draw() });
+    this.drawBtn.hidden = true;
     this.code = h('div', { class: 'ub-code' }, this.pre);
     this.assist = new UBAssist(() => this.ta, this.code, () => this.changed(), (name) => this.reference(name));
 
@@ -270,6 +301,8 @@ export class UBEditor {
       menuItem('New project (several scripts)', () => void this.replace({ name: 'my project', start: 0, scripts: [{ name: 'main', text: PROJECT_STARTER }, { name: 'more', text: SECOND_SCRIPT }] }, true, '', 'a new project')),
       h('hr'),
       menuItem(this.isProject ? 'Add a script' : 'Add a script (makes this a project)', () => this.addScript()),
+      h('hr'),
+      menuItem('New character set…', () => void this.newCharset()),
     ]);
     const openMenu = dropdown(btn('Open', { icon: 'open', cls: 'small', title: 'Open a program (.ub) or a project (.ubp); Ctrl+O while typing' }), () => {
       const recent = this.app.settings.ub.recent.map((p) => menuItem(p.split(/[\\/]/).pop()!, () => void this.openPath(p)));
@@ -289,6 +322,7 @@ export class UBEditor {
         newMenu, openMenu, saveMenu, examplesMenu,
         btn('Reference', { icon: 'help', cls: 'small', title: 'Every command, with examples (F1 on a word opens its page)', onClick: () => this.reference() }),
         this.mcBtn,
+        this.drawBtn,
         this.fileEl,
         h('span', { class: 'tb-spacer' }),
         btn('', { icon: 'close', cls: 'icon small', title: 'Close the editor (Ctrl+E)', onClick: () => this.toggle(false) })),
@@ -336,7 +370,7 @@ export class UBEditor {
     ta.addEventListener('input', () => this.changed());
     ta.addEventListener('scroll', () => this.syncScroll());
     ta.addEventListener('keydown', (e) => this.onKey(e));
-    for (const ev of ['keyup', 'click', 'focus']) ta.addEventListener(ev, () => this.updateMc());
+    for (const ev of ['keyup', 'click', 'focus']) ta.addEventListener(ev, () => { this.updateMc(); this.updateDraw(); });
     ta.addEventListener('keyup', (e) => { if (!/^F\d+$/.test(e.key)) e.stopPropagation(); });
     this.assist.attach(ta);
     this.code.append(ta);
@@ -940,6 +974,121 @@ export class UBEditor {
     if (!r || err) { if (err) { toast(`Fix ${this.where(err).toLowerCase()} first: ${err.msg}`, true, 5000); this.jumpTo(err); } return; }
     const path = await window.host.saveFile(`${this.baseName()}.prg`, r.prg, PRG_FILTERS);
     if (path) toast(`Saved ${path.split(/[\\/]/).pop()} (${r.prg.length} bytes): it runs on any C64`);
+  }
+
+  // ------------------------------------------------------------ picture editors
+  private drawTarget(): DrawTarget | null { return drawTargetAt(this.ta.value.split('\n'), this.cursorLine() - 1); }
+
+  /** The Draw button follows the cursor: a sprite define block, or an include charset line. */
+  private updateDraw(): void {
+    const t = this.ta ? this.drawTarget() : null;
+    this.drawBtn.hidden = !t;
+    if (!t) return;
+    const label = t.kind === 'sprite' ? `Draw frame ${t.frame}` : 'Edit character set';
+    if (this.drawBtn.lastChild) this.drawBtn.lastChild.textContent = label;
+    this.drawBtn.dataset.tip = t.kind === 'sprite' ? 'Draw this sprite frame with the mouse; the rows go back into the program' : `Open ${t.path} in the character set editor`;
+  }
+
+  private async draw(): Promise<void> {
+    const t = this.drawTarget();
+    if (!t) return;
+    if (t.kind === 'sprite') {
+      const rows = await editSpriteFrame(this.app, Number(t.frame) || 0, t.rows);
+      if (rows) this.replaceLines(t.first, t.end, rows.map((r) => t.indent + r));
+      return;
+    }
+    await this.openCharset(t.path, t.line);
+  }
+
+  /** Replace lines [from, to) of the script being edited, as one step the textarea's undo can take back. */
+  private replaceLines(from: number, to: number, lines: string[]): void {
+    const ta = this.ta, all = ta.value.split('\n');
+    const start = all.slice(0, from).reduce((n, l) => n + l.length + 1, 0);
+    const end = all.slice(0, to).reduce((n, l) => n + l.length + 1, 0);
+    const text = lines.length ? lines.join('\n') + '\n' : '';
+    ta.focus();
+    ta.setSelectionRange(start, end);
+    if (!document.execCommand('insertText', false, text)) { ta.setRangeText(text, start, end, 'end'); this.changed(); }
+  }
+
+  /** Where an included file lives on disk ('' when the program isn't saved and the path is relative). */
+  private async hostPathOf(p: string): Promise<string> {
+    if (/^([a-z]:)?[\\/]/i.test(p)) return p;
+    const s = this.app.settings.ub;
+    return s.path ? window.host.joinPath(await window.host.dirname(s.path), p) : '';
+  }
+
+  /** How the program should name a file: just its name when it sits next to the program, else the whole path. */
+  private async includeName(file: string): Promise<string> {
+    const s = this.app.settings.ub;
+    const dir = await window.host.dirname(file);
+    if (s.path && dir === await window.host.dirname(s.path)) return file.split(/[\\/]/).pop()!;
+    return file.replace(/\\/g, '/');
+  }
+
+  private async writeCharset(f: CharsetFile, saveAs: boolean): Promise<string> {
+    const bytes = f.header ? new Uint8Array([...f.header, ...f.data]) : f.data.slice();
+    try {
+      if (!saveAs && f.path) { await window.host.writeFile(f.path, bytes); return f.path; }
+      return (await window.host.saveFile(f.path ? f.path.split(/[\\/]/).pop()! : f.name, bytes, CHARSET_FILTERS)) || '';
+    } catch (e) {
+      toast('Could not save the character set: ' + (e as Error).message, true, 5000);
+      return '';
+    }
+  }
+
+  /** A character set file changed: compile with the new one. */
+  private reloadInclude(p: string): void {
+    this.files.delete(p); this.tried.delete(p);
+    void this.loadIncludes(false);
+  }
+
+  /** Open an included character set; saving puts it back in its file (and renames the include when it moved). */
+  private async openCharset(p: string, line: number): Promise<void> {
+    const hostPath = await this.hostPathOf(p);
+    let bytes: Uint8Array | null = null;
+    try { if (hostPath) bytes = await window.host.readFile(hostPath); } catch { /* not there yet: a new file */ }
+    const bundled = !bytes ? EXAMPLE_FILES[p.split(/[\\/]/).pop()!] : undefined;
+    const fresh = !bytes && !bundled;
+    const { data, header } = bytes || bundled ? readCharset((bytes ?? bundled)!) : { data: this.app.c64.chargen.slice(0, 2048), header: /\.64c$/i.test(p) ? new Uint8Array([0x00, 0x30]) : null };
+    if (fresh) toast(`${p} isn't there yet: it starts as the C64's own letters`, false, 3500);
+    const file: CharsetFile = { data, header, path: bundled ? '' : hostPath, name: p.split(/[\\/]/).pop()! };
+    let wrote = '';
+    await editCharset(this.app, file, async (f, saveAs) => {
+      const at = await this.writeCharset(f, saveAs || (!f.path && !hostPath));
+      if (at) wrote = at;
+      return at;
+    });
+    if (!wrote) return;
+    // saved somewhere the include line doesn't point to: point it there
+    const name = await this.includeName(wrote);
+    if (wrote !== hostPath && name !== p) {
+      const lines = this.ta.value.split('\n');
+      const l = lines[line];
+      if (l?.includes(`"${p}"`)) this.replaceLines(line, line + 1, [l.replace(`"${p}"`, `"${name}"`)]);
+    }
+    this.reloadInclude(p);
+    this.reloadInclude(name);
+  }
+
+  /** Make a character set from the C64's own letters; when it's saved, include it in the program. */
+  private async newCharset(): Promise<void> {
+    const file: CharsetFile = { data: this.app.c64.chargen.slice(0, 2048), header: new Uint8Array([0x00, 0x30]), path: '', name: 'font.64c' };
+    let wrote = '';
+    await editCharset(this.app, file, async (f, saveAs) => {
+      const at = await this.writeCharset(f, saveAs);
+      if (at) wrote = at;
+      return at;
+    });
+    if (!wrote) return;
+    const name = await this.includeName(wrote);
+    const text = this.allText();
+    if (text.includes(`"${name}"`)) { this.reloadInclude(name); return; }
+    let as = 'font';
+    for (let k = 2; new RegExp(`\\bas\\s+${as}\\b`, 'i').test(text); k++) as = `font${k}`;
+    const at = this.cursorLine() - 1;
+    this.replaceLines(at, at, [`include charset "${name}" as ${as}`]);
+    toast(`Added: include charset "${name}" as ${as}`, false, 3000);
   }
 
   // ------------------------------------------------------------ Claude link (MCP)
