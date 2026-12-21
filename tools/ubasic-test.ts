@@ -1382,6 +1382,12 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
 
   const err = (name: string, src: string, want: RegExp) => compileError(name, src, want);
   err('save needs from and length', 'save "x" 1024', /"from"/);
+  {
+    const r = compile('procedure bar\n  t = 49152\n  sys t\nend procedure\na = 49152\non raster 100 call bar\nsys a\nforever : wait frame : end forever');
+    const names = r.labels.map((l) => l.name);
+    check('sys: a raster procedure has its own jump (an interrupt can\'t change the main program\'s target)', names.includes('sys') && names.includes('sysi'), names.filter((n) => n.startsWith('sys')).join());
+  }
+  err('save refuses a pattern name', 'save "hi*" from 1024 length 10', /delete other files/);
   err('load needs a text name', 'load 5', /text is needed/);
   err('drives are 8 to 30', 'disk device 4', /8 to 30/);
   err('speeds are 1 to 64 MHz', 'speed 100', /1 to 64 MHz/);

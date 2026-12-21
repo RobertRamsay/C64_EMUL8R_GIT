@@ -330,10 +330,12 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
 
   /** sys: jump to the address written into rt_sys+1/2 (JSR here returns to the program) */
   sys: { deps: [], emit: (a) => { a.op('JMP', 'abs', 0); } },
+  /** the same for raster procedures (an interrupt must not change the main program's target) */
+  sysi: { deps: [], emit: (a) => { a.op('JMP', 'abs', 0); } },
 };
 
 export const GFX_NOTES: Record<string, string> = {
   cellad: 'finds a screen cell', setchar: 'puts a character on the screen', setcolour: 'colours a screen cell', getchar: 'reads a screen cell',
-  getcolour: 'reads a cell colour', mode: 'changes the screen mode', textreset: 'puts the text screen back', bclear: 'clears the bitmap',
-  plot: 'draws or tests a pixel', wraster: 'waits for a raster line', copy: 'copies memory', fillmem: 'fills memory', sys: 'calls machine code',
+  getcolour: 'reads a cell colour', mode: 'changes the screen mode', blankcol: 'clears a screen column', blankrow: 'clears a screen row', shl: 'shifts the screen left', shr: 'shifts the screen right', shu: 'shifts the screen up', shd: 'shifts the screen down', line: 'draws a line', textreset: 'puts the text screen back', bclear: 'clears the bitmap',
+  plot: 'draws or tests a pixel', wraster: 'waits for a raster line', copy: 'copies memory', fillmem: 'fills memory', sys: 'calls machine code', sysi: 'calls machine code (raster procedures)',
 };

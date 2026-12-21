@@ -2114,7 +2114,9 @@ class Gen {
       case 'sys': {
         const at = c(0);
         if (at !== undefined) { a.op('JSR', 'abs', at & 0xffff); return; }
-        this.ev(s.args[0]); a.op('STA', 'abs', { l: this.use('sys'), off: 1 }); a.op('STX', 'abs', { l: 'rt_sys', off: 2 }); a.op('JSR', 'abs', 'rt_sys');
+        // a raster procedure has its own jump: an interrupt between the main program's store and its JSR would change the target
+        const which = this.cur && this.irqRoutines.has(this.cur.r.name) ? 'sysi' : 'sys';
+        this.ev(s.args[0]); a.op('STA', 'abs', { l: this.use(which), off: 1 }); a.op('STX', 'abs', { l: `rt_${which}`, off: 2 }); a.op('JSR', 'abs', `rt_${which}`);
         return;
       }
     }
