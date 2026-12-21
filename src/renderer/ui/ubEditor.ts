@@ -613,10 +613,12 @@ export class UBEditor {
 
   private get dirty(): boolean { return this.serialize() !== this.app.settings.ub.saved; }
 
-  /** Something would be lost by replacing what's in the editor (the starter program and empty text don't count). */
+  /** A blank scratch buffer is disposable. Projects also hold names, folders and a start script. */
   get hasUnsavedWork(): boolean {
-    const all = this.allText();
-    return this.dirty && !(!this.app.settings.ub.path && !this.isProject && all === STARTER) && !!all.trim();
+    if (!this.dirty) return false;
+    if (this.isProject || this.app.settings.ub.path) return true;
+    const text = this.allText();
+    return text !== STARTER && !!text.trim();
   }
 
   private paint(): void {
@@ -1107,7 +1109,7 @@ export class UBEditor {
       kind: this.isProject ? 'project' : 'program', name: this.isProject ? this.proj.name : undefined,
       file: s.path || null, unsaved_work: this.hasUnsavedWork, editor_open: this.isOpen,
       start: this.isProject ? this.proj.scripts[this.proj.start]?.name : undefined,
-      scripts: this.proj.scripts.map((x) => ({ name: x.name, text: x.text })),
+      scripts: this.proj.scripts.map((x) => ({ ...x })),
       problems: this.problems.map((p) => ({ kind: p.kind === 'err' ? 'error' : 'warning', ...this.problemOut(p) })),
     };
   }

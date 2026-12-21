@@ -84,6 +84,29 @@ node tools/c64-mcp/call.mjs --script steps.json --out shots/   # [["tool", {args
 
 `npm test` covers the core side (overrides, field names, sprite rows, code detection).
 
+### Ultimate BASIC smoke test
+
+Use a fresh editor and a disposable C64 session. Run resets the machine.
+
+1. Look up `border` with `ub_reference` and read the starter with `ub_get_program`.
+2. Call `ub_compile` with `border (`. Expect an error on line 1 and an unchanged editor.
+3. Compile and then write the following source with `project=true` using `ub_compile` and `ub_write_program`. Check that both scripts report the folder `Game`.
+
+```text
+@project Test
+@start main
+@folder Game
+@script main
+border C_RED
+print "MCP CHECK"
+@script helper
+' Spare script
+```
+
+4. Try another write without `force`. Expect refusal. This should also hold for a project with empty scripts.
+5. Call `ub_run`. Allow the C64 to boot, then check `c64_screenshot` for a red border and `MCP CHECK`. An early screenshot may show only the boot screen.
+6. Call `c64_undo` and verify the starter is back with `ub_get_program`. Undo restores the editor source only.
+
 ## Adding to it
 
 A command is a `cmd_<name>` method in `src/renderer/mcp.ts` plus an entry in
