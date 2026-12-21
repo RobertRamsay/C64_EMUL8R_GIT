@@ -180,7 +180,8 @@ export class D64 {
 
   /** Write a PRG file (data includes the 2 byte load address). Returns error or null. */
   writeFile(name: Uint8Array, data: Uint8Array, type = 2): string | null {
-    const existing = this.directory().find((e) => e.type !== 0 && matchPattern(name, e.name) && e.name.length === name.length);
+    // the old file of exactly this name (not a pattern match: "HI*" must not replace HIA)
+    const existing = this.directory().find((e) => e.type !== 0 && e.name.length === name.length && e.name.every((b, i) => b === name[i]));
     if (existing) this.deleteFile(existing);
     // find a free directory slot
     let slot: [number, number, number] | null = null;

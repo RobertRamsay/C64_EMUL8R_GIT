@@ -68,7 +68,14 @@ export const DISK_ROUTINES: Record<string, RoutineDef> = {
   dsave: {
     deps: ['dname'], emit: (a) => {
       a.bss('rt_dev', 1); a.bss(AV, 12); a.bss('rt_dcmd', 84);
-      const l = a.fresh(), d = a.fresh();
+      const l = a.fresh(), d = a.fresh(), scan = a.fresh(), clean = a.fresh(), keep = a.fresh();
+      // a name with * ? , : = would be read as a pattern or a list by the scratch: then no scratch (the save reports the drive's error)
+      a.op('LDY', 'imm', 0); a.op('LDA', 'izy', T1); a.op('TAX');
+      a.label(scan); a.op('CPX', 'imm', 0); a.op('BEQ', 'rel', clean);
+      a.op('INY'); a.op('LDA', 'izy', T1);
+      for (const ch of [0x2a, 0x3f, 0x2c, 0x3a, 0x3d]) { a.op('CMP', 'imm', ch); a.op('BEQ', 'rel', keep); }
+      a.op('DEX'); a.op('JMP', 'abs', scan);
+      a.label(clean);
       // "S0:name" to the command channel: an old file of that name goes first
       a.op('LDA', 'imm', 0x53); a.op('STA', 'abs', 'rt_dcmd'); a.op('LDA', 'imm', 0x30); a.op('STA', 'abs', { l: 'rt_dcmd', off: 1 });
       a.op('LDA', 'imm', 0x3a); a.op('STA', 'abs', { l: 'rt_dcmd', off: 2 });
@@ -81,6 +88,7 @@ export const DISK_ROUTINES: Record<string, RoutineDef> = {
       a.op('LDA', 'imm', 15); a.op('LDX', 'abs', 'rt_dev'); a.op('LDY', 'imm', 15); a.op('JSR', 'abs', SETLFS);
       a.op('JSR', 'abs', OPEN); a.op('LDA', 'imm', 15); a.op('JSR', 'abs', CLOSE);
       // then the save: start in T0, end (one past) in X/Y
+      a.label(keep);
       a.op('JSR', 'abs', 'rt_dname');
       a.op('LDA', 'imm', 1); a.op('LDX', 'abs', 'rt_dev'); a.op('LDY', 'imm', 0); a.op('JSR', 'abs', SETLFS);
       a.op('LDA', 'abs', av(0)); a.op('STA', 'zp', T0); a.op('LDA', 'abs', av(1)); a.op('STA', 'zp', T0 + 1);

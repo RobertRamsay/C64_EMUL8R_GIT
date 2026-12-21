@@ -131,6 +131,7 @@ export class VirtualDrive {
       if (!found) { this.setStatus('62,FILE NOT FOUND,00,00'); return; }
       this.ch.set(sa, { mode: 'w', name: [...found.name], type: found.type, out: [...d.readChain(found.track, found.sector)] });
     } else {
+      if (name.some((b) => b === 0x2a || b === 0x3f)) { this.setStatus('33,SYNTAX ERROR,00,00'); return; }
       if (found && !replace) { this.setStatus('63,FILE EXISTS,00,00'); return; }
       this.ch.set(sa, { mode: 'w', name: [...name], type: type || (sa === 1 ? 2 : 1), out: [] });
     }

@@ -1349,6 +1349,12 @@ export class C64 implements CpuBus, VicMemory {
     if (name.length > 2 && name[1] === 0x3a) name = name.subarray(2);
     if (name.length && name[0] === 0x40) name = name.subarray(1); // @ replace
     if (name.length > 1 && name[0] === 0x3a) name = name.subarray(1);
+    // a 1541 refuses * and ? in a name to write (33, SYNTAX ERROR): nothing is saved
+    if (name.some((b) => b === 0x2a || b === 0x3f)) {
+      this.vdrive.setStatus('33,SYNTAX ERROR,00,00');
+      cpu.fc = 0; cpu.a = 0; this.ram[0x90] = 0; this.rts();
+      return true;
+    }
     const start = this.ram[0xc1] | (this.ram[0xc2] << 8);
     const end = this.ram[0xae] | (this.ram[0xaf] << 8);
     const len = (end - start) & 0xffff;

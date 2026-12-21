@@ -888,10 +888,14 @@ class Gen {
         named(() => this.jsr('dload'));
         return;
       }
-      case 'save':
+      case 'save': {
+        // the drive reads * ? , : = in a scratch command as patterns and lists: "save" would delete other files
+        const nm = s.name!;
+        if (nm.k === 'str' && /[*?,:=]/.test(nm.v)) this.err(`A file name to save can't have * ? , : or = in it ("${nm.v}"): the drive would take it as a pattern and delete other files`, nm);
         this.toArgs(s.args);
         named(() => this.jsr('dsave'));
         return;
+      }
     }
   }
 

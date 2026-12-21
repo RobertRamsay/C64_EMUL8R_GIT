@@ -1293,6 +1293,15 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
       check(`disk: save, file exists, load, disk error, directory (${what})`, ok, sc);
     });
   }
+  tryIt('disk: save with a pattern in a text variable deletes no other file', () => {
+    const { c } = runCfg('n$ = "HI*"\nsave n$ from 1024 length 10\nif file exists("hia") then print "GOTA"\nif file exists("hib") then print "GOTB"\nprint "END"', { trueDrive: false, driveEnabled: true }, 'END', 400, (c) => {
+      const d = D64.blank('TESTDISK', 'T1');
+      for (const nm of ['HIA', 'HIB']) d.writeFile(new TextEncoder().encode(nm), new Uint8Array([1, 8, 7]));
+      c.insertDisk(d.data, 't.d64');
+    });
+    const sc = screen(c);
+    check('disk: save with a pattern in a text variable deletes no other file (no scratch)', sc.includes('GOTA') && sc.includes('GOTB') && sc.includes('END'), sc);
+  });
   tryIt('disk: no drive gives disk error 5', () => {
     const { c } = runCfg('disk device 9\nprint "E"; disk error\nprint disk message$\nprint "END"', { trueDrive: false }, 'END', 300);
     check('disk: no drive gives disk error 5', screen(c).includes('E5') && screen(c).includes('NO DRIVE'), screen(c));
