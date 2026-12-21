@@ -446,6 +446,8 @@ interrupts, disk, Ultimate commands, source-level debugging.
     `filter voice(v) on/off`.
   - Examples 13-20, including a complete game (catch the stars).
 - Second SID support includes `sid2 at`, voices 4–6 and per-chip filter routing (example 34).
+- `screen at` / `shift screen` (example 35), `line` in machine code, project folders, drag to
+  reorder and Send to C64 Ultimate: done (December 2026).
 - Stage 4, suggestions and reference: done. One catalogue (`src/core/ubasic/catalogue.ts`,
   about 200 entries, every example compiles in the tests) feeds all of it:
   - Suggestions while typing (`src/renderer/ui/ubAssist.ts`), with the syntax and description
@@ -543,7 +545,12 @@ interrupts, disk, Ultimate commands, source-level debugging.
   - Mouse: the frame interrupt reads the SID's POTX/POTY with the 1351's movement rule (the
     change in bits 1-6), adds it up and keeps the pointer on the screen. `mouse port 2` switches
     CIA 1 $DC00 bits 6/7; a change waits ~1100 cycles for the SID to measure again.
-  - Paddles: read when asked (choose the port, wait if it changed, read, put $DC00 back).
+  - Paddles: read when asked (choose the port, wait if it changed, read, put $DC00 back). The
+    wait (~1100 cycles) runs with interrupts on, so raster procedures stay on their lines; the
+    jiffy clock ($A2) tells whether the KERNAL's key scan (which picks port 1 every frame) came
+    during the wait, and then it waits again. A port that stayed chosen since the last read,
+    with no key scan since, is read at once. A port-2 mouse still waits inside the frame
+    interrupt every frame.
   - The emulator got paddles: Settings > Input > "Paddles (PC mouse)" in port 1 or 2; the PC
     mouse turns them (across: first paddle, up and down: second), buttons are their fire buttons.
   - Machine code in `input-rt.ts`. Examples 27 (moving colour bars with `on raster`) and 28

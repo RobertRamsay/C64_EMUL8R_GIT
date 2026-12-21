@@ -268,20 +268,51 @@ export const INPUT_ROUTINES: Record<string, RoutineDef> = {
     },
   },
 
-  /** A = paddle 1-4 -> A/X = its value (0-255). Paddles 1 and 2 are in port 1, 3 and 4 in port 2 */
+  /**
+   * A = paddle 1-4 -> A/X = its value (0-255). Paddles 1 and 2 are in port 1, 3 and 4 in port 2.
+   * The SID needs two 512-cycle measuring rounds after the port changes, and the KERNAL's key scan
+   * (in the frame interrupt) changes it every frame. So: no wait when this port has stayed chosen
+   * since the last read and no key scan came since ($A2, the jiffy clock, is the same); otherwise
+   * choose it and wait with interrupts as they were (raster procedures stay on time), and if a key
+   * scan came during the wait, start again.
+   */
   paddle: {
-    deps: ['potsel'], emit: (a) => {
-      a.bss('rt_pnum', 1);
-      const p1 = a.fresh(), even = a.fresh(), got = a.fresh();
-      a.op('PHP'); a.op('SEI');
+    deps: [], emit: (a) => {
+      a.bss('rt_pnum', 1); a.bss('rt_psl', 1); a.bss('rt_pok', 1); a.bss('rt_pj', 1); a.bss('rt_pdc', 1);
+      const p1 = a.fresh(), again = a.fresh(), settle = a.fresh(), w = a.fresh(), ok = a.fresh(), read = a.fresh(), even = a.fresh(), got = a.fresh(), keep = a.fresh();
       a.op('STA', 'abs', 'rt_pnum');
-      a.op('LDA', 'abs', 0xdc00); a.op('PHA');
-      a.op('LDA', 'abs', 'rt_pnum'); a.op('CMP', 'imm', 3); a.op('LDA', 'imm', 0x40); a.op('BCC', 'rel', p1); a.op('LDA', 'imm', 0x80);
-      a.label(p1); a.op('JSR', 'abs', 'rt_potsel');
+      a.op('CMP', 'imm', 3); a.op('LDA', 'imm', 0x40); a.op('BCC', 'rel', p1); a.op('LDA', 'imm', 0x80);
+      a.label(p1); a.op('STA', 'abs', 'rt_psl');
+      a.label(again);
+      a.op('PHP'); a.op('SEI');
+      a.op('LDA', 'abs', 0xdc00); a.op('STA', 'abs', 'rt_pdc');
+      // settled already: this port chosen, it was the one last waited for, and no key scan since
+      a.op('AND', 'imm', 0xc0); a.op('CMP', 'abs', 'rt_psl'); a.op('BNE', 'rel', settle);
+      a.op('LDA', 'abs', 'rt_pok'); a.op('CMP', 'abs', 'rt_psl'); a.op('BNE', 'rel', settle);
+      a.op('LDA', 'zp', 0xa2); a.op('CMP', 'abs', 'rt_pj'); a.op('BEQ', 'rel', read);
+      a.label(settle);
+      a.op('LDA', 'abs', 'rt_pdc'); a.op('AND', 'imm', 0x3f); a.op('ORA', 'abs', 'rt_psl'); a.op('STA', 'abs', 0xdc00);
+      a.op('LDA', 'zp', 0xa2); a.op('STA', 'abs', 'rt_pj');
+      a.op('PLP');
+      // two measuring rounds of 512 cycles: about 1100 cycles, interrupts allowed
+      a.op('LDY', 'imm', 220);
+      a.label(w); a.op('DEY'); a.op('BNE', 'rel', w);
+      a.op('PHP'); a.op('SEI');
+      a.op('LDA', 'zp', 0xa2); a.op('CMP', 'abs', 'rt_pj'); a.op('BEQ', 'rel', ok);
+      a.op('PLP'); a.op('JMP', 'abs', again);
+      a.label(ok);
+      a.op('LDA', 'abs', 'rt_psl'); a.op('STA', 'abs', 'rt_pok');
+      a.label(read);
       a.op('LDA', 'abs', 'rt_pnum'); a.op('AND', 'imm', 1); a.op('BEQ', 'rel', even);
       a.op('LDA', 'abs', 0xd419); a.op('JMP', 'abs', got);
       a.label(even); a.op('LDA', 'abs', 0xd41a);
-      a.label(got); a.op('TAY'); a.op('PLA'); a.op('STA', 'abs', 0xdc00);
+      a.label(got); a.op('TAY');
+      // the port bits back as they were (the keyboard and joystick reading use them): if that is
+      // another port, this one has to settle again next time
+      a.op('LDA', 'abs', 'rt_pdc'); a.op('STA', 'abs', 0xdc00);
+      a.op('AND', 'imm', 0xc0); a.op('CMP', 'abs', 'rt_psl'); a.op('BEQ', 'rel', keep);
+      a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_pok');
+      a.label(keep);
       a.op('TYA'); a.op('LDX', 'imm', 0); a.op('PLP'); a.op('RTS');
     },
   },

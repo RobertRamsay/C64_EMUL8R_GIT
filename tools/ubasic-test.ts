@@ -1326,6 +1326,29 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
     check('paddles and their buttons', sc.includes('A77B200') && sc.includes('FIRE') && sc.includes('C255'), sc);
   });
 
+  tryIt('paddle reads keep interrupts on', () => {
+    // port 2 has to settle every time (the key scan picks port 1 again): the wait mustn't hold up a raster procedure
+    const src = `
+      worst = 0
+      on raster 100 call r
+      wait frames 2
+      for i = 1 to 300
+        p = paddle(3) + paddle(4)
+      next
+      print "W"; worst; "P"; paddle(3)
+      forever
+      end forever
+      procedure r
+        shared worst
+        l = raster
+        if l - 100 > worst then worst = l - 100
+      end procedure`;
+    const c = runEach(src, 160, (c) => { c.paddlePort = 2; c.paddleA = 91; c.paddleB = 12; });
+    const sc = screen(c);
+    const m = /W\s*(-?\d+)\s*P\s*(\d+)/.exec(sc);
+    check('paddle reads keep interrupts on (a raster procedure stays within 6 lines, was 22; the value is right)', !!m && Number(m[1]) <= 6 && m[2] === '91', sc);
+  });
+
   const err = (name: string, src: string, want: RegExp) => compileError(name, src, want);
   const proc = (body: string) => `on raster 100 call r\nforever\nend forever\nprocedure r\n${body}\nend procedure`;
   err('a raster procedure can\'t print', proc('print "HI"'), /can't print/);
