@@ -923,6 +923,8 @@ compileError('procedure used as value', 'procedure p\nend procedure\nx = p(1)', 
 
   const back = readProject(writeProject({ name: 'My game', start: 1, scripts: [{ name: 'a', text: '@odd line\n@@two\nprint 1\n' }, { name: 'main b', text: 'a' }] }));
   check('project file: written and read back the same', back.name === 'My game' && back.start === 1 && back.scripts[0].text === '@odd line\n@@two\nprint 1\n' && back.scripts[1].name === 'main b' && back.scripts[1].text === 'a', JSON.stringify(back));
+  const fold = readProject(writeProject({ name: 'F', start: 0, scripts: [{ name: 'main', text: 'p' }, { name: 'p1', text: '@folder x', folder: 'Player' }, { name: 'p2', text: '', folder: 'Player' }, { name: 'e', text: '', folder: 'Enemies' }, { name: 'z', text: '' }] }));
+  check('project file: folders written and read back', fold.scripts.map((x) => `${x.name}:${x.folder ?? ''}`).join(' ') === 'main: p1:Player p2:Player e:Enemies z:' && fold.scripts[1].text === '@folder x', JSON.stringify(fold));
   check('script names: checked', badScriptName('player', ['Player']) !== null && badScriptName('', []) !== null && badScriptName('enemy-2 x', ['main']) === null && badScriptName('a/b', []) !== null);
   screenHas('a constant can be used before the line that makes it', 'print SIZE * 2\nconst SIZE = HALF * 2\nconst HALF = 4', ['16']);
 

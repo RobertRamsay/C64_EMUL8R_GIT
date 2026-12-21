@@ -319,8 +319,11 @@ script list).
   is kept between sessions; **recent files** on the Open menu.
 - Example: `examples/ultimate-basic/21-project-catch.ubp` (the catch game
   as five scripts, Examples menu).
-- Later: folders for grouping scripts, drag to reorder, Send to C64 Ultimate,
-  templates (text adventure, shooter).
+- **Folders** (built): a script's ⋯ menu moves it to a folder (`@folder name` lines in the .ubp,
+  before the scripts in it); folder headings fold up. **Drag a script** to reorder it, or onto
+  another folder's script or heading to move it there. **Save > Send to C64 Ultimate** compiles
+  and starts the program on a real Ultimate (its address from Settings > Ultimate).
+- Later: templates (text adventure, shooter).
 
 ## 7. Editor
 

@@ -319,6 +319,7 @@ export class UBEditor {
       menuItem('Save as…', () => void this.save(true), 'Ctrl+Shift+S'),
       menuItem('Build .prg… (runs on any C64)', () => void this.buildPrg()),
       menuItem('Export for C64 Dev Machine…', () => void this.exportDevMachine()),
+      menuItem('Send to C64 Ultimate (runs it there)', () => void this.sendToUltimate(), '', 'ultimate'),
     ]);
     const resize = h('div', { class: 'ub-resize', title: 'Drag to resize' });
 
@@ -424,13 +425,32 @@ export class UBEditor {
       h('span', { title: this.proj.name }, 'Scripts'),
       btn('+', { cls: 'small icon', title: 'Add a script', onClick: () => this.addScript() })));
     const n = this.proj.scripts.length;
+    const folders = this.folders();
+    let lastFolder = '';
     this.proj.scripts.forEach((sc, i) => {
+      const folder = sc.folder ?? '';
+      if (folder !== lastFolder) {
+        lastFolder = folder;
+        if (folder) {
+          const shut = this.shut.has(folder);
+          const head = h('div', { class: 'ub-folder' + (shut ? ' shut' : ''), title: shut ? 'Show the scripts in this folder' : 'Hide the scripts in this folder',
+            onClick: () => { if (shut) this.shut.delete(folder); else this.shut.add(folder); this.drawList(); } },
+          h('span', { class: 'tw' }, shut ? '▸' : '▾'), h('span', { class: 'name' }, folder));
+          this.dropTarget(head, i, folder);
+          el.append(head);
+        }
+      }
+      if (folder && this.shut.has(folder) && i !== this.cur) return;
       const menu = dropdown(btn('⋯', { cls: 'small icon ub-more', title: 'Rename, duplicate, move or delete' }), () => [
         menuItem('Rename', () => this.rename(i)),
         menuItem('Duplicate', () => this.duplicate(i)),
         i !== this.proj.start ? menuItem('Make it the start script', () => this.setStart(i)) : null,
         i > 0 ? menuItem('Move up', () => this.move(i, -1)) : null,
         i < n - 1 ? menuItem('Move down', () => this.move(i, 1)) : null,
+        h('hr'),
+        ...folders.filter((f) => f !== folder).map((f) => menuItem(`Move to folder ${f}`, () => this.toFolder(i, f))),
+        menuItem('Move to a new folder…', () => void this.newFolder(i)),
+        folder ? menuItem('Take it out of the folder', () => this.toFolder(i, '')) : null,
         n > 1 ? h('hr') : null,
         n > 1 ? menuItem('Delete…', () => void this.remove(i)) : null,
       ]);
@@ -445,7 +465,99 @@ export class UBEditor {
       h('span', { class: 'name' }, sc.name),
       mark ? h('span', { class: 'mark ' + mark }, mark === 'err' ? '✖' : '⚠') : null,
       menu);
+      row.draggable = true;
+      row.addEventListener('dragstart', (e) => { this.dragging = i; e.dataTransfer?.setData('text/plain', sc.name); if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'; });
+      row.addEventListener('dragend', () => { this.dragging = -1; this.listEl.querySelectorAll('.drop').forEach((x) => x.classList.remove('drop')); });
+      this.dropTarget(row, i, folder);
+      if (folder) row.classList.add('in-folder');
       el.append(row);
+    });
+  }
+
+  /** folders hidden in the list (just for this session) */
+  private shut = new Set<string>();
+  /** the script being dragged, or -1 */
+  private dragging = -1;
+
+  private folders(): string[] { return [...new Set(this.proj.scripts.map((x) => x.folder ?? '').filter(Boolean))]; }
+
+  /** Dropping a dragged script on row (or folder heading) `at`: it goes there, into that folder. */
+  private dropTarget(el: HTMLElement, at: number, folder: string): void {
+    el.addEventListener('dragover', (e) => { if (this.dragging < 0) return; e.preventDefault(); el.classList.add('drop'); });
+    el.addEventListener('dragleave', () => el.classList.remove('drop'));
+    el.addEventListener('drop', (e) => {
+      e.preventDefault(); el.classList.remove('drop');
+      const from = this.dragging;
+      this.dragging = -1;
+      if (from < 0) return;
+      this.moveTo(from, from < at ? at - (el.classList.contains('ub-folder') ? 1 : 0) : at, folder);
+    });
+  }
+
+  /** Move script i to position j (scripts after it shift), in folder f. */
+  private moveTo(i: number, j: number, f: string): void {
+    const n = this.proj.scripts.length;
+    j = Math.max(0, Math.min(n - 1, j));
+    const sc = this.proj.scripts[i];
+    if (i === j && (sc.folder ?? '') === f) return;
+    const order = this.proj.scripts.map((_, k) => k);
+    order.splice(j, 0, order.splice(i, 1)[0]);
+    this.reorder(order);
+    const moved = this.proj.scripts[j];
+    if (f) moved.folder = f; else delete moved.folder;
+    this.changed();
+    this.drawList();
+  }
+
+  /** Put the scripts in a new order (order[k] = the old index of the script now at k). */
+  private reorder(order: number[]): void {
+    const where = new Map(order.map((old, k) => [old, k]));
+    this.proj.scripts = order.map((k) => this.proj.scripts[k]);
+    this.tas = order.map((k) => this.tas[k]);
+    this.proj.start = where.get(this.proj.start)!;
+    this.cur = where.get(this.cur)!;
+  }
+
+  /** Script i into folder f ('' = none): it moves to the end of that folder's scripts, so folders stay together. */
+  private toFolder(i: number, f: string): void {
+    const sc = this.proj.scripts[i];
+    let last = -1;
+    this.proj.scripts.forEach((x, k) => { if (k !== i && (x.folder ?? '') === f) last = k; });
+    const j = last < 0 ? this.proj.scripts.length - 1 : last < i ? last + 1 : last;
+    if (f) sc.folder = f; else delete sc.folder;
+    const order = this.proj.scripts.map((_, k) => k);
+    order.splice(j, 0, order.splice(i, 1)[0]);
+    this.reorder(order);
+    this.changed();
+    this.drawList();
+  }
+
+  private async newFolder(i: number): Promise<void> {
+    const name = await this.ask('New folder', `A folder for ${this.proj.scripts[i].name} (only for keeping the list tidy: it changes nothing in the program).`, 'Folder name');
+    if (!name) return;
+    if (/[\r\n@]/.test(name) || name.length > 24) { toast('A folder name is up to 24 characters, without @', true, 3000); return; }
+    this.toFolder(i, name);
+  }
+
+  /** A small window asking for a name; resolves to it, or '' when cancelled. */
+  private ask(title: string, text: string, label: string): Promise<string> {
+    return new Promise<string>((resolve) => {
+      const input = h('input', { class: 'inp', spellcheck: 'false', maxlength: '24', 'aria-label': label, placeholder: label }) as HTMLInputElement;
+      const close = (v: string) => { back.remove(); resolve(v.trim()); };
+      input.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); close(input.value); }
+        if (e.key === 'Escape') { e.preventDefault(); close(''); }
+      });
+      input.addEventListener('keyup', (e) => e.stopPropagation());
+      const back = h('div', { class: 'modal-back' },
+        h('div', { class: 'modal notice' },
+          h('div', { class: 'modal-head' }, h('h2', {}, title), btn('', { icon: 'close', cls: 'icon small', onClick: () => close('') })),
+          h('div', { class: 'modal-page' }, h('p', {}, text), input),
+          h('div', { class: 'modal-foot' }, btn('Cancel', { onClick: () => close('') }), btn('OK', { cls: 'primary', onClick: () => close(input.value) }))));
+      back.addEventListener('close', () => close(''));
+      document.body.append(back);
+      input.focus();
     });
   }
 
@@ -1109,6 +1221,17 @@ export class UBEditor {
     const at = this.cursorLine() - 1;
     this.replaceLines(at, at, [`include charset "${name}" as ${as}`]);
     toast(`Added: include charset "${name}" as ${as}`, false, 3000);
+  }
+
+  // ------------------------------------------------------------ C64 Ultimate
+  /** Compile and send the program to a real C64 Ultimate (Settings > Ultimate has its address), where it starts. */
+  private async sendToUltimate(): Promise<void> {
+    clearTimeout(this.checkTimer);
+    await this.loadIncludes(true);
+    const r = this.check();
+    const err = this.problems.find((p) => p.kind === 'err');
+    if (!r || err) { if (err) { toast(`${this.where(err)}: ${err.msg}`, true, 5000); this.jumpTo(err); } return; }
+    await this.app.sendToUltimate({ name: `${this.baseName()}.prg`, data: r.prg });
   }
 
   // ------------------------------------------------------------ C64 Dev Machine export

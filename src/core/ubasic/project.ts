@@ -17,7 +17,7 @@
 import { compileProgram, type CompileOptions, type CompileResult } from './codegen';
 import { parse, SCRIPT_BREAK, UBError } from './parser';
 
-export interface Script { name: string; text: string }
+export interface Script { name: string; text: string; /** a folder in the script list (only for keeping scripts tidy) */ folder?: string }
 export interface Project { name: string; /** index of the script that runs */ start: number; scripts: Script[] }
 
 export const PROJECT_EXT = 'ubp';
@@ -25,7 +25,10 @@ const HEAD = "' Ultimate BASIC project: open it in C64EMUL8R (Ultimate BASIC, Op
 
 export function writeProject(p: Project): string {
   const out = [HEAD, `@project ${p.name}`, `@start ${p.scripts[p.start]?.name ?? ''}`];
+  let folder = '';
   for (const s of p.scripts) {
+    // @folder before the scripts that are in it (an empty @folder: the ones after are in none)
+    if ((s.folder ?? '') !== folder) { folder = s.folder ?? ''; out.push(folder ? `@folder ${folder}` : '@folder'); }
     out.push(`@script ${s.name}`);
     out.push(...s.text.split('\n').map((l) => (l.startsWith('@') ? '@' + l : l)));
   }
@@ -35,17 +38,18 @@ export function writeProject(p: Project): string {
 export function readProject(text: string): Project {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   if (lines[lines.length - 1] === '') lines.pop();
-  let name = 'project', startName = '';
+  let name = 'project', startName = '', folder = '';
   const scripts: Script[] = [];
   let cur: string[] | null = null;
   const close = () => { if (cur && scripts.length) scripts[scripts.length - 1].text = cur.join('\n'); };
   lines.forEach((l, i) => {
-    const m = /^@(project|start|script)(?:\s+(.*))?$/.exec(l);
+    const m = /^@(project|start|script|folder)(?:\s+(.*))?$/.exec(l);
     if (m) {
       const v = (m[2] ?? '').trim();
       if (m[1] === 'project') name = v || name;
       else if (m[1] === 'start') startName = v;
-      else { close(); scripts.push({ name: v || `script${scripts.length + 1}`, text: '' }); cur = []; }
+      else if (m[1] === 'folder') folder = v;
+      else { close(); scripts.push({ name: v || `script${scripts.length + 1}`, text: '', ...(folder ? { folder } : {}) }); cur = []; }
       return;
     }
     if (cur) cur.push(l.startsWith('@@') ? l.slice(1) : l);

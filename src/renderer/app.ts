@@ -1257,10 +1257,11 @@ export class App {
    * (its REST API, see c64u.ts). A file that came from disk is read again, so
    * a rebuilt program goes over as it is now.
    */
-  async sendToUltimate(): Promise<void> {
+  /** Send a program (the one last started, unless one is given) to a real C64 Ultimate, which starts it. */
+  async sendToUltimate(file?: { name: string; data: Uint8Array; path?: string }): Promise<void> {
     const u = this.settings.ultimate;
     if (!u.device.trim()) { toast("Set your C64 Ultimate's IP address first", true, 3500); openSettings(this, 'ultimate'); return; }
-    const f = this.sendable;
+    const f = file ?? this.sendable;
     if (!f) { toast('Nothing to send yet: start a program first', true); return; }
     if (this.c64uBusy) { toast('Still sending to the Ultimate…', true); return; }
     this.c64uBusy = true;
