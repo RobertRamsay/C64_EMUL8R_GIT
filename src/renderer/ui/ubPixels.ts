@@ -50,8 +50,11 @@ class Painter {
       this.paintAt(e);
     });
     this.canvas.addEventListener('mousemove', (e) => { if (this.painting >= 0) this.paintAt(e); });
-    window.addEventListener('mouseup', () => { this.painting = -1; });
+    window.addEventListener('mouseup', this.endStroke);
   }
+
+  private endStroke = () => { this.painting = -1; };
+  dispose(): void { window.removeEventListener('mouseup', this.endStroke); }
 
   get width(): number { return this.rowBytes * (this.mc ? 4 : 8); }
 
@@ -89,7 +92,7 @@ class Painter {
 }
 
 /** Pen buttons for 2 or 4 values. */
-function penBar(names: string[], colour: (v: number) => string, pick: (v: number) => void): { el: HTMLElement; set: (n: number, mc: boolean) => void } {
+function penBar(names: string[], colour: (v: number) => string, pick: (v: number) => void, hiresInk: number): { el: HTMLElement; set: (n: number, mc: boolean) => void } {
   const el = h('div', { class: 'ubpx-pens' });
   const set = (pen: number, mc: boolean) => {
     el.textContent = '';
@@ -97,7 +100,7 @@ function penBar(names: string[], colour: (v: number) => string, pick: (v: number
     for (const v of vals) {
       const label = mc ? names[v] : v ? 'Pixel' : 'Clear';
       const b = h('button', { class: 'ubpx-pen' + (v === pen ? ' on' : ''), type: 'button', title: `${label} (key ${v === 0 ? '0' : v})` },
-        h('i', { style: `background:${colour(mc ? v : v ? 2 : 0)}` }), label);
+        h('i', { style: `background:${colour(mc ? v : v ? hiresInk : 0)}` }), label);
       b.addEventListener('click', () => { pick(v); set(v, mc); });
       el.append(b);
     }
@@ -166,7 +169,7 @@ export function editSpriteFrame(app: App, frame: number, rows: string[]): Promis
     const undo: Uint8Array[] = [];
     painter.onStroke = () => { undo.push(bytes.slice()); if (undo.length > 100) undo.shift(); };
     painter.onChange = drawPreview;
-    const pens = penBar(['See-through', 'Colour 1', 'Own colour', 'Colour 2'], (v) => pal(SPRITE_COLS[v]), (v) => { painter.pen = v; });
+    const pens = penBar(['See-through', 'Colour 1', 'Own colour', 'Colour 2'], (v) => pal(SPRITE_COLS[v]), (v) => { painter.pen = v; }, 2);
     const redraw = () => { painter.draw(); drawPreview(); pens.set(painter.pen, painter.mc); modeBtn.textContent = painter.mc ? 'Multicolour' : 'Hires'; };
     const act = (f: () => void) => () => { painter.onStroke(); f(); redraw(); };
     const modeBtn = btn('', { cls: 'small', title: 'Hires (24 pixels, . and #) or multicolour (12 wide pixels, . 1 2 3): the same bytes either way, as the VIC-II shows them', onClick: () => { painter.mc = !painter.mc; painter.pen = Math.min(painter.pen, painter.mc ? 3 : 1) || 1; redraw(); } });
@@ -196,7 +199,7 @@ export function editSpriteFrame(app: App, frame: number, rows: string[]): Promis
       btn('↑', { cls: 'small', title: 'Move up', onClick: shift(0, -1) }),
       btn('↓', { cls: 'small', title: 'Move down', onClick: shift(0, 1) }),
       btn('Undo', { cls: 'small', title: 'Undo (Ctrl+Z)', onClick: () => { const u = undo.pop(); if (u) { bytes.set(u); redraw(); } } }));
-    const done = (v: string[] | null) => { back.remove(); window.removeEventListener('keydown', keys, true); resolve(v); };
+    const done = (v: string[] | null) => { painter.dispose(); back.remove(); window.removeEventListener('keydown', keys, true); resolve(v); };
     const ok = () => done(bytesToRows(bytes, painter.mc, rows.length));
     const keys = (e: KeyboardEvent) => {
       const max = painter.mc ? 3 : 1;
@@ -231,10 +234,11 @@ export interface CharsetFile {
 }
 
 /** Read a character set file the way the compiler does (raw, or 2 more bytes of load address). */
-export function readCharset(bytes: Uint8Array): { data: Uint8Array; header: Uint8Array | null } {
+export function readCharset(bytes: Uint8Array): { data: Uint8Array; header: Uint8Array | null } | null {
   const data = new Uint8Array(2048);
-  if (bytes.length > 2048 && bytes.length <= 2050) { data.set(bytes.subarray(2, 2050)); return { data, header: bytes.slice(0, 2) }; }
-  data.set(bytes.subarray(0, 2048));
+  if (bytes.length === 2050) { data.set(bytes.subarray(2)); return { data, header: bytes.slice(0, 2) }; }
+  if (bytes.length > 2048 || bytes.length % 8) return null;
+  data.set(bytes);
   return { data, header: null };
 }
 
@@ -284,21 +288,28 @@ export function editCharset(app: App, file: CharsetFile, save: (f: CharsetFile, 
     const remember = () => { undo.push(data.slice()); if (undo.length > 100) undo.shift(); };
     painter.onStroke = remember;
     painter.onChange = () => { drawSheet(); closeArmed = false; showStatus(); };
-    const pens = penBar(['Background', 'Colour 1 ($D022)', 'Colour 2 ($D023)', 'Character colour'], (v) => pal(CHAR_COLS[v]), (v) => { painter.pen = v; });
+    const pens = penBar(['Background', 'Colour 1 ($D022)', 'Colour 2 ($D023)', 'Character colour'], (v) => pal(CHAR_COLS[v]), (v) => { painter.pen = v; }, 1);
     const modeBtn = btn('', { cls: 'small', title: 'Hires (8 pixels) or multicolour (4 wide pixels): the same bytes, as the VIC-II shows them', onClick: () => { painter.mc = !painter.mc; painter.pen = Math.min(painter.pen, painter.mc ? 3 : 1) || 1; redraw(); } });
     const redraw = () => { painter.draw(); drawSheet(); pens.set(painter.pen, painter.mc); modeBtn.textContent = painter.mc ? 'Multicolour' : 'Hires'; showStatus(); };
     const act = (f: () => void) => () => { remember(); f(); closeArmed = false; redraw(); };
     const char = () => data.subarray(cur * 8, cur * 8 + 8);
+    // Move whole pixels so the two bits of a multicolour pen stay together.
+    const horizontal = (sourceX: (x: number, width: number) => number) => act(() => {
+      const dst = char(), src = dst.slice(), w = painter.width;
+      for (let y = 0; y < 8; y++) for (let x = 0; x < w; x++) {
+        setPx(dst, y, x, painter.mc, getPx(src, y, sourceX(x, w), painter.mc));
+      }
+    });
     let clip: Uint8Array | null = null;
     const romSet = (lower: boolean) => act(() => data.set(app.c64.chargen.subarray(lower ? 2048 : 0, lower ? 4096 : 2048)));
     const tools = h('div', { class: 'ubpx-tools' },
       modeBtn,
       btn('Clear', { cls: 'small', onClick: act(() => char().fill(0)) }),
       btn('Invert', { cls: 'small', onClick: act(() => char().forEach((b, i, a) => (a[i] = b ^ 255))) }),
-      btn('Flip ↔', { cls: 'small', onClick: act(() => char().forEach((b, i, a) => { let r = 0; for (let k = 0; k < 8; k++) if (b & (1 << k)) r |= 0x80 >> k; a[i] = r; })) }),
+      btn('Flip ↔', { cls: 'small', onClick: horizontal((x, w) => w - 1 - x) }),
       btn('Flip ↕', { cls: 'small', onClick: act(() => char().reverse()) }),
-      btn('←', { cls: 'small', title: 'Move left', onClick: act(() => char().forEach((b, i, a) => (a[i] = ((b << 1) | (b >> 7)) & 255))) }),
-      btn('→', { cls: 'small', title: 'Move right', onClick: act(() => char().forEach((b, i, a) => (a[i] = ((b >> 1) | (b << 7)) & 255))) }),
+      btn('←', { cls: 'small', title: 'Move left', onClick: horizontal((x, w) => (x + 1) % w) }),
+      btn('→', { cls: 'small', title: 'Move right', onClick: horizontal((x, w) => (x + w - 1) % w) }),
       btn('↑', { cls: 'small', title: 'Move up', onClick: act(() => { const c = char(); const t = c[0]; c.copyWithin(0, 1); c[7] = t; }) }),
       btn('↓', { cls: 'small', title: 'Move down', onClick: act(() => { const c = char(); const t = c[7]; c.copyWithin(1, 0, 7); c[0] = t; }) }),
       btn('Copy', { cls: 'small', title: 'Copy this character (Ctrl+C)', onClick: () => { clip = char().slice(); toast(`Character ${cur} copied`, false, 1200); } }),
@@ -313,17 +324,23 @@ export function editCharset(app: App, file: CharsetFile, save: (f: CharsetFile, 
       const x = Math.floor((e.clientX - r.left) / r.width * 16), y = Math.floor((e.clientY - r.top) / r.height * 16);
       if (x >= 0 && x < 16 && y >= 0 && y < 16) select(y * 16 + x);
     });
-    let closeArmed = false;
-    const done = () => { back.remove(); window.removeEventListener('keydown', keys, true); resolve(); };
+    let closeArmed = false, saving = false;
+    const done = () => { painter.dispose(); back.remove(); window.removeEventListener('keydown', keys, true); resolve(); };
     const close = () => {
+      if (saving) return;
       if (dirty() && !closeArmed) { closeArmed = true; showStatus(); toast('Not saved: Save, or press Close again to leave without saving', false, 3000); return; }
       done();
     };
     const doSave = async (saveAs: boolean) => {
-      const p = await save(file, saveAs || !file.path);
+      if (saving) return;
+      saving = true;
+      const snapshot = data.slice();
+      let p: string;
+      try { p = await save({ ...file, data: snapshot }, saveAs || !file.path); }
+      finally { saving = false; }
       if (!p) return;
       file.path = p;
-      saved = data.slice();
+      saved = snapshot;
       closeArmed = false;
       showStatus();
       toast(`Saved ${p.split(/[\\/]/).pop()}`, false, 1500);

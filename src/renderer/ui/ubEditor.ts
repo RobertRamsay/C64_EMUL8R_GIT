@@ -370,7 +370,7 @@ export class UBEditor {
     ta.addEventListener('input', () => this.changed());
     ta.addEventListener('scroll', () => this.syncScroll());
     ta.addEventListener('keydown', (e) => this.onKey(e));
-    for (const ev of ['keyup', 'click', 'focus']) ta.addEventListener(ev, () => { this.updateMc(); this.updateDraw(); });
+    for (const ev of ['keyup', 'click', 'focus', 'selectionchange']) ta.addEventListener(ev, () => { this.updateMc(); this.updateDraw(); });
     ta.addEventListener('keyup', (e) => { if (!/^F\d+$/.test(e.key)) e.stopPropagation(); });
     this.assist.attach(ta);
     this.code.append(ta);
@@ -602,6 +602,7 @@ export class UBEditor {
   // ------------------------------------------------------------ text
   private changed(): void {
     if (this.ta) this.proj.scripts[this.cur].text = this.ta.value;
+    this.updateDraw();
     this.store();
     this.paint();
     clearTimeout(this.checkTimer);
@@ -833,8 +834,8 @@ export class UBEditor {
 
   private async readInclude(p: string): Promise<Uint8Array | null> {
     const s = this.app.settings.ub;
-    const name = p.split(/[\/]/).pop()!;
-    const absolute = /^([a-z]:)?[\/]/i.test(p);
+    const name = p.split(/[\\/]/).pop()!;
+    const absolute = /^([a-z]:)?[\\/]/i.test(p);
     try {
       if (absolute) return await window.host.readFile(p);
       if (s.path) return await window.host.readFile(await window.host.joinPath(await window.host.dirname(s.path), p));
@@ -1023,8 +1024,8 @@ export class UBEditor {
   /** How the program should name a file: just its name when it sits next to the program, else the whole path. */
   private async includeName(file: string): Promise<string> {
     const s = this.app.settings.ub;
-    const dir = await window.host.dirname(file);
-    if (s.path && dir === await window.host.dirname(s.path)) return file.split(/[\\/]/).pop()!;
+    const dir = async (path: string) => (await window.host.dirname(path)).replace(/\\/g, '/');
+    if (s.path && await dir(file) === await dir(s.path)) return file.split(/[\\/]/).pop()!;
     return file.replace(/\\/g, '/');
   }
 
@@ -1049,12 +1050,22 @@ export class UBEditor {
   private async openCharset(p: string, line: number): Promise<void> {
     const hostPath = await this.hostPathOf(p);
     let bytes: Uint8Array | null = null;
-    try { if (hostPath) bytes = await window.host.readFile(hostPath); } catch { /* not there yet: a new file */ }
+    try { if (hostPath) bytes = await window.host.readFile(hostPath); } catch (e) {
+      if (!/ENOENT|os error [23]\b|no such file/i.test(String(e))) {
+        toast(`Could not read ${p}: ${e}`, true, 5000);
+        return;
+      }
+    }
     const bundled = !bytes ? EXAMPLE_FILES[p.split(/[\\/]/).pop()!] : undefined;
     const fresh = !bytes && !bundled;
-    const { data, header } = bytes || bundled ? readCharset((bytes ?? bundled)!) : { data: this.app.c64.chargen.slice(0, 2048), header: /\.64c$/i.test(p) ? new Uint8Array([0x00, 0x30]) : null };
+    const source = bytes ?? bundled;
+    const charset = source ? readCharset(source) : { data: this.app.c64.chargen.slice(0, 2048), header: /\.64c$/i.test(p) ? new Uint8Array([0x00, 0x30]) : null };
+    if (!charset) {
+      toast(`Cannot edit ${p}. Expected up to 256 characters of 8 bytes each, or 2050 bytes with a load address.`, true, 5000);
+      return;
+    }
     if (fresh) toast(`${p} isn't there yet: it starts as the C64's own letters`, false, 3500);
-    const file: CharsetFile = { data, header, path: bundled ? '' : hostPath, name: p.split(/[\\/]/).pop()! };
+    const file: CharsetFile = { ...charset, path: bundled ? '' : hostPath, name: p.split(/[\\/]/).pop()! };
     let wrote = '';
     await editCharset(this.app, file, async (f, saveAs) => {
       const at = await this.writeCharset(f, saveAs || (!f.path && !hostPath));
@@ -1198,6 +1209,7 @@ export class UBEditor {
     this.check();
     this.ta.focus();
     this.ta.setSelectionRange(0, 0);
+    this.updateDraw();
     this.ta.scrollTop = 0;
     if (!path) toast(`Opened ${what}`, false, 1500);
     return true;
