@@ -27,6 +27,8 @@ const api = {
   /** fullscreen on/off; resolves to whether it was fullscreen before */
   setFullscreen: (on: boolean): Promise<boolean> => ipcRenderer.invoke('win:set-fullscreen', on),
   setTitle: (t: string) => ipcRenderer.invoke('win:title', t),
+  /** close the window like its title-bar button (for systems that draw no title bar) */
+  closeWindow: (): Promise<void> => ipcRenderer.invoke('win:close'),
   pathForFile: (f: File) => webUtils.getPathForFile(f),
   /** VICE binary monitor: listen on "ip4://host:port"; resolves to an error message or null */
   binmonListen: (address: string): Promise<string | null> => ipcRenderer.invoke('binmon:listen', address),

@@ -106,6 +106,12 @@ export function saveSettings(s: Settings): void {
   saveTimer = window.setTimeout(() => window.host.saveSettings(s), 300);
 }
 
+/** Save now, without the delay (before the window closes). */
+export async function flushSettings(s: Settings): Promise<void> {
+  clearTimeout(saveTimer);
+  await window.host.saveSettings(s);
+}
+
 export const SID2_ADDRESSES = [0, 0xd420, 0xd440, 0xd500, 0xd600, 0xde00, 0xdf00];
 export const REU_SIZES = [0, 128, 256, 512, 1024, 2048, 4096, 8192, 16384];
 export const TURBO_SPEEDS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 77];

@@ -53,6 +53,7 @@ if (T && !(window as unknown as { host?: HostApi }).host) {
     toggleFullscreen: () => invoke('toggle_fullscreen'),
     setFullscreen: (on: boolean) => invoke('set_fullscreen', { on }),
     setTitle: (t: string) => invoke('set_title', { t }),
+    closeWindow: () => invoke('close_window'),
     pathForFile: (f: File) => dropPaths.get(f) ?? '',
     onLaunchArgs: (cb) => { void T.event.listen('launch-args', (e) => cb(e.payload)); },
     binmonListen: (address: string) => invoke('binmon_listen', { address }),

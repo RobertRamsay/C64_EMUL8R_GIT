@@ -668,7 +668,7 @@ export class DebuggerUI {
     if (path) toast(`${labels.size} labels saved`);
   }
 
-  private async flushNotes(): Promise<void> {
+  async flushNotes(): Promise<void> {
     clearTimeout(this.notesTimer);
     if (!this.notesDirty || !this.notesFile) return;
     this.notesDirty = false;

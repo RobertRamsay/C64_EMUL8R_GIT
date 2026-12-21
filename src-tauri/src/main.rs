@@ -427,6 +427,11 @@ fn set_fullscreen(window: WebviewWindow, on: bool) -> bool {
 #[tauri::command]
 fn set_title(window: WebviewWindow, t: String) { let _ = window.set_title(&t); }
 
+/// Close the window the way its title-bar button does (close-requested runs, then the app exits):
+/// the toolbar's close button, for systems with no title bar (bare X displays, kiosks).
+#[tauri::command]
+fn close_window(window: WebviewWindow) { let _ = window.close(); }
+
 #[tauri::command]
 fn toggle_devtools(window: WebviewWindow) {
     if window.is_devtools_open() { window.close_devtools(); } else { window.open_devtools(); }
@@ -859,7 +864,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             roms_find, roms_palettes, open_file, save_file, choose_dir, read_file, read_text, write_file,
             list_dir, join_path, dirname, home_dir, user_data_dir, app_args, settings_load, settings_save,
-            toggle_fullscreen, set_fullscreen, set_title, toggle_devtools, capture_config, capture_log, capture_eval, capture_quit,
+            toggle_fullscreen, set_fullscreen, set_title, close_window, toggle_devtools, capture_config, capture_log, capture_eval, capture_quit,
             binmon_listen, binmon_send, c64u_request, c64u_ftp_put, c64u_ftp_clean, native_pads
         ])
         .build(tauri::generate_context!())

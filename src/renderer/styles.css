@@ -70,6 +70,19 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 800; letter-spacing: .08em; font-size: 16px; margin-right: 8px; white-space: nowrap; }
 .brand-logo { width: 30px; height: 30px; display: block; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .5)); }
+/* the logo is also the close button (systems with no title bar): an ✕ on hover / keyboard focus */
+.brand-close { position: relative; width: 30px; height: 30px; padding: 0; margin: 0; border: 0; border-radius: 50%; background: none; box-shadow: none; cursor: pointer; flex: none; }
+.brand-close .brand-x {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%;
+  background: #d83b3b; color: #fff; font-size: 16px; font-weight: 700; line-height: 1; letter-spacing: 0;
+  opacity: 0; transform: scale(.7); transition: opacity .12s, transform .12s; pointer-events: none;
+}
+.brand-close .brand-logo { transition: opacity .12s; }
+.brand-close:hover .brand-x, .brand-close:focus-visible .brand-x { opacity: 1; transform: none; }
+.brand-close:hover .brand-logo, .brand-close:focus-visible .brand-logo { opacity: 0; }
+.brand-close:active .brand-x { background: #b02a2a; }
+.brand-close:focus { outline: none; }
+.brand-close:focus-visible { box-shadow: 0 0 0 2px var(--silver); }
 .brand-c64, .brand-emu { background: var(--chrome); -webkit-background-clip: text; background-clip: text; color: transparent; filter: drop-shadow(0 1px 0 rgba(0, 0, 0, .6)); }
 .brand-c64 { margin-right: -5px; }
 .brand-emu { font-weight: 600; background: var(--chrome-soft); -webkit-background-clip: text; background-clip: text; }

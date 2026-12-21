@@ -23,7 +23,7 @@ import { SPRITES_ONLY_KEY } from '../core/vic';
 import { AudioOut } from './audio';
 import { Video } from './video';
 import { InputManager, DEVICE_NAMES } from './input';
-import { Settings, keyLabel, loadSettings, saveSettings, REU_SIZES, TURBO_SPEEDS } from './settings';
+import { Settings, flushSettings, keyLabel, loadSettings, saveSettings, REU_SIZES, TURBO_SPEEDS } from './settings';
 import { btn, dropdown, h, icon, installTooltips, menuItem, toast, clear, hex4 } from './ui/dom';
 import { openSettings } from './ui/settingsDialog';
 import { DebuggerUI } from './ui/debugger';
@@ -121,6 +121,14 @@ export class App {
     this.buildToolbar();
     this.buildReuStatus();
     document.getElementById('brand-ver')!.textContent = 'v' + __APP_VERSION__;
+    const closeBtn = document.getElementById('brand-close')!;
+    closeBtn.addEventListener('click', () => void this.closeApp());
+    // keys on the focused button are the button's, not the C64's (Enter/Space would be RETURN/SPACE, Tab is CTRL)
+    closeBtn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); if (!e.repeat) void this.closeApp(); }
+      else if (e.key === 'Tab') e.stopPropagation();
+    });
+    closeBtn.addEventListener('keyup', (e) => { if (e.key === 'Enter' || e.key === ' ' || e.key === 'Tab') e.stopPropagation(); });
     document.getElementById('st-version')!.textContent = 'v' + __APP_VERSION__;
     window.host.setTitle(`C64EMUL8R ${__APP_VERSION__}`);
     this.debugger = new DebuggerUI(this);
@@ -263,6 +271,19 @@ export class App {
   }
 
   persist(): void { saveSettings(this.settings); }
+
+  /**
+   * The toolbar's close button (the logo): for systems that draw no title bar
+   * (a bare X display, kiosks). Saves what the delayed saves would have written,
+   * then closes the window the way its own close button does.
+   */
+  async closeApp(): Promise<void> {
+    try {
+      await Promise.allSettled([flushSettings(this.settings), this.flushDisk(), this.debugger.flushNotes()]);
+    } finally {
+      await window.host.closeWindow();
+    }
+  }
 
   // Drag the bottom debugger panel's top edge to trade screen space for panel space.
   private static readonly MIN_SCREEN = 160;
