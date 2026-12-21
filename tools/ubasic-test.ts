@@ -332,6 +332,62 @@ for (const addr of ['$C000', '$4000', '$0900']) {
   screenHas('...and still runs and returns to READY', src, ['BIG 1234 77', 'READY.']);
 }
 
+// the second SID: voices 4-6 (sid2 at), fixed and from a variable, volume and filter on both chips
+{
+  const src = 'sid2 at $D500\nvolume 12\nvoice wave(1) = W_SAW\nvoice note(1) = "C4"\nvoice on(1)\nvoice wave(4) = W_PULSE\nvoice pulse(4) = 2048\nvoice note(4) = "E4"\nvoice on(4)\n' +
+    'v = 6\nvoice wave(v) = W_NOISE\nvoice frequency(v) = 5000\nvoice on(v)\nfilter cutoff 1000\nfilter voice(5) on\nfilter type F_LOWPASS\nforever : wait frame : end forever';
+  const r = compile(src);
+  const c = new C64();
+  c.loadRoms(roms); c.applyConfig({ sid2Address: 0xd500 }); c.hardReset(); c.updateTraps();
+  attachMedia(c, 'sid2.prg', r.prg, true);
+  for (let i = 0; i < 260; i++) c.runFrame();
+  const s1 = c.sid.regs, s2 = c.sid2!.regs;
+  const f = (rg: Uint8Array, v: number) => rg[v * 7] | (rg[v * 7 + 1] << 8);
+  check('sid2: voices 4-6 play on the second SID (fixed and from a variable), volume and filter on both',
+    r.sid2 === 0xd500 && f(s1, 0) === noteFreq(48) && s1[4] === 0x21 && f(s2, 0) === noteFreq(52) && s2[4] === 0x41 && s2[3] === 8 &&
+    f(s2, 2) === 5000 && s2[18] === 0x81 && (s1[0x18] & 15) === 12 && (s2[0x18] & 15) === 12 && (s2[0x18] >> 4) === 1 &&
+    (s2[0x17] & 7) === 2 && (s1[0x17] & 7) === 0 && s2[0x16] === s1[0x16] && s1[0x16] === 1000 >> 3,
+    JSON.stringify({ sid2: r.sid2, s1: Array.from(s1.slice(0, 25)), s2: Array.from(s2.slice(0, 25)) }));
+  const bad = (code: string, want: string) => { try { compile(code); check(`sid2 refused: ${code}`, false, 'compiled'); } catch (e) { check(`sid2 refused: ${code}`, e instanceof UBError && e.message.includes(want), String(e)); } };
+  bad('sid2 at $D410\nvoice on(4)', '$D420-$D7E0');
+  bad('sid2 at $D430', 'steps of $20');
+  bad('sid2 at $D800', '$D420-$D7E0');
+  bad('sid2 at $D420\nsid2 at $D500', 'already set');
+  bad('procedure p\nsid2 at $D500\nend procedure', 'main program');
+  bad('filter voice(0) on', '4, 5 and 6');
+  bad('voice on(7)', '4, 5 and 6');
+  check('sid2: a program with only voices 1-3 needs no second SID', compile('voice on(1)').sid2 === undefined);
+  check('sid2: voice 4 alone uses $D420', compile('voice on(4)').sid2 === 0xd420);
+  check('sid2: explicit address works with POKE alone', compile('sid2 at $DE00\npoke $DE18, 15').sid2 === 0xde00);
+  const dynamic = compile(`
+    for v = 1 to 6
+      voice frequency(v) = v * 500
+      voice envelope(v) = 1, 2, 10, 4
+      voice on(v)
+      filter voice(v) on
+    next
+    v = 2 : filter voice(v) off
+    v = 6 : filter voice(v) off
+    filter resonance 9
+    v = 0 : voice off(v)
+    v = 7 : voice off(v)
+    v = 257 : voice off(v) : filter voice(v) off
+    poke $C000, 1
+    while peek($C001) = 0 : wait frame : end while
+  `);
+  c.applyConfig({ sid2Address: dynamic.sid2 ?? 0 });
+  attachMedia(c, 'variables.prg', dynamic.prg, true);
+  frames(c, 220);
+  const chips = [c.sid.regs, c.sid2?.regs];
+  check('sid2: variable selectors alone enable both chips, ignore invalid indices and keep filter routes separate',
+    dynamic.sid2 === 0xd420 && chips.every((regs, i) => regs && regs[23] === (i ? 0x93 : 0x95) &&
+      [0, 1, 2].every((v) => f(regs, v) === (3 * i + v + 1) * 500 && regs[7 * v + 4] === 0x11 &&
+        regs[7 * v + 5] === 0x12 && regs[7 * v + 6] === 0xa4)), JSON.stringify(chips.map((regs) => regs && [...regs])));
+  c.ram[0xc001] = 1;
+  frames(c, 10);
+  check('sid2: returning to BASIC releases all six voices', chips.every((regs) => regs && [4, 11, 18].every((n) => !(regs[n] & 1))));
+}
+
 // written out as assembly source (the C64 Dev Machine export), every example assembles back to the same bytes
 {
   const { readdirSync } = require('node:fs') as typeof import('node:fs');
@@ -688,7 +744,7 @@ try {
 } catch (e) { check('sound effect', false, String(e)); }
 
 compileError('bad note', 'play "H4"', /isn't a note/);
-compileError('voices 1-3', 'voice on(4)', /1, 2 and 3/);
+compileError('voices 1-6', 'voice on(7)', /4, 5 and 6/);
 compileError('unknown effect', 'sound boing', /effects are/);
 compileError('envelope values', 'voice envelope(1) = 16, 0, 0, 0', /0 to 15/);
 

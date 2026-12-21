@@ -60,6 +60,8 @@ export interface CompileResult {
   debug?: { at: number; items: DebugItem[]; sites: DebugSite[] };
   /** with CompileOptions.source: everything needed to write the program out as assembly source */
   source?: ProgramSource;
+  /** the second SID's address when the program uses voices 4-6 (the emulator switches it on there) */
+  sid2?: number;
 }
 
 /** The program as the assembler made it, for writing it out as source (see source.ts). */
@@ -274,7 +276,7 @@ class Gen {
     if (this.usesBitmap || this.usesDisplay) { this.use('textreset'); a.bss('rt_wasbm', 1); a.op('JSR', 'abs', 'rt_textreset'); }
     if (this.usesSound) {
       // let every voice go (release) so nothing hangs on after the program
-      for (let v = 0; v < 3; v++) { a.op('LDA', 'abs', { l: 'rt_vctl', off: v }); a.op('AND', 'imm', 0xfe); a.op('STA', 'abs', 0xd404 + v * 7); }
+      for (let v = 0; v < (this.a.sid2 ? 6 : 3); v++) { a.op('LDA', 'abs', { l: 'rt_vctl', off: v }); a.op('AND', 'imm', 0xfe); a.op('STA', 'abs', this.sidReg(0xd404, v)); }
     }
     a.op('LDX', 'abs', '__sp'); a.op('TXS'); a.op('RTS');
     if (this.usesIrq) {
@@ -373,6 +375,7 @@ class Gen {
     }
     return {
       prg, start: this.org, codeEnd, end, image, loaderEnd, basicOff: this.basicOff, lineMap: this.lineMap, labels, warnings: this.warnings, bitmap: this.usesBitmap,
+      ...(this.a.sid2 ? { sid2: this.a.sid2 } : {}),
       blobs: this.blobs.map((b) => ({ from: b.from, to: b.from + b.bytes.length, what: b.what })),
       breakpoints: this.bps.map((b) => ({ addr: a.labels.get(b.label)!, line: b.line })),
       watches: this.watchList.map((w) => ({ name: w.name, addr: a.labels.get(w.label)! + w.off, size: w.size })),
@@ -584,6 +587,7 @@ class Gen {
 
   // ------------------------------------------------------------ before code
   private prepass(): void {
+    if (this.prog.sid2) this.a.sid2 = this.prog.sid2.addr;
     for (const r of this.prog.routines) {
       if (this.routines.has(r.name)) this.err(`There are two functions or procedures called "${r.name}"`, r);
       const params = r.params.map((p) => p.name);
@@ -638,6 +642,9 @@ class Gen {
       if (s.k === 'charsetUse') this.usesDisplay = true;
       if (spriteKinds.has(s.k)) this.usesSprites = true;
       if (soundKinds.has(s.k) && s.k !== 'stopMusic') this.usesSound = true;
+      // A variable can select either chip at runtime.
+      const vv = s.k === 'voiceGate' || s.k === 'voiceSet' ? s.v : s.k === 'filter' ? s.v : undefined;
+      if (vv) { const c = foldConst(vv); if (c === undefined || (c >= 4 && c <= 6)) this.a.sid2 = this.prog.sid2?.addr ?? 0xd420; }
       walkExprs(s, (e) => { if (e.k === 'sprite' || e.k === 'hits' || e.k === 'bghit') this.usesSprites = true; });
       if (s.k === 'spriteDefine') addFrame(s.frame, s.data, s);
       else if (s.k === 'includeSprites') {
@@ -2284,18 +2291,44 @@ class Gen {
   }
 
   // ------------------------------------------------------------ sound
-  /** A fixed voice (1-3 -> 0-2), or null: then X = voice - 1 and Y = its register offset. */
-  private voice(v: Expr): number | null {
+  /** Fixed voices use direct addresses. For a variable, X selects the shadow
+   * byte and Y the register offset within the chip. Ignore invalid indices. */
+  private withVoice(v: Expr, emit: (k: number | null) => void, preserveValue = false): void {
     const c = foldConst(v);
-    if (c !== undefined) { if (c < 1 || c > 3) this.err('Voices are 1, 2 and 3', v); return c - 1; }
-    this.ev(v); this.a.op('SEC'); this.a.op('SBC', 'imm', 1); this.a.op('AND', 'imm', 3); this.a.op('TAX');
-    this.a.op('LDY', 'abx', this.use('voff'));
-    return null;
+    if (c !== undefined) {
+      if (c < 1 || c > 6) this.err('Voices are 1, 2 and 3, and 4, 5 and 6 on the second SID', v);
+      emit(c - 1);
+      return;
+    }
+    const a = this.a, skip = a.fresh();
+    // A function in the selector can use the same temporaries as the value.
+    if (preserveValue) for (const z of [T2, T2 + 1]) { a.op('LDA', 'zp', z); a.op('PHA'); }
+    this.ev(v);
+    a.op('CPX', 'imm', 0);
+    const low = a.fresh();
+    a.op('BEQ', 'rel', low); a.op('LDA', 'imm', 0);
+    a.label(low); a.op('TAX'); a.op('DEX');
+    if (preserveValue) for (const z of [T2 + 1, T2]) { a.op('PLA'); a.op('STA', 'zp', z); }
+    a.op('CPX', 'imm', 6); a.op('BCS', 'rel', skip);
+    a.op('LDY', 'abx', this.use('voff'));
+    emit(null);
+    a.label(skip);
   }
+  /** a register of voice k's chip: reg is its address on the first SID for voice 1 */
+  private sidReg(reg: number, k: number): number { return k < 3 ? reg + k * 7 : reg - 0xd400 + this.a.sid2 + (k - 3) * 7; }
   /** an instruction on a SID voice register (reg = its address for voice 1) */
   private sid(op: string, reg: number, k: number | null): void {
-    if (k !== null) this.a.op(op, 'abs', reg + k * 7); else this.a.op(op, 'aby', reg);
+    if (k !== null) { this.a.op(op, 'abs', this.sidReg(reg, k)); return; }
+    if (!this.a.sid2) { this.a.op(op, 'aby', reg); return; }
+    // X = voice - 1: voices 4-6 are on the second SID (Y is the offset within the chip)
+    const two = this.a.fresh(), done = this.a.fresh();
+    this.a.op('CPX', 'imm', 3); this.a.op('BCS', 'rel', two);
+    this.a.op(op, 'aby', reg); this.a.op('JMP', 'abs', done);
+    this.a.label(two); this.a.op(op, 'aby', reg - 0xd400 + this.a.sid2);
+    this.a.label(done);
   }
+  /** the value in A to the second SID's register too (volume, filter), when there is one */
+  private sid2Too(reg: number): void { if (this.a.sid2) this.a.op('STA', 'abs', reg - 0xd400 + this.a.sid2); }
   private vctl(op: string, k: number | null): void {
     if (k !== null) this.a.op(op, 'abs', { l: 'rt_vctl', off: k }); else this.a.op(op, 'abx', 'rt_vctl');
   }
@@ -2307,8 +2340,9 @@ class Gen {
         this.ev(s.e); a.op('AND', 'imm', 15); a.op('STA', 'abs', 'rt_vol'); a.op('JSR', 'abs', this.use('sndvol'));
         return;
       case 'voiceGate': {
-        const k = this.voice(s.v);
-        this.vctl('LDA', k); a.op(s.on ? 'ORA' : 'AND', 'imm', s.on ? 1 : 0xfe); this.vctl('STA', k); this.sid('STA', 0xd404, k);
+        this.withVoice(s.v, (k) => {
+          this.vctl('LDA', k); a.op(s.on ? 'ORA' : 'AND', 'imm', s.on ? 1 : 0xfe); this.vctl('STA', k); this.sid('STA', 0xd404, k);
+        });
         return;
       }
       case 'voiceSet': {
@@ -2326,21 +2360,22 @@ class Gen {
             this.ev(s.e[i + 1]); a.op('AND', 'imm', 15); a.op('ORA', 'zp', dst); a.op('STA', 'zp', dst);
           }
         } else { this.ev(s.e[0]); a.op('STA', 'zp', T2); a.op('STX', 'zp', T2 + 1); }
-        const k = this.voice(s.v);
-        switch (s.prop) {
-          case 'wave':
-            this.vctl('LDA', k); a.op('AND', 'imm', 1); a.op('ORA', 'zp', T2); this.vctl('STA', k); this.sid('STA', 0xd404, k);
-            return;
-          case 'pulse':
-            a.op('LDA', 'zp', T2); this.sid('STA', 0xd402, k); a.op('LDA', 'zp', T2 + 1); a.op('AND', 'imm', 15); this.sid('STA', 0xd403, k);
-            return;
-          case 'frequency': case 'note':
-            a.op('LDA', 'zp', T2); this.sid('STA', 0xd400, k); a.op('LDA', 'zp', T2 + 1); this.sid('STA', 0xd401, k);
-            return;
-          case 'envelope':
-            a.op('LDA', 'zp', T2); this.sid('STA', 0xd405, k); a.op('LDA', 'zp', T2 + 1); this.sid('STA', 0xd406, k);
-            return;
-        }
+        this.withVoice(s.v, (k) => {
+          switch (s.prop) {
+            case 'wave':
+              this.vctl('LDA', k); a.op('AND', 'imm', 1); a.op('ORA', 'zp', T2); this.vctl('STA', k); this.sid('STA', 0xd404, k);
+              return;
+            case 'pulse':
+              a.op('LDA', 'zp', T2); this.sid('STA', 0xd402, k); a.op('LDA', 'zp', T2 + 1); a.op('AND', 'imm', 15); this.sid('STA', 0xd403, k);
+              return;
+            case 'frequency': case 'note':
+              a.op('LDA', 'zp', T2); this.sid('STA', 0xd400, k); a.op('LDA', 'zp', T2 + 1); this.sid('STA', 0xd401, k);
+              return;
+            case 'envelope':
+              a.op('LDA', 'zp', T2); this.sid('STA', 0xd405, k); a.op('LDA', 'zp', T2 + 1); this.sid('STA', 0xd406, k);
+              return;
+          }
+        }, true);
         return;
       }
       case 'play': {
@@ -2371,26 +2406,40 @@ class Gen {
         switch (s.prop) {
           case 'cutoff':
             this.ev(s.e); a.op('STA', 'zp', T2); a.op('STX', 'zp', T2 + 1);
-            a.op('AND', 'imm', 7); a.op('STA', 'abs', 0xd415);
+            a.op('AND', 'imm', 7); a.op('STA', 'abs', 0xd415); this.sid2Too(0xd415);
             for (let i = 0; i < 3; i++) { a.op('LSR', 'zp', T2 + 1); a.op('ROR', 'zp', T2); }
-            a.op('LDA', 'zp', T2); a.op('STA', 'abs', 0xd416);
+            a.op('LDA', 'zp', T2); a.op('STA', 'abs', 0xd416); this.sid2Too(0xd416);
             return;
           case 'resonance':
             this.ev(s.e); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('STA', 'zp', T2);
             a.op('LDA', 'abs', 'rt_fres'); a.op('AND', 'imm', 0x0f); a.op('ORA', 'zp', T2); a.op('STA', 'abs', 'rt_fres'); a.op('STA', 'abs', 0xd417);
+            if (this.a.sid2) { a.op('LDA', 'abs', 'rt_fres2'); a.op('AND', 'imm', 0x0f); a.op('ORA', 'zp', T2); a.op('STA', 'abs', 'rt_fres2'); this.sid2Too(0xd417); }
             return;
           case 'type':
             this.ev(s.e); a.op('AND', 'imm', 7); a.op('STA', 'abs', 'rt_fmode'); a.op('JSR', 'abs', this.use('sndvol'));
             return;
           case 'voice': {
-            const c = foldConst(s.v!);
-            if (c === undefined || c < 1 || c > 3) this.err('filter voice needs a fixed voice number: 1, 2 or 3', s.v!);
-            const bit = 1 << (c - 1);
-            const off = a.fresh(), d = a.fresh();
-            this.ev(s.e); a.op('STX', 'zp', T4); a.op('ORA', 'zp', T4); a.op('BEQ', 'rel', off);
-            a.op('LDA', 'abs', 'rt_fres'); a.op('ORA', 'imm', bit); a.op('JMP', 'abs', d);
-            a.label(off); a.op('LDA', 'abs', 'rt_fres'); a.op('AND', 'imm', ~bit & 0xff);
-            a.label(d); a.op('STA', 'abs', 'rt_fres'); a.op('STA', 'abs', 0xd417);
+            this.ev(s.e); a.op('STX', 'zp', T2); a.op('ORA', 'zp', T2); a.op('STA', 'zp', T2);
+            this.withVoice(s.v!, (k) => {
+              const route = (two: boolean) => {
+                const shadow = two ? 'rt_fres2' : 'rt_fres';
+                const off = a.fresh(), done = a.fresh();
+                a.op('LDA', 'zp', T2); a.op('BEQ', 'rel', off);
+                if (k === null) a.op('LDA', 'abx', this.use('vbit'));
+                else a.op('LDA', 'imm', 1 << (k % 3));
+                a.op('ORA', 'abs', shadow); a.op('JMP', 'abs', done);
+                a.label(off);
+                if (k === null) { a.op('LDA', 'abx', this.use('vbit')); a.op('EOR', 'imm', 255); }
+                else a.op('LDA', 'imm', 255 ^ (1 << (k % 3)));
+                a.op('AND', 'abs', shadow);
+                a.label(done); a.op('STA', 'abs', shadow); a.op('STA', 'abs', two ? this.a.sid2 + 0x17 : 0xd417);
+              };
+              if (k !== null) { route(k >= 3); return; }
+              const second = a.fresh(), done = a.fresh();
+              a.op('CPX', 'imm', 3); a.op('BCS', 'rel', second);
+              route(false); a.op('JMP', 'abs', done);
+              a.label(second); route(true); a.label(done);
+            }, true);
             return;
           }
         }

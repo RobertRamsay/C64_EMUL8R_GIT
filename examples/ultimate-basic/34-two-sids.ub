@@ -1,0 +1,61 @@
+// 34 TWO SIDS: six voices with a second SID chip
+//
+// Many C64s (and every Ultimate 64) can have a second SID chip. Its three voices
+// are voices 4, 5 and 6: every voice command works on them.
+//   sid2 at $D420       where the second chip is (one line, anywhere in the main program)
+//                       $D420 is the usual place; others: $D500, $DE00 ... in steps of $20
+// A variable voice number or voices 4-6 without "sid2 at" mean $D420.
+// volume and filter cutoff / resonance / type set both chips the same;
+// filter voice(4) on sends voice 4 through the second chip's filter.
+// When you press Run, the emulator switches its second SID on where the program says.
+
+sid2 at $D420
+
+cls
+volume 15
+print "SIX VOICES: A CHORD ON TWO SIDS"
+
+// the first chip: C major, low and soft
+for v = 1 to 3
+  voice wave(v) = W_TRIANGLE
+  voice envelope(v) = 2, 0, 12, 8
+next
+voice note(1) = "C3"
+voice note(2) = "E3"
+voice note(3) = "G3"
+
+// the second chip: the same chord an octave up, brighter
+for v = 4 to 6
+  voice wave(v) = W_PULSE
+  voice pulse(v) = 1024
+  voice envelope(v) = 2, 0, 10, 8
+next
+voice note(4) = "C4"
+voice note(5) = "E4"
+voice note(6) = "G4"
+
+// one voice at a time, then all six together
+for v = 1 to 6
+  print "VOICE "; v
+  voice on(v)
+  wait frames 25
+next
+wait frames 60
+
+// the second chip through its filter: a sweep
+filter type F_LOWPASS
+filter resonance 12
+for v = 4 to 6
+  filter voice(v) on
+next
+print "THE SECOND SID'S FILTER"
+for c = 200 to 2000 step 30
+  filter cutoff c
+  wait frame
+next
+
+for v = 1 to 6
+  voice off(v)
+next
+wait frames 50
+print "DONE"

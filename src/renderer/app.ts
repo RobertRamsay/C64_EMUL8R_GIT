@@ -93,7 +93,7 @@ export class App {
   private sidNextBtn!: HTMLButtonElement;
   private sidSongBtn!: HTMLButtonElement;
   /** the file last autostarted: REBOOT loads it again */
-  private lastStart: { name: string; data: Uint8Array; path?: string } | null = null;
+  private lastStart: { name: string; data: Uint8Array; path?: string; ubSid2?: number } | null = null;
   /** the program last started (SID tunes too): "Send to C64 Ultimate" sends it */
   private sendable: { name: string; data: Uint8Array; path?: string } | null = null;
   private c64uBusy = false;
@@ -877,6 +877,16 @@ export class App {
   }
 
   private cliOverrides: Partial<Settings['machine']> = {};
+
+  /** The editor's SID belongs to the running program, not the saved machine or CLI settings. */
+  private programSid2(addr?: number): void {
+    if (!addr && !this.lastStart?.ubSid2) return;
+    const sid2Address = addr ?? this.cliOverrides.sid2Address ?? this.settings.machine.sid2Address;
+    if (this.c64.config.sid2Address === sid2Address) return;
+    this.c64.applyConfig({ sid2Address });
+    if (this.c64.sid2) this.c64.sid2.quality = this.settings.audio.sidQuality;
+    if (addr) toast(`Second SID switched on at $${hex4(addr)} for this program`, false, 4000);
+  }
   private sessionCfg: UltimateCfgOverride | null = null;
 
   private applySessionCfg(cfg: UltimateCfgOverride | null): void {
@@ -932,7 +942,7 @@ export class App {
     this.c64.uci.setFs(this.createHostUciFs(f.dir, f.sep));
   }
 
-  async attach(name: string, data: Uint8Array, autostart: boolean, path?: string, fromArchive?: ArchiveSource): Promise<void> {
+  async attach(name: string, data: Uint8Array, autostart: boolean, path?: string, fromArchive?: ArchiveSource, ubSid2?: number): Promise<void> {
     if (!this.c64.hasRoms) { toast('Load ROMs first', true); return; }
     if (isArchive(data)) { await this.attachArchive(name, data, autostart, path); return; }
     if (!fromArchive && /\.(u64|cfg)$/i.test(name)) {
@@ -954,7 +964,7 @@ export class App {
       }
       const kind = detectMedia(name, data);
       if (kind === 'snapshot') { this.loadStateObj(deserializeState(data)); void this.loadMediaSymbols(path); toast('Snapshot loaded'); return; }
-      if (kind === 'sid') { this.playSid(data, name); void this.loadMediaSymbols(path); if (autostart) this.sendable = { name, data, path }; return; }
+      if (kind === 'sid') { this.programSid2(); this.playSid(data, name); void this.loadMediaSymbols(path); if (autostart) this.sendable = { name, data, path }; return; }
       // an REU image fills the REU (a session override, like -reuimage); opened to start,
       // it also starts the program next to it (same name, or the only one in the folder)
       if (kind === 'reu') {
@@ -965,6 +975,7 @@ export class App {
         return;
       }
       if (!fromArchive) await this.prepareFolderSession(name, path);
+      if (autostart) this.programSid2(ubSid2);
       // autostarting other media removes a cartridge that would take over on reset
       if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) this.c64.attachCartridge(null);
       this.sidInfo = null;
@@ -980,7 +991,10 @@ export class App {
       if (autostart && path && kind !== 'bin' && !this.skipSiblingReu) void this.loadSiblingReu(name, path);
       this.skipSiblingReu = false;
       void this.loadMediaSymbols(path);
-      if (autostart) this.lastStart = this.sendable = { name, data, path };
+      if (autostart) {
+        this.lastStart = { name, data, path, ubSid2 };
+        this.sendable = this.lastStart;
+      }
       if (isDisk) this.setDiskSource(name, fromArchive ? fromArchive.savedPath(name) : path);
       this.mediaLabel = fromArchive ? `${desc} (from ${fromArchive.name})` : desc;
       this.running = true;
@@ -1235,7 +1249,7 @@ export class App {
         toast('Could not read the file again: using the copy from before', true, 3000);
       }
     }
-    this.attach(last!.name, last!.data, true, last!.path);
+    await this.attach(last!.name, last!.data, true, last!.path, undefined, last!.ubSid2);
   }
 
   /**

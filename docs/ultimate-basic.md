@@ -200,6 +200,7 @@ Fractions use a whole part plus a hidden 1/256 part per sprite. At 50 frames/s,
 ### Sound
 | Command | Meaning |
 |---|---|
+| `sid2 at $D420` | a second SID: its voices are voices 4-6 (volume and filter set both chips) |
 | `volume n` | master volume |
 | `voice wave(v) = W_PULSE` | waveform |
 | `voice envelope(v) = a, d, s, r` | ADSR |
@@ -208,7 +209,16 @@ Fractions use a whole part plus a hidden 1/256 part per sprite. At 50 frames/s,
 | `play "C4 E4 G4"` | music string in the background |
 | `filter cutoff n`, `filter resonance n`, `filter type F_LOWPASS`, `filter voice(v) on` | filter |
 | `sound beep / zap / explosion / pickup` | ready-made effects |
-| `play sid "x.sid"`, `stop sid`, `sid2 at $D420` | SID tunes, second SID |
+| `include music "x.sid" as tune`, `play music tune`, `stop music` | SID tunes (see Included files) |
+
+Voices 1–3 use the first SID and 4–6 use the second. A fixed voice of 4–6 or a variable
+voice number enables the second chip at `$D420`. To choose another address, put
+`sid2 at $D500` once in the main program. Valid addresses run from `$D420` to `$D7E0`
+or `$DE00` to `$DFE0` in steps of `$20`. Avoid addresses used by other hardware.
+The editor sets the address for Run. A standalone PRG needs the same hardware configuration.
+Volume, filter cutoff, resonance and type apply to both chips. Use `filter voice(v) on`
+to route just that voice. Out-of-range constants are errors and invalid runtime voice numbers
+are ignored. See example 34 for a six-voice chord and a filter sweep.
 
 ### Time and memory
 | Command | Meaning |
@@ -431,7 +441,7 @@ interrupts, disk, Ultimate commands, source-level debugging.
     `sound beep/zap/explosion/pickup/jump/hit` (voice 3), `filter cutoff/resonance/type`,
     `filter voice(v) on/off`.
   - Examples 13-20, including a complete game (catch the stars).
-- Not yet at this stage (all built later: text variables 6b, includes and `play music` 6c, mouse and paddles 6d): `sid2`.
+- Second SID support includes `sid2 at`, voices 4–6 and per-chip filter routing (example 34).
 - Stage 4, suggestions and reference: done. One catalogue (`src/core/ubasic/catalogue.ts`,
   about 200 entries, every example compiles in the tests) feeds all of it:
   - Suggestions while typing (`src/renderer/ui/ubAssist.ts`), with the syntax and description

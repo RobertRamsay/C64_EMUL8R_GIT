@@ -192,7 +192,8 @@ export type CmdOp = 'setchar' | 'setcolour' | 'fill' | 'reverse' | 'screen' | 'c
 export interface Param { name: string; def?: Expr }
 /** lib: part of the built-in library (written in Ultimate BASIC), not the user's program */
 export interface Routine extends Pos { name: string; isFunction: boolean; params: Param[]; body: Stmt[]; lib?: boolean }
-export interface Program { main: Stmt[]; routines: Routine[]; /** where the machine code goes (code at $C000) */ codeAt?: { addr: number } & Pos }
+export interface Program { main: Stmt[]; routines: Routine[]; /** where the machine code goes (code at $C000) */ codeAt?: { addr: number } & Pos;
+  /** where the second SID is (sid2 at $D420): voices 4-6 */ sid2?: { addr: number } & Pos }
 
 import { EFFECT_NAMES, parseNote } from './sound-rt';
 
@@ -328,6 +329,7 @@ class Parser {
   private p = 0;
   private routines: Routine[] = [];
   private codeAt?: { addr: number } & Pos;
+  private sid2?: { addr: number } & Pos;
   private statements = 0;
   private inRoutine: Routine | null = null;
 
@@ -384,7 +386,7 @@ class Parser {
       if (this.p >= this.toks.length - 1) break;
       this.p++;
     }
-    return { main, routines: this.routines, codeAt: this.codeAt };
+    return { main, routines: this.routines, codeAt: this.codeAt, sid2: this.sid2 };
   }
 
   /** Is the next thing one of these block enders? ('end x' is two words.) */
@@ -507,6 +509,18 @@ class Parser {
           return null;
         }
         break;
+      case 'sid2':
+        if (this.isId('at', this.peek())) {
+          if (this.inRoutine) this.err('"sid2 at" goes in the main program, not in a procedure or function');
+          if (this.sid2) this.err('The second SID\'s address is already set ("sid2 at" once per program)');
+          this.p += 2;
+          const v = this.constExpr('the second SID\'s address') & 0xffff;
+          const ok = (v & 0x1f) === 0 && ((v >= 0xd420 && v <= 0xd7e0) || (v >= 0xde00 && v <= 0xdfe0));
+          if (!ok) this.err('The second SID goes at $D420-$D7E0 or $DE00-$DFE0, in steps of $20 (most often $D420, $D500 or $DE00)');
+          this.sid2 = { ...at, addr: v };
+          return null;
+        }
+        break;
       case 'exit': this.p++; return { ...at, k: 'exit' };
       case 'continue': this.p++; return { ...at, k: 'continue' };
       case 'select': {
@@ -595,13 +609,13 @@ class Parser {
         const w2 = this.tok.t === 'id' ? this.tok.v : '';
         if ((w2 === 'on' || w2 === 'off') && this.isOp('(', this.peek())) {
           this.p++;
-          return { ...at, k: 'voiceGate', on: w2 === 'on', v: this.bracketed('a voice number (1-3)') };
+          return { ...at, k: 'voiceGate', on: w2 === 'on', v: this.bracketed('a voice number (1-6)') };
         }
         const props: Record<string, 'wave' | 'pulse' | 'frequency' | 'note' | 'envelope'> = { wave: 'wave', pulse: 'pulse', frequency: 'frequency', note: 'note', envelope: 'envelope' };
         const prop = props[w2];
         if (!prop) this.err('Voices have: voice wave(v), voice envelope(v), voice pulse(v), voice note(v), voice frequency(v), voice on(v), voice off(v)');
         this.p++;
-        const v = this.bracketed('a voice number (1-3)');
+        const v = this.bracketed('a voice number (1-6)');
         this.acceptOp('=');
         if (prop === 'note' && this.tok.t === 'str') {
           const nt = this.tok;
@@ -663,7 +677,7 @@ class Parser {
       case 'filter': {
         this.p++;
         const w2 = this.tok.t === 'id' ? this.tok.v : '';
-        if (w2 === 'voice') { this.p++; const v = this.bracketed('a voice number (1-3)'); return { ...at, k: 'filter', prop: 'voice', v, e: this.setValue() }; }
+        if (w2 === 'voice') { this.p++; const v = this.bracketed('a voice number (1-6)'); return { ...at, k: 'filter', prop: 'voice', v, e: this.setValue() }; }
         if (w2 !== 'cutoff' && w2 !== 'resonance' && w2 !== 'type') this.err('Expected filter cutoff n (0-2047), filter resonance n (0-15), filter type F_LOWPASS / F_BANDPASS / F_HIGHPASS, or filter voice(v) on/off');
         this.p++;
         this.acceptOp('=');

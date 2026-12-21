@@ -3,7 +3,7 @@
 // (play "C4 E4 G4") runs on voice 1 and sound effects (sound zap) on voice 3,
 // both from the once-a-frame interrupt.
 //
-//   rt_vctl[3]  control register of each voice (waveform, gate)
+//   rt_vctl[3 or 6]  control register of each voice (waveform, gate)
 //   rt_vol      volume (0-15)      rt_fmode filter type (F_ values)      rt_fres resonance << 4 | filtered voices
 //   rt_mon      music playing      rt_mtim frames left on this note     note data: freq low, freq high, frames (0 = end)
 //   rt_son      effect frames left rt_sf current effect frequency       rt_sd its change per frame
@@ -40,25 +40,33 @@ export const EFFECTS: Record<string, [number, number, number, number, number, nu
 };
 
 export const SOUND_ROUTINES: Record<string, RoutineDef> = {
-  /** voice register offsets */
-  voff: { deps: [], emit: (a) => a.bytes(0, 7, 14) },
+  /** Voice register offsets and filter masks within each chip. */
+  voff: { deps: [], emit: (a) => { a.bytes(0, 7, 14); if (a.sid2) a.bytes(0, 7, 14); } },
+  vbit: { deps: [], emit: (a) => a.bytes(1, 2, 4, 1, 2, 4) },
 
   /** start-up: volume 15, every voice a triangle with a short plucked envelope and a square pulse */
   sndinit: {
     deps: ['voff'], emit: (a) => {
       for (const n of ['vol', 'fmode', 'fres', 'mon', 'mtim', 'son']) a.bss(t(n), 1);
       for (const n of ['sf', 'sd']) a.bss(t(n), 2);
-      a.bss(t('vctl'), 3);
-      const l = a.fresh();
-      a.op('LDA', 'imm', 15); a.op('STA', 'abs', t('vol')); a.op('STA', 'abs', 0xd418);
-      a.op('LDA', 'imm', 0); a.op('STA', 'abs', 0xd417);
-      a.op('LDX', 'imm', 2);
-      a.label(l);
-      a.op('LDY', 'abx', t('voff'));
-      a.op('LDA', 'imm', 0); a.op('STA', 'aby', 0xd402); a.op('LDA', 'imm', 8); a.op('STA', 'aby', 0xd403);
-      a.op('LDA', 'imm', 0x09); a.op('STA', 'aby', 0xd405); a.op('LDA', 'imm', 0x00); a.op('STA', 'aby', 0xd406);
-      a.op('LDA', 'imm', 0x10); a.op('STA', 'abx', t('vctl')); a.op('STA', 'aby', 0xd404);
-      a.op('DEX'); a.op('BPL', 'rel', l);
+      a.bss(t('vctl'), a.sid2 ? 6 : 3);
+      if (a.sid2) a.bss(t('fres2'), 1);
+      const initChip = (base: number, first: number) => {
+        const l = a.fresh();
+        a.op('LDA', 'imm', 15);
+        if (!first) a.op('STA', 'abs', t('vol'));
+        a.op('STA', 'abs', base + 0x18);
+        a.op('LDA', 'imm', 0); a.op('STA', 'abs', base + 0x17);
+        a.op('LDX', 'imm', 2);
+        a.label(l);
+        a.op('LDY', 'abx', t('voff'));
+        a.op('LDA', 'imm', 0); a.op('STA', 'aby', base + 2); a.op('LDA', 'imm', 8); a.op('STA', 'aby', base + 3);
+        a.op('LDA', 'imm', 0x09); a.op('STA', 'aby', base + 5); a.op('LDA', 'imm', 0); a.op('STA', 'aby', base + 6);
+        a.op('LDA', 'imm', 0x10); a.op('STA', 'abx', w('vctl', first)); a.op('STA', 'aby', base + 4);
+        a.op('DEX'); a.op('BPL', 'rel', l);
+      };
+      initChip(0xd400, 0);
+      if (a.sid2) initChip(a.sid2, 3);
       a.op('RTS');
     },
   },
@@ -67,7 +75,9 @@ export const SOUND_ROUTINES: Record<string, RoutineDef> = {
   sndvol: {
     deps: [], emit: (a) => {
       a.op('LDA', 'abs', t('fmode')); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('ASL', 'acc');
-      a.op('ORA', 'abs', t('vol')); a.op('STA', 'abs', 0xd418); a.op('RTS');
+      a.op('ORA', 'abs', t('vol')); a.op('STA', 'abs', 0xd418);
+      if (a.sid2) a.op('STA', 'abs', a.sid2 + 0x18);
+      a.op('RTS');
     },
   },
 

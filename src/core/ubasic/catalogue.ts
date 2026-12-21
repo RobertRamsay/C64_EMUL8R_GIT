@@ -145,14 +145,15 @@ export const CATALOGUE: Entry[] = [
   cmd('Input', 'wait key', 'wait key', 'Waits until a key is pressed.', { example: 'print "PRESS A KEY"\nwait key' }),
 
   // ---------------------------------------------------------------- sound
-  cmd('Sound', 'volume', 'volume n', 'The loudness of all three voices.', { range: '0-15', reg: '$D418', example: 'volume 15', snip: 'volume ${1:15}' }),
-  cmd('Sound', 'voice wave', 'voice wave(v) = W_TRIANGLE / W_SAW / W_PULSE / W_NOISE', 'The kind of sound voice v makes.', { range: 'v 1-3', reg: '$D404 / $D40B / $D412', example: 'voice wave(1) = W_SAW', snip: 'voice wave(${1:1}) = ${2:W_PULSE}' }),
+  cmd('Sound', 'sid2 at', 'sid2 at $D420', 'Where a second SID chip is: its voices are voices 4, 5 and 6. Once, in the main program. A variable voice number or a fixed voice of 4-6 defaults to $D420. volume and filter cutoff / resonance / type set both chips; Run switches the emulator\'s second SID on there.', { range: '$D420-$D7E0, $DE00-$DFE0, steps of $20', example: 'sid2 at $D420\nvoice note(4) = "C4"\nvoice on(4)', snip: 'sid2 at ${1:$D420}' }),
+  cmd('Sound', 'volume', 'volume n', 'The loudness of all the voices (both chips with a second SID).', { range: '0-15', reg: '$D418', example: 'volume 15', snip: 'volume ${1:15}' }),
+  cmd('Sound', 'voice wave', 'voice wave(v) = W_TRIANGLE / W_SAW / W_PULSE / W_NOISE', 'The kind of sound voice v makes.', { range: 'v 1-6 (4-6 on the second SID)', reg: '$D404 / $D40B / $D412', example: 'voice wave(1) = W_SAW', snip: 'voice wave(${1:1}) = ${2:W_PULSE}' }),
   cmd('Sound', 'voice envelope', 'voice envelope(v) = attack, decay, sustain, release', 'How the sound fades in and out: attack and decay times, the sustain level while held, the release time after.', { range: 'each 0-15', reg: '$D405-$D406', example: 'voice envelope(1) = 0, 9, 0, 0', snip: 'voice envelope(${1:1}) = ${2:0}, ${3:9}, ${4:0}, ${5:0}' }),
   cmd('Sound', 'voice note', 'voice note(v) = "C4" / note number', 'The pitch: a note name (letter, # or b, octave 0-7) or a number (0 = C0, 48 = C4).', { range: '0-95', reg: '$D400-$D401', example: 'voice note(1) = "C4"', snip: 'voice note(${1:1}) = "${2:C4}"' }),
   cmd('Sound', 'voice frequency', 'voice frequency(v) = n', 'The SID\'s own number for the pitch.', { range: '0-65535', reg: '$D400-$D401', example: 'voice frequency(1) = 4291', snip: 'voice frequency(${1:1}) = ${2:4291}' }),
   cmd('Sound', 'voice pulse', 'voice pulse(v) = n', 'How square the pulse wave is: 2048 is a square wave.', { range: '0-4095', reg: '$D402-$D403', example: 'voice pulse(1) = 1024', snip: 'voice pulse(${1:1}) = ${2:2048}' }),
-  cmd('Sound', 'voice on', 'voice on(v)', 'Starts the note on voice v.', { range: 'v 1-3', example: 'voice on(1)', snip: 'voice on(${1:1})' }),
-  cmd('Sound', 'voice off', 'voice off(v)', 'Lets the note go: it fades by its release.', { range: 'v 1-3', example: 'voice off(1)', snip: 'voice off(${1:1})' }),
+  cmd('Sound', 'voice on', 'voice on(v)', 'Starts the note on voice v.', { range: 'v 1-6 (4-6 on the second SID)', example: 'voice on(1)', snip: 'voice on(${1:1})' }),
+  cmd('Sound', 'voice off', 'voice off(v)', 'Lets the note go: it fades by its release.', { range: 'v 1-6 (4-6 on the second SID)', example: 'voice off(1)', snip: 'voice off(${1:1})' }),
   cmd('Sound', 'play', 'play "C4 E4:20 R G4"', 'Plays a tune on voice 1 by itself. Notes like C4, F#3, Bb2; :20 = lasts 20 frames (normally 10); R = rest.', { example: 'play "C4 E4 G4 C5:20"', snip: 'play "${1:C4 E4 G4}"' }),
   cmd('Sound', 'wait music', 'wait music', 'Waits for the tune to finish.', { example: 'play "C4 E4"\nwait music' }),
   cmd('Sound', 'stop music', 'stop music', 'Stops the tune now (a play "notes" tune or an included SID tune).', { example: 'stop music' }),
@@ -160,7 +161,7 @@ export const CATALOGUE: Entry[] = [
   cmd('Sound', 'filter cutoff', 'filter cutoff n', 'Where the filter cuts the sound.', { range: '0-2047', reg: '$D415-$D416', example: 'filter cutoff 800', snip: 'filter cutoff ${1:1000}' }),
   cmd('Sound', 'filter resonance', 'filter resonance n', 'How much the filter rings at the cutoff.', { range: '0-15', reg: '$D417', example: 'filter resonance 10', snip: 'filter resonance ${1:8}' }),
   cmd('Sound', 'filter type', 'filter type F_LOWPASS / F_BANDPASS / F_HIGHPASS', 'Which sounds the filter lets through.', { reg: '$D418', example: 'filter type F_LOWPASS', snip: 'filter type ${1:F_LOWPASS}' }),
-  cmd('Sound', 'filter voice', 'filter voice(v) on/off', 'Sends voice v through the filter.', { reg: '$D417', example: 'filter voice(1) on', snip: 'filter voice(${1:1}) on' }),
+  cmd('Sound', 'filter voice', 'filter voice(v) on/off', 'Sends voice v through the filter (voices 4-6 through the second SID\'s).', { range: 'v 1-6, fixed or variable', reg: '$D417', example: 'filter voice(1) on', snip: 'filter voice(${1:1}) on' }),
 
   // ---------------------------------------------------------------- time and memory
   cmd('Time and memory', 'wait frame', 'wait frame', 'Waits for the next screen refresh: 50 a second on PAL (60 NTSC). Use it once per round of a game loop.', { example: 'wait frame' }),

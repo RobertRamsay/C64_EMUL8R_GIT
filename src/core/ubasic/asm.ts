@@ -34,6 +34,9 @@ export class Asm {
   /** the zero-cleared variables after the code, in order (for the source writer) */
   get bssItems(): readonly { name: string; size: number }[] { return this.bssList; }
 
+  /** Second chip address for SID register writes and sound runtime tables (0 = one SID). */
+  sid2 = 0;
+
   constructor(readonly org: number) {}
 
   get pc(): number { return this.org + this.out.length; }
