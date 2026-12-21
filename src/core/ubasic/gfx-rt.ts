@@ -29,7 +29,7 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
     deps: [], emit: (a) => {
       const r = Array.from({ length: 25 }, (_, i) => i);
       a.label('rt_rowlo'); a.bytes(...r.map((i) => (i * 40) & 0xff));
-      a.label('rt_rowhi'); a.bytes(...r.map((i) => 0x04 + ((i * 40) >> 8)));
+      a.label('rt_rowhi'); a.bytes(...r.map((i) => (a.screen >> 8) + ((i * 40) >> 8)));
       a.label('rt_bmlo'); a.bytes(...r.map((i) => (i * 320) & 0xff));
       a.label('rt_bmhi'); a.bytes(...r.map((i) => 0x20 + ((i * 320) >> 8)));
     },
@@ -66,7 +66,7 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
     deps: ['cellad'], emit: (a) => {
       const r = a.fresh();
       a.op('JSR', 'abs', 'rt_cellad'); a.op('BCS', 'rel', r);
-      a.op('LDA', 'zp', PTR + 1); a.op('CLC'); a.op('ADC', 'imm', 0xd4); a.op('STA', 'zp', PTR + 1);
+      a.op('LDA', 'zp', PTR + 1); a.op('CLC'); a.op('ADC', 'imm', (0xd8 - (a.screen >> 8)) & 0xff); a.op('STA', 'zp', PTR + 1);
       a.op('LDA', 'abs', av(4)); a.op('LDY', 'imm', 0); a.op('STA', 'izy', PTR);
       a.label(r); a.op('RTS');
     },
@@ -87,7 +87,7 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
     deps: ['cellad'], emit: (a) => {
       const z = a.fresh();
       a.op('JSR', 'abs', 'rt_cellad'); a.op('BCS', 'rel', z);
-      a.op('LDA', 'zp', PTR + 1); a.op('CLC'); a.op('ADC', 'imm', 0xd4); a.op('STA', 'zp', PTR + 1);
+      a.op('LDA', 'zp', PTR + 1); a.op('CLC'); a.op('ADC', 'imm', (0xd8 - (a.screen >> 8)) & 0xff); a.op('STA', 'zp', PTR + 1);
       a.op('LDY', 'imm', 0); a.op('LDA', 'izy', PTR); a.op('AND', 'imm', 15); a.op('LDX', 'imm', 0); a.op('RTS');
       a.label(z); a.op('LDA', 'imm', 0xff); a.op('TAX'); a.op('RTS');
     },
@@ -105,7 +105,7 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
       // a text mode: coming from a bitmap, the screen holds colours, so clear it
       a.op('LDA', 'abs', 'rt_wasbm'); a.op('BEQ', 'rel', keep);
       a.op('LDA', 'imm', 0); a.op('STA', 'abs', 'rt_wasbm');
-      a.op('LDA', 'abs', 0xd018); a.op('AND', 'imm', 2); a.op('ORA', 'imm', 0x15); a.op('STA', 'abs', 0xd018);
+      a.op('LDA', 'abs', 0xd018); a.op('AND', 'imm', 2); a.op('ORA', 'imm', ((a.screen >> 6) & 0xf0) | 0x05); a.op('STA', 'abs', 0xd018);
       a.op('LDA', 'imm', 147); a.op('JSR', 'abs', CHROUT);
       a.label(keep);
       a.op('LDX', 'abs', 'rt_gmode');
@@ -114,7 +114,7 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
       a.op('LDA', 'abs', 0xd016); a.op('AND', 'imm', 0xef); a.op('CPX', 'imm', 1); a.op('BNE', 'rel', n2); a.op('ORA', 'imm', 0x10); a.label(n2); a.op('STA', 'abs', 0xd016);
       a.op('RTS');
       a.label(bm);
-      a.op('LDA', 'imm', 0x18); a.op('STA', 'abs', 0xd018);   // screen $0400, bitmap $2000
+      a.op('LDA', 'imm', ((a.screen >> 6) & 0xf0) | 0x08); a.op('STA', 'abs', 0xd018);   // the screen (colours), bitmap $2000
       a.op('LDA', 'abs', 0xd011); a.op('AND', 'imm', 0x1f); a.op('ORA', 'imm', 0x20); a.op('STA', 'abs', 0xd011);
       a.op('LDX', 'abs', 'rt_gmode');
       a.op('LDA', 'abs', 0xd016); a.op('AND', 'imm', 0xef); a.op('CPX', 'imm', 4); a.op('BNE', 'rel', n3); a.op('ORA', 'imm', 0x10); a.label(n3); a.op('STA', 'abs', 0xd016);
@@ -129,7 +129,7 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
       a.bss('rt_gmode', 1); a.bss('rt_wasbm', 1);
       const n = a.fresh();
       a.op('STA', 'abs', 'rt_gmode'); a.op('TAX');
-      a.op('LDA', 'imm', 0x18); a.op('STA', 'abs', 0xd018);
+      a.op('LDA', 'imm', ((a.screen >> 6) & 0xf0) | 0x08); a.op('STA', 'abs', 0xd018);
       a.op('LDA', 'abs', 0xd011); a.op('AND', 'imm', 0x1f); a.op('ORA', 'imm', 0x20); a.op('STA', 'abs', 0xd011);
       a.op('LDA', 'abs', 0xd016); a.op('AND', 'imm', 0xef); a.op('CPX', 'imm', 4); a.op('BNE', 'rel', n); a.op('ORA', 'imm', 0x10); a.label(n); a.op('STA', 'abs', 0xd016);
       a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_wasbm'); a.op('RTS');
@@ -239,7 +239,7 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
       a.op('LDA', 'abs', 'rt_pen'); a.op('AND', 'imm', 15); a.op('CMP', 'zp', T3); a.op('BNE', 'rel', 'rt_mcslot'); a.op('JMP', 'abs', put0);
       a.label('rt_mcslot');
       a.op('STA', 'zp', T3 + 1);
-      a.op('LDA', 'zp', T2); a.op('STA', 'zp', T0); a.op('LDA', 'zp', T2 + 1); a.op('CLC'); a.op('ADC', 'imm', 0xd4); a.op('STA', 'zp', T0 + 1);
+      a.op('LDA', 'zp', T2); a.op('STA', 'zp', T0); a.op('LDA', 'zp', T2 + 1); a.op('CLC'); a.op('ADC', 'imm', (0xd8 - (a.screen >> 8)) & 0xff); a.op('STA', 'zp', T0 + 1);
       a.op('LDY', 'imm', 0);
       // a colour the cell already has?
       a.op('LDA', 'izy', T2); a.op('LSR', 'acc'); a.op('LSR', 'acc'); a.op('LSR', 'acc'); a.op('LSR', 'acc'); a.op('CMP', 'zp', T3 + 1); a.op('BEQ', 'rel', v1);
@@ -385,11 +385,88 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
     },
   },
 
+  /** column A (0-39) of every row: a space in the text colour (shift screen left / right) */
+  blankcol: {
+    deps: [], emit: (a) => {
+      const l = a.fresh(), n = a.fresh();
+      a.op('STA', 'zp', PTR); a.op('LDA', 'imm', a.screen >> 8); a.op('STA', 'zp', PTR + 1);
+      a.op('LDX', 'imm', 25);
+      a.label(l);
+      a.op('LDY', 'imm', 0); a.op('LDA', 'imm', 32); a.op('STA', 'izy', PTR);
+      // the same cell in the colour RAM
+      a.op('LDA', 'zp', PTR + 1); a.op('PHA'); a.op('CLC'); a.op('ADC', 'imm', (0xd8 - (a.screen >> 8)) & 0xff); a.op('STA', 'zp', PTR + 1);
+      a.op('LDA', 'abs', 0x0286); a.op('STA', 'izy', PTR);
+      a.op('PLA'); a.op('STA', 'zp', PTR + 1);
+      a.op('CLC'); a.op('LDA', 'zp', PTR); a.op('ADC', 'imm', 40); a.op('STA', 'zp', PTR); a.op('BCC', 'rel', n); a.op('INC', 'zp', PTR + 1); a.label(n);
+      a.op('DEX'); a.op('BNE', 'rel', l); a.op('RTS');
+    },
+  },
+
+  /**
+   * shift screen left / right / up / down: the screen and its colours move one cell. Each pass of the
+   * loop moves one column (left, right) or one column of 24 rows (up, down) with LDA/STA abs,X, about
+   * 10 cycles a byte: the whole screen and colour RAM in a little under one frame.
+   */
+  shl: { deps: ['blankcol'], emit: (a) => shiftCols(a, 'left') },
+  shr: { deps: ['blankcol'], emit: (a) => shiftCols(a, 'right') },
+  shu: { deps: ['blankrow'], emit: (a) => shiftRows(a, 'up') },
+  shd: { deps: ['blankrow'], emit: (a) => shiftRows(a, 'down') },
+
+  /** row A (0-24): spaces in the text colour */
+  blankrow: {
+    deps: ['rows'], emit: (a) => {
+      const l = a.fresh();
+      a.op('TAX'); a.op('LDA', 'abx', 'rt_rowlo'); a.op('STA', 'zp', PTR); a.op('STA', 'zp', T0);
+      a.op('LDA', 'abx', 'rt_rowhi'); a.op('STA', 'zp', PTR + 1); a.op('CLC'); a.op('ADC', 'imm', (0xd8 - (a.screen >> 8)) & 0xff); a.op('STA', 'zp', T0 + 1);
+      a.op('LDY', 'imm', 39);
+      a.label(l); a.op('LDA', 'imm', 32); a.op('STA', 'izy', PTR); a.op('LDA', 'abs', 0x0286); a.op('STA', 'izy', T0); a.op('DEY'); a.op('BPL', 'rel', l);
+      a.op('RTS');
+    },
+  },
+
   /** sys: jump to the address written into rt_sys+1/2 (JSR here returns to the program) */
   sys: { deps: [], emit: (a) => { a.op('JMP', 'abs', 0); } },
   /** the same for raster procedures (an interrupt must not change the main program's target) */
   sysi: { deps: [], emit: (a) => { a.op('JMP', 'abs', 0); } },
 };
+
+/** shift screen left / right: 39 columns, each one all 25 rows of the screen and the colour RAM */
+function shiftCols(a: Asm, dir: 'left' | 'right'): void {
+  const scr = a.screen, col = 0xd800, loop = a.fresh(), out = a.fresh();
+  const left = dir === 'left';
+  a.op('LDX', 'imm', left ? 0 : 38);
+  a.label(loop);
+  for (let r = 0; r < 25; r++) {
+    for (const base of [scr, col]) {
+      const row = base + r * 40;
+      a.op('LDA', 'abx', left ? row + 1 : row); a.op('STA', 'abx', left ? row : row + 1);
+    }
+  }
+  if (left) { a.op('INX'); a.op('CPX', 'imm', 39); a.op('BEQ', 'rel', out); }
+  else { a.op('DEX'); a.op('BMI', 'rel', out); }
+  a.op('JMP', 'abs', loop);
+  a.label(out);
+  a.op('LDA', 'imm', left ? 39 : 0); a.op('JMP', 'abs', 'rt_blankcol');
+}
+
+/** shift screen up / down: 40 columns of 24 rows each (down from the bottom row, so nothing is copied twice) */
+function shiftRows(a: Asm, dir: 'up' | 'down'): void {
+  const scr = a.screen, col = 0xd800, loop = a.fresh(), out = a.fresh();
+  const up = dir === 'up';
+  a.op('LDX', 'imm', 39);
+  a.label(loop);
+  for (let k = 0; k < 24; k++) {
+    const r = up ? k : 23 - k;
+    for (const base of [scr, col]) {
+      const row = base + r * 40;
+      a.op('LDA', 'abx', up ? row + 40 : row); a.op('STA', 'abx', up ? row : row + 40);
+    }
+  }
+  a.op('DEX'); a.op('BMI', 'rel', out);
+  a.op('JMP', 'abs', loop);
+  a.label(out);
+  a.op('LDA', 'imm', up ? 24 : 0); a.op('JMP', 'abs', 'rt_blankrow');
+}
 
 export const GFX_NOTES: Record<string, string> = {
   cellad: 'finds a screen cell', setchar: 'puts a character on the screen', setcolour: 'colours a screen cell', getchar: 'reads a screen cell',

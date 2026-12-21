@@ -48,6 +48,7 @@ import ex31 from '../../../examples/ultimate-basic/31-debugging.ub';
 import ex32 from '../../../examples/ultimate-basic/32-samples.ub';
 import ex33 from '../../../examples/ultimate-basic/33-ultimate-commands.ub';
 import ex34 from '../../../examples/ultimate-basic/34-two-sids.ub';
+import ex35 from '../../../examples/ultimate-basic/35-screen-shift.ub';
 import boomWav from '../../../examples/ultimate-basic/boom.wav';
 import laserWav from '../../../examples/ultimate-basic/laser.wav';
 import humWav from '../../../examples/ultimate-basic/hum.wav';
@@ -155,6 +156,7 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '32 Samples: the Ultimate’s sample player', text: ex32 },
   { name: '33 Ultimate commands: the clock, the palette', text: ex33 },
   { name: '34 Two SIDs: six voices', text: ex34 },
+  { name: '35 Screen at and shift screen', text: ex35 },
 ];
 
 /** what well-known addresses are, for the machine code view */
@@ -177,7 +179,7 @@ const SWATCH = ['#3a3a3a', '#ffffff', '#68372b', '#70a4b2', '#6f3d86', '#588d43'
 
 /** words shown as commands (some only mean something after another word, like "at" or "times") */
 const KEYWORDS = new Set([...RESERVED, 'at', 'times', 'frame', 'frames', 'key', 'seconds', 'second', 'seed', 'stop', 'byref', 'recursive', 'include', 'asm', 'endif', 'wend', 'elseif',
-  'speed', 'define', 'sprites', 'sid2', 'music', 'fire', 'edge', 'hit', 'hits', 'moving', 'on', 'off', 'wave', 'envelope', 'pulse', 'note', 'frequency', 'cutoff', 'resonance', 'type',
+  'speed', 'define', 'sprites', 'sid2', 'shift', 'music', 'fire', 'edge', 'hit', 'hits', 'moving', 'on', 'off', 'wave', 'envelope', 'pulse', 'note', 'frequency', 'cutoff', 'resonance', 'type',
   'colour1', 'colour2', 'shape', 'multicolour', 'wide', 'tall', 'behind', 'up', 'down', 'left', 'right', 'code',
   'beep', 'zap', 'explosion', 'pickup', 'jump', ...COMMAND_WORDS, 'clear', 'memory', 'length', 'with', 'upper', 'lower', 'raster', 'timer']);
 

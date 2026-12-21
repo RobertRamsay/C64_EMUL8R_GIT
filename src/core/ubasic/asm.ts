@@ -34,6 +34,9 @@ export class Asm {
   /** the zero-cleared variables after the code, in order (for the source writer) */
   get bssItems(): readonly { name: string; size: number }[] { return this.bssList; }
 
+  /** where the text screen is: the runtime's screen rows, colour RAM offset and sprite pointers follow it */
+  screen = 0x0400;
+
   /** Second chip address for SID register writes and sound runtime tables (0 = one SID). */
   sid2 = 0;
 

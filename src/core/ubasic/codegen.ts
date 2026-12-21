@@ -236,6 +236,7 @@ class Gen {
     this.org = at ? at.addr : START;
     this.a = new Asm(at ? at.addr : ORG);
     if (this.opts.source) this.a.rec = [];
+    this.a.screen = prog.screenAt?.addr ?? 0x0400;
   }
 
   run(): CompileResult {
@@ -244,7 +245,8 @@ class Gen {
     if (!this.prog.codeAt) {
       // BASIC line 10 SYS<start>; sprite pictures (if they fit below $1000) first, then the code
       this.early = this.usesSprites && this.frames.size > 0 && EARLY_FRAMES + this.frames.size * 64 <= 0x1000
-        && !this.blobs.some((b) => b.from < EARLY_FRAMES + this.frames.size * 64);
+        && !this.blobs.some((b) => b.from < EARLY_FRAMES + this.frames.size * 64)
+        && !(this.prog.screenAt && this.a.screen < EARLY_FRAMES + this.frames.size * 64 && EARLY_FRAMES < this.a.screen + 0x400);
       this.org = this.opts.org ?? (this.early ? EARLY_FRAMES + this.frames.size * 64 : this.opts.devMachine ? DM_START : START);
       // SYS takes 4 digits: further up, a JMP at $080D goes there
       a.bytes(...stubFor(this.opts.devMachine ? DM_START : this.org <= 9999 ? this.org : START));
@@ -277,6 +279,12 @@ class Gen {
     if (this.usesSound) {
       // let every voice go (release) so nothing hangs on after the program
       for (let v = 0; v < (this.a.sid2 ? 6 : 3); v++) { a.op('LDA', 'abs', { l: 'rt_vctl', off: v }); a.op('AND', 'imm', 0xfe); a.op('STA', 'abs', this.sidReg(0xd404, v)); }
+    }
+    if (this.prog.screenAt) {
+      // back to the screen at $0400 for BASIC (cleared: the KERNAL's line table follows it)
+      a.op('LDA', 'imm', 0x04); a.op('STA', 'abs', 0x0288);
+      a.op('LDA', 'abs', 0xd018); a.op('AND', 'imm', 0x0f); a.op('ORA', 'imm', 0x10); a.op('STA', 'abs', 0xd018);
+      a.op('LDA', 'imm', 147); a.op('JSR', 'abs', CHROUT);
     }
     a.op('LDX', 'abs', '__sp'); a.op('TXS'); a.op('RTS');
     if (this.usesIrq) {
@@ -316,6 +324,12 @@ class Gen {
     const end = a.link();
     const at: Pos = this.prog.codeAt ?? { line: 1, col: 1 };
     // the code mustn't sit on a tune or character set at a fixed place
+    // the code mustn't sit on a screen moved with "screen at" either: it goes after it
+    if (this.prog.screenAt && !this.prog.codeAt && this.org < a.screen + 0x400 && a.screen < end) {
+      const to = this.freePlace(end - this.org, START);
+      if (to === undefined || to === this.org) this.err(`There's no room for the program around the screen at ${hex4(a.screen)}`, this.prog.screenAt);
+      return { prg: new Uint8Array(0), start: this.org, codeEnd, end, image: new Uint8Array(0), loaderEnd: 0, basicOff: this.basicOff, lineMap: [], labels: [], warnings: [], moveTo: to };
+    }
     const clash = this.blobs.find((b) => this.org < b.from + b.bytes.length && b.from < end);
     if (clash) {
       if (this.prog.codeAt) this.err(`The program (${hex4(this.org)}-${hex4(end - 1)}) is in the way of the ${clash.what} at ${hex4(clash.from)}: use another "code at", or leave it out and the code finds a free place`, at);
@@ -331,6 +345,18 @@ class Gen {
       if (this.org < 0x4000 && end > 0x2000) {
         this.err(`The bitmap uses $2000-$3FFF, but the program reaches ${hex4(Math.max(this.org, 0x2000))}. Use "code at $4000" (or leave "code at" out: then it moves by itself)`, at);
       }
+    }
+    if (this.prog.screenAt) {
+      // the screen (and its sprite pointers) needs its 1 KB to itself
+      const scr = a.screen, scrEnd = scr + 0x400, pos = this.prog.screenAt;
+      const hit = (from: number, to: number, what: string, fix: string) => {
+        if (scr < to && from < scrEnd) this.err(`The screen at ${hex4(scr)}-${hex4(scrEnd - 1)} is in the way of ${what} (${hex4(from)}-${hex4(to - 1)}): ${fix}`, pos);
+      };
+      if (!this.prog.codeAt) hit(ORG, START, 'the BASIC line that starts the program', 'use screen at $0C00 or $2000-$3C00 (or "code at" to have $0800 free)');
+      hit(this.org, end, 'the program and its variables', 'put the screen somewhere else, or the code with "code at"');
+      for (const b of this.blobs) hit(b.from, b.from + b.bytes.length, `the ${b.what}`, 'put the screen somewhere else');
+      if (spr && spr.to > spr.from) hit(spr.from, spr.to, 'the sprite pictures', 'put the screen somewhere else');
+      if (this.usesBitmap) hit(0x2000, 0x4000, 'the bitmap', 'with a bitmap the screen goes at $0400, $0800 or $0C00');
     }
     if (end > 0xd000) {
       this.err(`The program is too big: with its variables it reaches ${hex4(end)}, past $CFFF where the I/O chips start. ` +
@@ -581,6 +607,7 @@ class Gen {
     const busy: [number, number][] = this.blobs.map((b) => [b.from, b.from + b.bytes.length]);
     if (this.usesBitmap) busy.push([0x2000, 0x4000]);
     if (this.early) busy.push([EARLY_FRAMES, EARLY_FRAMES + this.frames.size * 64]);
+    if (this.prog.screenAt) busy.push([this.a.screen, this.a.screen + 0x400]);
     const starts = [from, ...busy.map(([, e]) => (e + 0xff) & ~0xff)].filter((x) => x >= from).sort((x, y) => x - y);
     return starts.find((c) => c + size <= 0xa000 && !busy.some(([f, e]) => c < e && f < c + size));
   }
@@ -814,6 +841,13 @@ class Gen {
     a.op('INC', 'zp', PTR); a.op('BNE', 'rel', l); a.op('INC', 'zp', PTR + 1); a.op('JMP', 'abs', l);
     a.label(d);
     a.op('TSX'); a.op('STX', 'abs', '__sp');
+    if (this.prog.screenAt) {
+      // screen at: the VIC-II shows it and the KERNAL prints there (clearing it sets up its line table)
+      const scr = a.screen;
+      a.op('LDA', 'imm', scr >> 8); a.op('STA', 'abs', 0x0288);
+      a.op('LDA', 'abs', 0xd018); a.op('AND', 'imm', 0x0f); a.op('ORA', 'imm', (scr >> 6) & 0xf0); a.op('STA', 'abs', 0xd018);
+      a.op('LDA', 'imm', 147); a.op('JSR', 'abs', CHROUT);
+    }
     if (usesRandom(this.prog)) { this.used.add('randomize'); a.op('JSR', 'abs', 'rt_randomize'); }
     if (this.usesBitmap) { a.bss('rt_pen', 1); a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_pen'); }
     if (this.usesSprites) {
@@ -821,7 +855,7 @@ class Gen {
       this.use('sprframe');
       a.op('LDA', 'abs', 'rt_frames'); a.op('LDX', 'imm', 7);
       const l = a.fresh();
-      a.label(l); a.op('STA', 'abx', 0x07f8); a.op('DEX'); a.op('BPL', 'rel', l);
+      a.label(l); a.op('STA', 'abx', a.screen + 0x3f8); a.op('DEX'); a.op('BPL', 'rel', l);
     }
     if (this.usesSound) a.op('JSR', 'abs', this.use('sndinit'));
     // the interrupt runs from now on
@@ -1977,7 +2011,7 @@ class Gen {
           this.jsr('copy');
         };
         copy(0, 0x2000, 8000);
-        copy(8000, 0x0400, 1000);
+        copy(8000, this.a.screen, 1000);
         if (inc.picture === 'koala') {
           copy(9000, 0xd800, 1000);
           a.op('LDA', 'abs', { l: inc.label, off: 10000 }); a.op('STA', 'abs', 0xd021);
@@ -2102,6 +2136,10 @@ class Gen {
         a.op('PHP'); a.op('SEI'); a.op('LDA', 'imm', 0); a.op('STA', 'zp', 0xa0); a.op('STA', 'zp', 0xa1); a.op('STA', 'zp', 0xa2); a.op('PLP');
         return;
       case 'copy': case 'fillmem': this.toArgs(s.args); this.jsr(s.op); return;
+      case 'shift':
+        // the screen and its colours move one cell; the row or column left behind gets spaces in the text colour
+        this.jsr(['shl', 'shr', 'shu', 'shd'][c(0)!]);
+        return;
       case 'mousePort': a.op('LDA', 'imm', c(0) === 2 ? 0x80 : 0x40); a.op('STA', 'abs', 'rt_msel'); return;
       case 'speed': {
         const v = c(0);
@@ -2202,7 +2240,7 @@ class Gen {
           }
           case 'colour': a.op('LDA', 'zp', T2); this.ix('STA', 0xd027, k); return;
           case 'shape':
-            a.op('LDY', 'zp', T2); a.op('LDA', 'aby', 'rt_frames'); this.ix('STA', 0x07f8, k);
+            a.op('LDY', 'zp', T2); a.op('LDA', 'aby', 'rt_frames'); this.ix('STA', this.a.screen + 0x3f8, k);
             a.op('LDA', 'zp', T2); this.ix('STA', t('acur'), k); a.op('LDA', 'imm', 0); this.ix('STA', t('aspd'), k);
             return;
           case 'edge': a.op('LDA', 'zp', T2); this.ix('STA', t('sedge'), k); return;
@@ -2291,7 +2329,7 @@ class Gen {
         this.loadX(s.n, k);
         a.op('PHP'); a.op('SEI');
         a.op('LDA', 'abs', 'rt_anf'); this.ix('STA', t('afirst'), k); this.ix('STA', t('acur'), k);
-        a.op('TAY'); a.op('LDA', 'aby', 'rt_frames'); this.ix('STA', 0x07f8, k);
+        a.op('TAY'); a.op('LDA', 'aby', 'rt_frames'); this.ix('STA', this.a.screen + 0x3f8, k);
         a.op('LDA', 'abs', 'rt_anl'); this.ix('STA', t('alast'), k);
         a.op('LDA', 'abs', 'rt_ans'); this.ix('STA', t('atim'), k); this.ix('STA', t('aspd'), k);
         a.op('PLP');

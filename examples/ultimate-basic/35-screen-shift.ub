@@ -1,0 +1,45 @@
+// 35 SCREEN AT AND SHIFT SCREEN: a screen of its own, moved a character at a time
+//
+//   screen at $0C00      the text screen goes to $0C00 (also $0400, $0800, or $2000-$3C00
+//                        in steps of $0400): print, char() and sprites follow it, the code
+//                        moves out of its way, and BASIC gets $0400 back when the program ends
+//   shift screen left    everything on the screen (and its colours) moves one character;
+//   shift screen right   the row or column left behind becomes spaces in the ink colour
+//   shift screen up
+//   shift screen down
+
+screen at $0C00
+
+cls
+border C_BLACK
+background C_BLACK
+ink C_LIGHT_GREEN
+print at 12, 12, "SHIFTING ABOUT"
+
+// round in a square: right, down, left, up
+for i = 1 to 8
+  shift screen right
+  wait frames 4
+next
+for i = 1 to 5
+  shift screen down
+  wait frames 4
+next
+for i = 1 to 8
+  shift screen left
+  wait frames 4
+next
+for i = 1 to 5
+  shift screen up
+  wait frames 4
+next
+
+// stars scrolling past from the right
+ink C_WHITE
+for t = 1 to 120
+  shift screen left
+  char(39, random(0, 24)) = 46       // a dot appears at the right edge
+  wait frames 2
+next
+print at 0, 24, "DONE";
+wait frames 50

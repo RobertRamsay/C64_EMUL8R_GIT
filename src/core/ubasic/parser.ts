@@ -185,7 +185,7 @@ export type Stmt = Pos & (
 
 export type IncludeKind = 'data' | 'map' | 'charset' | 'picture' | 'music' | 'sample';
 
-export type CmdOp = 'setchar' | 'setcolour' | 'fill' | 'reverse' | 'screen' | 'charset' | 'mode' | 'pen' | 'plot' | 'unplot'
+export type CmdOp = 'setchar' | 'setcolour' | 'fill' | 'reverse' | 'screen' | 'shift' | 'charset' | 'mode' | 'pen' | 'plot' | 'unplot'
   | 'line' | 'box' | 'fbox' | 'circle' | 'bclear' | 'waitRaster' | 'scrollx' | 'scrolly' | 'columns' | 'rows' | 'resetTimer'
   | 'copy' | 'fillmem' | 'sys' | 'mousePort' | 'speed' | 'badlines';
 
@@ -193,7 +193,8 @@ export interface Param { name: string; def?: Expr }
 /** lib: part of the built-in library (written in Ultimate BASIC), not the user's program */
 export interface Routine extends Pos { name: string; isFunction: boolean; params: Param[]; body: Stmt[]; lib?: boolean }
 export interface Program { main: Stmt[]; routines: Routine[]; /** where the machine code goes (code at $C000) */ codeAt?: { addr: number } & Pos;
-  /** where the second SID is (sid2 at $D420): voices 4-6 */ sid2?: { addr: number } & Pos }
+  /** where the second SID is (sid2 at $D420): voices 4-6 */ sid2?: { addr: number } & Pos;
+  /** where the text screen is (screen at $0C00) */ screenAt?: { addr: number } & Pos }
 
 import { EFFECT_NAMES, parseNote } from './sound-rt';
 
@@ -245,7 +246,7 @@ export const RESERVED = new Set([
 ]);
 
 /** Command words that still work as variable names (a command when not followed by = or "("). */
-export const COMMAND_WORDS = new Set(['fill', 'reverse', 'screen', 'charset', 'mode', 'pen', 'plot', 'unplot', 'line', 'box', 'filled', 'circle',
+export const COMMAND_WORDS = new Set(['fill', 'reverse', 'screen', 'shift', 'charset', 'mode', 'pen', 'plot', 'unplot', 'line', 'box', 'filled', 'circle',
   'bitmap', 'scroll', 'columns', 'rows', 'reset', 'copy', 'sys', 'mouse',
   'load', 'save', 'directory', 'disk', 'speed', 'badlines', 'reu', 'breakpoint', 'watch', 'debug', 'ultimate', 'palette']);
 
@@ -330,6 +331,7 @@ class Parser {
   private routines: Routine[] = [];
   private codeAt?: { addr: number } & Pos;
   private sid2?: { addr: number } & Pos;
+  private screenAt?: { addr: number } & Pos;
   private statements = 0;
   private inRoutine: Routine | null = null;
 
@@ -386,7 +388,7 @@ class Parser {
       if (this.p >= this.toks.length - 1) break;
       this.p++;
     }
-    return { main, routines: this.routines, codeAt: this.codeAt, sid2: this.sid2 };
+    return { main, routines: this.routines, codeAt: this.codeAt, sid2: this.sid2, screenAt: this.screenAt };
   }
 
   /** Is the next thing one of these block enders? ('end x' is two words.) */
@@ -506,6 +508,18 @@ class Parser {
           if (this.statements > 1 || this.inRoutine) this.err('"code at" must be the first line of the program (before any other command)');
           this.p += 2;
           this.codeAt = { ...at, addr: this.constExpr('the code address') & 0xffff };
+          return null;
+        }
+        break;
+      case 'screen':
+        if (this.isId('at', this.peek())) {
+          if (this.inRoutine) this.err('"screen at" goes in the main program, not in a procedure or function');
+          if (this.screenAt) this.err('The screen\'s address is already set ("screen at" once per program)');
+          this.p += 2;
+          const v = this.constExpr('the screen address') & 0xffff;
+          const ok = (v & 0x3ff) === 0 && ((v >= 0x0400 && v <= 0x0c00) || (v >= 0x2000 && v <= 0x3c00));
+          if (!ok) this.err('The screen goes at $0400, $0800 or $0C00, or $2000-$3C00, in steps of $0400 ($1000-$1FFF is where the VIC-II sees the character ROM)');
+          this.screenAt = { ...at, addr: v };
           return null;
         }
         break;
@@ -1064,6 +1078,14 @@ class Parser {
       case 'rows': this.acceptOp('='); return cmd('rows', [fixed('The screen height', [24, 25])]);
       case 'reset': this.expectId('timer'); return cmd('resetTimer', []);
       case 'mouse': this.expectId('port'); this.acceptOp('='); return cmd('mousePort', [fixed('The mouse port', [1, 2])]);
+      case 'shift': {
+        this.expectId('screen');
+        const dirs: Record<string, number> = { left: 0, right: 1, up: 2, down: 3 };
+        const d = this.tok.t === 'id' ? dirs[String(this.tok.v)] : undefined;
+        if (d === undefined) this.err('Expected shift screen left, right, up or down');
+        this.p++;
+        return cmd('shift', [num(d!)]);
+      }
       case 'copy': {
         const from = this.expr();
         this.expectId('to');

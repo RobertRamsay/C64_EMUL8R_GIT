@@ -125,7 +125,8 @@ A small 16-bit generator, a few cycles per number.
 | `char(x, y) = code` / `charcolour(x, y) = c`, `char(x, y)` / `charcolour(x, y)` | write/read a screen cell / its colour (-1 off the screen) |
 | `fill x, y, w, h, char, colour` | fill an area |
 | `charset upper/lower` | character set (`charset at addr`: with `include charset`, 6c) |
-| `screen on/off` | blanking (`screen at addr` later) |
+| `screen on/off` | blanking |
+| `screen at $0C00` | the text screen somewhere else ($0400/$0800/$0C00, $2000-$3C00); the code moves out of its way, BASIC gets $0400 back at the end |
 
 ### Graphics
 | Command | Meaning |
@@ -140,7 +141,7 @@ A small 16-bit generator, a few cycles per number.
 |---|---|
 | `scroll x n` / `scroll y n` (0-7) | fine scroll |
 | `columns 38/40`, `rows 24/25` | narrow screen for scrolling |
-| `shift screen left/right/up/down` | move the screen one cell (later; `copy` does it now) |
+| `shift screen left/right/up/down` | move the screen (and its colours) one cell; what's left behind is cleared |
 | `wait frame` / `wait frames n` | sync to the refresh (50/s PAL, 60/s NTSC) |
 | `wait raster n`, `raster` | wait for / read the beam line |
 | `on raster n call proc` | raster interrupt: the procedure runs at line n (0-250) every frame, up to 8 |

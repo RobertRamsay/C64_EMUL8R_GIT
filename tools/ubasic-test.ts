@@ -332,6 +332,31 @@ for (const addr of ['$C000', '$4000', '$0900']) {
   screenHas('...and still runs and returns to READY', src, ['BIG 1234 77', 'READY.']);
 }
 
+// screen at: the screen somewhere else (print, char, sprite pointers there; the code moves out of its way; BASIC gets $0400 back)
+{
+  const run = (src: string, frames = 260) => {
+    const r = compile(src);
+    const c = new C64();
+    c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    attachMedia(c, 's.prg', r.prg, true);
+    for (let i = 0; i < frames; i++) c.runFrame();
+    return { c, r };
+  };
+  const { c, r } = run('screen at $0C00\nprint "HELLO"\nchar(5, 5) = 81\nsprite define 1\n  ####\nend define\nsprite shape(0) = 1\nsprite on(0)\nforever : wait frame : end forever');
+  // sprite 0's pointer is in the moved screen's last bytes and points at its picture (the 64-byte block with ####)
+  const p0 = c.ram[0x0ff8];
+  const ptrOk = p0 !== 0 && c.ram[0x07f8] !== p0 && c.ram[p0 * 64] === 0xf0;
+  const txt = Array.from(c.ram.subarray(0x0c00, 0x0c05), (v) => String.fromCharCode(v + 64)).join('');
+  check('screen at $0C00: the VIC-II and the KERNAL use it, char() and the sprite pointers follow, the code moves above it',
+    (c.vic.regs[0x18] >> 4) === 3 && c.ram[0x0288] === 0x0c && txt === 'HELLO' && c.ram[0x0c00 + 5 * 40 + 5] === 81 && ptrOk && r.start >= 0x1000,
+    JSON.stringify({ d018: c.vic.regs[0x18], hibase: c.ram[0x0288], txt, start: r.start }));
+  const end = run('screen at $3C00\nprint "GONE"', 300);
+  check('screen at: when the program ends BASIC has its screen at $0400 again', (end.c.vic.regs[0x18] >> 4) === 1 && end.c.ram[0x0288] === 4 && screen(end.c).includes('READY.'), screen(end.c));
+  for (const [code, want] of [['screen at $1000', '$1000-$1FFF'], ['screen at $0800\nprint 1', 'BASIC line'], ['screen at $2000\nplot 1, 1', 'bitmap']]) {
+    try { compile(code); check(`screen at refused: ${code.split('\n')[0]}`, false, 'compiled'); } catch (e) { check(`screen at refused: ${code.split('\n')[0]}`, e instanceof UBError && e.message.includes(want), String(e)); }
+  }
+}
+
 // line is machine code: exactly the pixels Bresenham's line gives, any direction, clipped at the edges
 {
   const bres = (x1: number, y1: number, x2: number, y2: number) => {
@@ -363,6 +388,37 @@ for (const addr of ['$C000', '$4000', '$0900']) {
     if (diff || c.ram[0xc000] !== 1) bad.push(`${l.join(',')}: ${diff} pixels wrong`);
   }
   check('line (machine code) draws exactly Bresenham\'s pixels, any direction, clipped', bad.length === 0, bad.join('\n'));
+}
+
+// shift screen: everything (and its colour) moves one cell; what's left behind is blank
+{
+  for (const scr of [0x0400, 0x0c00]) for (const [dir, dx, dy] of [['left', -1, 0], ['right', 1, 0], ['up', 0, -1], ['down', 0, 1]] as const) {
+    const r = compile(`${scr === 0x0400 ? '' : 'screen at $0C00\n'}cls\nchar(10, 10) = 81\ncharcolour(10, 10) = 2\nchar(0, 5) = 1\nchar(39, 6) = 2\nshift screen ${dir}\nforever : wait frame : end forever`);
+    const c = new C64();
+    c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    attachMedia(c, 's.prg', r.prg, true);
+    for (let i = 0; i < 260; i++) c.runFrame();
+    const at = (x: number, y: number) => c.ram[scr + y * 40 + x];
+    const moved = at(10 + dx, 10 + dy) === 81 && (c.colorRam[(10 + dy) * 40 + 10 + dx] & 15) === 2 && at(10, 10) === 32;
+    const edge = dir === 'left' ? at(39, 6) === 32 && at(38, 6) === 2 : dir === 'right' ? at(0, 5) === 32 && at(1, 5) === 1 : true;
+    const blank = dir === 'up' ? at(10, 24) === 32 && (c.colorRam[24 * 40 + 10] & 15) === (c.ram[0x0286] & 15) : dir === 'down' ? at(10, 0) === 32 : true;
+    check(`shift screen ${dir} (screen at ${scr.toString(16)})`, moved && edge && blank, `${at(10 + dx, 10 + dy)} ${at(10, 10)}`);
+  }
+  // fast enough to go with scroll x / scroll y: 50 shifts take under 75 frames (against the same program without them)
+  const framesFor = (body: string) => {
+    const r = compile(`cls\n${body}\npoke 49152, 1\nforever : wait frame : end forever`);
+    const c = new C64();
+    c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    attachMedia(c, 'f.prg', r.prg, true);
+    let n = 0;
+    for (; n < 3000 && c.ram[0xc000] !== 1; n++) c.runFrame();
+    return n;
+  };
+  const base = framesFor('');
+  for (const dir of ['left', 'right', 'up', 'down']) {
+    const took = framesFor(`for i = 1 to 50\n  shift screen ${dir}\nnext`) - base;
+    check(`shift screen ${dir}: 50 shifts in under 75 frames`, took < 75, `${took} frames`);
+  }
 }
 
 // the second SID: voices 4-6 (sid2 at), fixed and from a variable, volume and filter on both chips

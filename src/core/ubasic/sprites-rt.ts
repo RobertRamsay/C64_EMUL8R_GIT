@@ -165,7 +165,7 @@ export const SPRITE_ROUTINES: Record<string, RoutineDef> = {
       a.op('LDA', 'abx', t('acur')); a.op('CMP', 'abx', t('alast')); a.op('BEQ', 'rel', setp); a.op('BCC', 'rel', setp);
       a.op('LDA', 'abx', t('afirst')); a.op('STA', 'abx', t('acur'));
       a.label(setp);
-      a.op('LDY', 'abx', t('acur')); a.op('LDA', 'aby', t('frames')); a.op('STA', 'abx', 0x07f8);
+      a.op('LDY', 'abx', t('acur')); a.op('LDA', 'aby', t('frames')); a.op('STA', 'abx', a.screen + 0x3f8);
       a.label(noanim);
       a.op('DEX'); a.op('BMI', 'rel', done); a.op('JMP', 'abs', loop);
       a.label(done);
