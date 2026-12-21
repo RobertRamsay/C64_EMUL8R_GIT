@@ -380,7 +380,19 @@ in the debugger with variables by name in the Watch tab.
 Free with everything included. Support without limits: pay what you want on
 itch, a supporter link in About and the examples, optional paid extras around
 it (tutorial pack building a full game, asset packs, printed/PDF manual).
-"Open in C64 Dev Machine" export later as the step up.
+Choose **Save → Export for C64 Dev Machine…** to export a program or a multi-script project.
+In C64 Dev Machine, press **Ctrl+L** and select the saved JSON file. Keep the original `.ub` or `.ubp`
+for further BASIC edits. The JSON contains editable 6502 assembly blocks for the main program,
+procedures, functions, runtime and data. Character sets appear as CHAR_SET assets.
+
+The Dev Machine BASIC line enters at $080E. For relocated code, START transfers control to its
+ORG block and switches out BASIC ROM when necessary. SYSTEM INIT stays empty. VARIABLES
+holds fixed addresses, so check for overlaps if you extend the assembly.
+
+After running `node build.mjs --tests`, run `node dist/tests/ub-devmachine.js input.ubp out.json`
+to export from the command line. Add `--build <path-to-C64DevMachine.exe>` to compare the
+assembled program and fixed data with the compiler output. This uses the Dev Machine headless
+build and may update its recent files.
 
 ## 11. Open questions
 

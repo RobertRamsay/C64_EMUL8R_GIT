@@ -12,6 +12,8 @@ import { noteFreq } from '../src/core/ubasic/sound-rt';
 import { decodeSample, sampleDivider } from '../src/core/ubasic/ultimate-rt';
 import { CATALOGUE, entryFor, expandSnippet } from '../src/core/ubasic/catalogue';
 import { badScriptName, compileProject, readProject, writeProject, type Project } from '../src/core/ubasic/project';
+import { assembleSource, toSource } from '../src/core/ubasic/source';
+import { devMachineProject } from '../src/core/ubasic/devmachine';
 
 const candidates = [process.env.C64_ROMS, 'C:/Program Files (x86)/C64 Dev Machine/vice', 'C:/Program Files/GTK3VICE/', 'C:/Program Files/VICE'].filter(Boolean) as string[];
 const romDir = candidates.find((d) => existsSync(join(d, 'C64', 'kernal')));
@@ -330,6 +332,62 @@ for (const addr of ['$C000', '$4000', '$0900']) {
   screenHas('...and still runs and returns to READY', src, ['BIG 1234 77', 'READY.']);
 }
 
+// written out as assembly source (the C64 Dev Machine export), every example assembles back to the same bytes
+{
+  const { readdirSync } = require('node:fs') as typeof import('node:fs');
+  const dir = 'examples/ultimate-basic';
+  const bad: string[] = [];
+  const one = (name: string, text: string, files: Map<string, Uint8Array>) => {
+    for (const devMachine of [false, true]) {
+      const options = { files, source: true, devMachine };
+      const r = name.endsWith('.ubp') ? compileProject(readProject(text), options) : compile(text, options);
+      const s = r.source!;
+      const all = Array.from(s.bytes);
+      const inFile = s.org === 0x0801 ? r.prg.subarray(2, 2 + all.length) : r.image;
+      if (all.some((v, i) => v !== inFile[i])) bad.push(`${name}: the recorded bytes aren't the program's`);
+      // for the Dev Machine: from $080E (it writes its own BASIC line)
+      const from = devMachine && s.org === 0x0801 ? 0x080e : s.org;
+      const want = all.slice(from - s.org);
+      const out = toSource(s, name, { devMachine, from });
+      const back = assembleSource(out.text);
+      const diff = back.bytes.findIndex((v, i) => v !== want[i]);
+      if (back.org !== from || back.bytes.length !== want.length || diff >= 0) {
+        bad.push(`${name}${devMachine ? ' (Dev Machine)' : ''}: org ${back.org} vs ${from}, ${back.bytes.length} vs ${want.length} bytes, first difference at ${diff >= 0 ? '$' + (from + diff).toString(16) : '-'}`);
+      }
+      if (devMachine && s.org === 0x0801 && (all[12] !== 0 || inFile.length < 13)) bad.push(`${name}: the Dev Machine layout doesn't leave $080D for its BASIC line`);
+      if (devMachine) {
+        // Check the exported nodes too. The source recording omits the
+        // low-memory entry block for programs built with "code at".
+        const { project } = devMachineProject(r, name);
+        const nodes = project.nodes as { type: string; x: number; code: [string, string][]; pc_address: number }[];
+        const spine = nodes[0].x;
+        const column = (x: number) => nodes.filter((v) => v.type === 'MACRO_CODE' && v.x === x).map((v) => v.code[0][1]).join('\n');
+        const start = assembleSource('* = $080E\n' + column(spine));
+        if (s.org === 0x0801) {
+          if (start.bytes.length !== want.length || start.bytes.some((v, i) => v !== want[i])) bad.push(name + ': incorrect main column');
+        } else {
+          const target = [s.org & 255, s.org >> 8];
+          const entry = r.basicOff ? [0xa9, 0x36, 0x85, 1, 0x20, ...target, 0xa9, 0x37, 0x85, 1, 0x60] : [0x4c, ...target];
+          if (start.bytes.join() !== entry.join()) bad.push(name + ': incorrect entry block');
+          const org = nodes.find((v) => v.type === 'ORG' && v.pc_address === s.org);
+          const variables = nodes[1].code[0][1];
+          const body = org && assembleSource(variables + '\n* = ' + s.org + '\n' + column(org.x));
+          if (!body || body.bytes.join() !== want.join()) bad.push(name + ': incorrect ORG column');
+        }
+      }
+    }
+  };
+  let n = 0;
+  for (const f of readdirSync(dir).filter((x) => /\.ubp?$/.test(x)).sort()) {
+    const text = readFileSync(join(dir, f), 'utf8');
+    const files = new Map(includedFiles(text).map((p) => [p, new Uint8Array(readFileSync(join(dir, p)))] as [string, Uint8Array]));
+    one(f, text, files); n++;
+  }
+  one('code at $C000', 'code at $C000\nborder C_RED\nprint "HI"', new Map()); n++;
+  one('under BASIC ROM', 'code at $A000\nprint "BANK TEST"', new Map()); n++;
+  check(`every example written out as source assembles to the same bytes (${n} programs)`, bad.length === 0, bad.join('\n'));
+}
+
 // every example compiles without warnings, runs (keys pressed now and then) and ends at READY or keeps running cleanly
 {
   const { readdirSync } = require('node:fs') as typeof import('node:fs');
@@ -338,20 +396,26 @@ for (const addr of ['$C000', '$4000', '$0900']) {
     try {
       const text = readFileSync(join(dir, f), 'utf8');
       const files = new Map(includedFiles(text).map((p) => [p, new Uint8Array(readFileSync(join(dir, p)))] as [string, Uint8Array]));
-      const r = compile(text, { files });
-      const c = new C64();
-      c.loadRoms(roms); c.hardReset(); c.updateTraps();
-      attachMedia(c, f.replace('.ub', '.prg'), r.prg, true);
-      for (let i = 0; i < 1500; i++) {
-        if (i > 200 && i % 120 === 0) c.typeText(' ');
-        c.joy2 = i > 200 && i % 120 < 4 ? 16 : 0; // fire now and then (games wait for it)
-        const stop = c.runFrame();
-        if (stop) throw new Error('stopped: ' + JSON.stringify(stop));
-      }
-      const s = screen(c);
+      const runIt = (devMachine: boolean) => {
+        const r = compile(text, { files, devMachine });
+        const c = new C64();
+        c.loadRoms(roms); c.hardReset(); c.updateTraps();
+        attachMedia(c, f.replace('.ub', '.prg'), r.prg, true);
+        for (let i = 0; i < 1500; i++) {
+          if (i > 200 && i % 120 === 0) c.typeText(' ');
+          c.joy2 = i > 200 && i % 120 < 4 ? 16 : 0; // fire now and then (games wait for it)
+          const stop = c.runFrame();
+          if (stop) throw new Error(`stopped${devMachine ? ' (Dev Machine layout)' : ''}: ` + JSON.stringify(stop));
+        }
+        return { r, s: screen(c) };
+      };
+      const { r, s } = runIt(false);
       const bad = /\?[A-Z ]+ERROR/.test(s);
       check(`example ${f}: compiles${r.warnings.length ? '' : ' cleanly'}, runs, ${s.includes('READY.') ? 'ends at READY' : 'still running'}`,
         !bad && (r.warnings.length === 0 || f === '12-code-at.ub'), `warnings: ${r.warnings.map((w) => w.message).join('; ')}\n${s}`);
+      // laid out for the C64 Dev Machine (code from $080E): the same outcome
+      const dm = runIt(true);
+      check(`example ${f}: the Dev Machine layout runs the same way`, !/\?[A-Z ]+ERROR/.test(dm.s) && dm.s.includes('READY.') === s.includes('READY.'), dm.s);
     } catch (e) { check(`example ${f}`, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); }
   }
 }

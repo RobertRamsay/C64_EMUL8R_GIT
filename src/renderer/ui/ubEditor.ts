@@ -12,6 +12,7 @@ import { btn, dropdown, h, menuItem, toast } from './dom';
 import { UBAssist } from './ubAssist';
 import { openReference } from './ubReference';
 import { editCharset, editSpriteFrame, readCharset, type CharsetFile } from './ubPixels';
+import { devMachineProject } from '../../core/ubasic/devmachine';
 import ex01 from '../../../examples/ultimate-basic/01-hello.ub';
 import ex02 from '../../../examples/ultimate-basic/02-colours.ub';
 import ex03 from '../../../examples/ultimate-basic/03-numbers.ub';
@@ -312,6 +313,7 @@ export class UBEditor {
       menuItem('Save', () => void this.save(false), 'Ctrl+S'),
       menuItem('Save as…', () => void this.save(true), 'Ctrl+Shift+S'),
       menuItem('Build .prg… (runs on any C64)', () => void this.buildPrg()),
+      menuItem('Export for C64 Dev Machine…', () => void this.exportDevMachine()),
     ]);
     const resize = h('div', { class: 'ub-resize', title: 'Drag to resize' });
 
@@ -1102,6 +1104,37 @@ export class UBEditor {
     const at = this.cursorLine() - 1;
     this.replaceLines(at, at, [`include charset "${name}" as ${as}`]);
     toast(`Added: include charset "${name}" as ${as}`, false, 3000);
+  }
+
+  // ------------------------------------------------------------ C64 Dev Machine export
+  /** The project file for the program in the editor, or null (with the mistake shown) when it doesn't compile. */
+  async devMachineExport(): Promise<{ title: string; data: Uint8Array; summary: string } | null> {
+    clearTimeout(this.checkTimer);
+    await this.loadIncludes(true);
+    this.check();
+    const err = this.problems.find((p) => p.kind === 'err');
+    if (err) { toast(`${this.where(err)}: ${err.msg}`, true, 5000); this.jumpTo(err); return null; }
+    const title = this.isProject ? this.proj.name : this.baseName();
+    try {
+      const r = compileProject(this.proj, { files: this.files, source: true, devMachine: true });
+      const out = devMachineProject(r, title);
+      return { title, data: new TextEncoder().encode(JSON.stringify(out.project)), summary: out.summary };
+    } catch (e) {
+      toast('Could not make the Dev Machine project: ' + (e as Error).message, true, 6000);
+      return null;
+    }
+  }
+
+  /** The program as a C64 Dev Machine project: its assembly in code blocks, to carry on there. */
+  private async exportDevMachine(): Promise<void> {
+    const made = await this.devMachineExport();
+    if (!made) return;
+    const { title, data, summary } = made;
+    try {
+      const filename = title.replace(/[<>:"/\\|?*]/g, '_').trim() || 'program';
+      const p = await window.host.saveFile(`${filename}.json`, data, [{ name: 'C64 Dev Machine project', extensions: ['json'] }]);
+      if (p) toast(`Saved ${p.split(/[\\/]/).pop()} (${summary}). In the C64 Dev Machine: Load file (Ctrl+L)`, false, 7000);
+    } catch (e) { toast('Could not save: ' + (e as Error).message, true, 5000); }
   }
 
   // ------------------------------------------------------------ Claude link (MCP)

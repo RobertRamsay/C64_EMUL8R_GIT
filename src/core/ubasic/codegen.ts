@@ -18,6 +18,7 @@ import { LIB_FOR, LIB_NAMES, libRoutines } from './lib';
 import { TEXT_MAX, TEXT_SIZE } from './text-rt';
 import { TEXT_BUILTINS, type Target } from './parser';
 import { FRAME_LINE, RASTER_MAX } from './input-rt';
+import type { SrcItem } from './asm';
 import { decodeSample, sampleDivider, SAMPLE_MAX } from './ultimate-rt';
 
 export interface CompileResult {
@@ -57,6 +58,25 @@ export interface CompileResult {
   watches?: { name: string; addr: number; size: 1 | 2 }[];
   /** "debug print": when the CPU reaches `at`, Y says which value A/X is (see DebugItem) */
   debug?: { at: number; items: DebugItem[]; sites: DebugSite[] };
+  /** with CompileOptions.source: everything needed to write the program out as assembly source */
+  source?: ProgramSource;
+}
+
+/** The program as the assembler made it, for writing it out as source (see source.ts). */
+export interface ProgramSource {
+  /** where the recorded run starts ($0801 with the BASIC line, or the "code at" address) */
+  org: number;
+  /** the run's bytes, as assembled */
+  bytes: Uint8Array;
+  items: SrcItem[];
+  /** every label's address (code, text, variables) */
+  labels: ReadonlyMap<string, number>;
+  /** the zero-cleared variables after the code */
+  bss: readonly { name: string; size: number }[];
+  /** bytes that sit at fixed places outside the recorded run (character sets, tunes, sprite pictures before "code at" code) */
+  fixed: { from: number; bytes: Uint8Array; what: string }[];
+  /** readable names for labels */
+  names: ReadonlyMap<string, string>;
 }
 
 /** a value "debug print" passes: a number (A/X), a text (A/X = its buffer) or the end of the line */
@@ -66,6 +86,8 @@ export interface DebugSite { line: number; script?: number; parts: ({ text: stri
 
 const ORG = 0x0801;
 const START = 0x080d; // after "10 SYS2061"
+/** the C64 Dev Machine writes its own "10 SYS 2062": its code starts here */
+export const DM_START = 0x080e;
 const STUB = [0x0b, 0x08, 0x0a, 0x00, 0x9e, 0x32, 0x30, 0x36, 0x31, 0x00, 0x00, 0x00];
 /** "10 SYS<addr>" (4 digits, so the line has the same length for any address up to 9999) */
 const stubFor = (addr: number) => [0x0b, 0x08, 0x0a, 0x00, 0x9e, ...String(addr).padStart(4, '0').split('').map((d) => d.charCodeAt(0)), 0x00, 0x00, 0x00];
@@ -79,6 +101,10 @@ export interface CompileOptions {
   files?: ReadonlyMap<string, Uint8Array>;
   /** internal: where the code goes when included files need its usual place */
   org?: number;
+  /** also return the program as source (CompileResult.source), for exporting it */
+  source?: boolean;
+  /** lay the program out for the C64 Dev Machine, whose own BASIC line is SYS 2062: the code starts at $080E */
+  devMachine?: boolean;
 }
 
 export function compile(src: string, opts: CompileOptions = {}): CompileResult {
@@ -207,6 +233,7 @@ class Gen {
     }
     this.org = at ? at.addr : START;
     this.a = new Asm(at ? at.addr : ORG);
+    if (this.opts.source) this.a.rec = [];
   }
 
   run(): CompileResult {
@@ -216,23 +243,31 @@ class Gen {
       // BASIC line 10 SYS<start>; sprite pictures (if they fit below $1000) first, then the code
       this.early = this.usesSprites && this.frames.size > 0 && EARLY_FRAMES + this.frames.size * 64 <= 0x1000
         && !this.blobs.some((b) => b.from < EARLY_FRAMES + this.frames.size * 64);
-      this.org = this.opts.org ?? (this.early ? EARLY_FRAMES + this.frames.size * 64 : START);
+      this.org = this.opts.org ?? (this.early ? EARLY_FRAMES + this.frames.size * 64 : this.opts.devMachine ? DM_START : START);
       // SYS takes 4 digits: further up, a JMP at $080D goes there
-      a.bytes(...stubFor(this.org <= 9999 ? this.org : START));
+      a.bytes(...stubFor(this.opts.devMachine ? DM_START : this.org <= 9999 ? this.org : START));
       if (a.pc !== START) throw new Error('internal: stub size');
-      if (this.org > 9999) a.op('JMP', 'abs', this.org);
+      if (this.opts.devMachine) {
+        // the Dev Machine's BASIC line ends at $080D and starts $080E: go from there to the code
+        a.bytes(0);
+        a.section('start');
+        if (this.org !== DM_START) a.op('JMP', 'abs', this.org);
+      } else if (this.org > 9999) a.op('JMP', 'abs', this.org);
       if (this.early) { this.padTo(a, EARLY_FRAMES); this.frameBytes(a); }
       this.padTo(a, this.org);
     }
+    a.section('main program');
     this.startup();
     this.block(this.prog.main);
     a.op('JMP', 'abs', '__end');
     for (const info of this.routines.values()) {
+      a.section(info.r.lib || info.r.name.startsWith('ub_') ? `library: ${info.r.name.replace(/^ub_/, '')}` : `${info.r.isFunction ? 'function' : 'procedure'} ${info.r.name}`);
       // raster procedures: note what they touch, so the interrupt keeps just that safe
       a.tap = this.irqRoutines.has(info.r.name) ? (name, mode, arg) => this.irqTap(name, mode, arg) : undefined;
       this.routine(info);
     }
     a.tap = undefined;
+    a.section('end of the program');
     a.label('__end');
     if (this.usesIrq) a.op('JSR', 'abs', this.use('irqoff'));
     if (this.usesTune) this.tuneOff();
@@ -244,6 +279,7 @@ class Gen {
     a.op('LDX', 'abs', '__sp'); a.op('TXS'); a.op('RTS');
     if (this.usesIrq) {
       // the once-a-frame interrupt: only what this program uses, then the KERNAL's own work
+      a.section('frame interrupt');
       a.label('rt_irq');
       a.op('LDA', 'abs', 0xd019); a.op('STA', 'abs', 0xd019);
       if (this.usesRaster) this.rasterIrq();
@@ -265,7 +301,9 @@ class Gen {
       a.label('rt_irqjmp'); a.op('JMP', 'abs', 0xea31); // the address is replaced by the old vector
       this.names.set('rt_irq', 'frame interrupt');
     }
+    a.section('runtime');
     emitRuntime(a, this.used);
+    a.section('text and data');
     for (const [text, label] of this.strings) { a.label(label); a.bytes(...petscii(text), 0); }
     for (const [text, label] of this.lstrings) { a.label(label); a.bytes(text.length, ...petscii(text)); }
     for (const tune of this.tunes) { a.label(tune.label); a.bytes(...tune.bytes); }
@@ -340,6 +378,14 @@ class Gen {
       watches: this.watchList.map((w) => ({ name: w.name, addr: a.labels.get(w.label)! + w.off, size: w.size })),
       debug: this.dbgItems.length ? { at: a.labels.get('rt_dbg')!, items: this.dbgItems, sites: this.dbgSites } : undefined,
       sprites: spr && spr.to > spr.from ? { from: spr.from, to: spr.to } : undefined,
+      source: a.rec ? {
+        org: a.org, bytes: Uint8Array.from(a.out), items: a.rec, labels: a.labels, bss: a.bssItems, names: this.names,
+        fixed: [
+          ...this.blobs.map((b) => ({ from: b.from, bytes: Uint8Array.from(b.bytes), what: b.what })),
+          // sprite pictures the loader holds (before "code at" code), read back from the file
+          ...(spr && spr.inLoader && spr.to > spr.from ? [{ from: spr.from, bytes: Uint8Array.from(file.slice(spr.from - ORG, spr.to - ORG)), what: 'sprite pictures' }] : []),
+        ],
+      } : undefined,
     };
   }
 
@@ -385,6 +431,7 @@ class Gen {
       this.err(`The sprites must sit below $4000, where the VIC-II graphics chip can see them, but the program before them already reaches ${hex4(after)}. ` +
         'Put the code above them with "code at $4000" (or "code at $C000") as the first line', at);
     }
+    a.section('sprite pictures');
     a.label('rt_frames');
     const block = (f: number) => { const i = list.indexOf(f); return i < 0 ? (list.length ? (base >> 6) : 0) : (base >> 6) + i; };
     for (let f = 0; f < count; f++) a.bytes(block(f));
@@ -527,6 +574,7 @@ class Gen {
 
   /** The first place from `from` where `size` bytes miss every fixed thing. */
   private freePlace(size: number, from: number): number | undefined {
+    if (this.opts.devMachine) from = Math.max(from, DM_START);
     const busy: [number, number][] = this.blobs.map((b) => [b.from, b.from + b.bytes.length]);
     if (this.usesBitmap) busy.push([0x2000, 0x4000]);
     if (this.early) busy.push([EARLY_FRAMES, EARLY_FRAMES + this.frames.size * 64]);

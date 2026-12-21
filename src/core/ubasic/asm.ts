@@ -9,6 +9,14 @@ export type Operand = number | string | { l: string; off?: number; part?: 'lo' |
 
 const ONE_BYTE: ReadonlySet<Mode> = new Set<Mode>(['imm', 'zp', 'zpx', 'zpy', 'izx', 'izy', 'rel']);
 
+/** What was emitted, in order, so the program can be written out as source (see source.ts). */
+export type SrcItem =
+  | { k: 'label'; name: string }
+  | { k: 'op'; name: string; mode: Mode; arg?: Operand }
+  | { k: 'bytes'; b: number[] }
+  | { k: 'word'; arg: Operand }
+  | { k: 'section'; title: string };
+
 interface Fixup { at: number; ref: { l: string; off: number; part?: 'lo' | 'hi' }; kind: 'byte' | 'word' | 'rel' }
 
 export class Asm {
@@ -21,6 +29,10 @@ export class Asm {
 
   /** sees every instruction as it's emitted (the compiler uses it to learn what a raster procedure touches) */
   tap?: (name: string, mode: Mode, arg?: Operand) => void;
+  /** set to a list to record everything emitted, in order (for writing the program out as source) */
+  rec?: SrcItem[];
+  /** the zero-cleared variables after the code, in order (for the source writer) */
+  get bssItems(): readonly { name: string; size: number }[] { return this.bssList; }
 
   constructor(readonly org: number) {}
 
@@ -32,6 +44,7 @@ export class Asm {
   label(name: string): void {
     if (this.labels.has(name)) throw new Error(`internal: label ${name} defined twice`);
     this.labels.set(name, this.pc);
+    this.rec?.push({ k: 'label', name });
   }
 
   /** Reserve zero-cleared RAM after the program (once per name). */
@@ -45,6 +58,7 @@ export class Asm {
     const code = opcodeFor(name, mode);
     if (code === undefined) throw new Error(`internal: no ${name} ${mode}`);
     this.tap?.(name, mode, arg);
+    this.rec?.push({ k: 'op', name, mode, arg });
     this.out.push(code);
     if (mode === 'imp' || mode === 'acc') return;
     if (arg === undefined) throw new Error(`internal: ${name} ${mode} needs an operand`);
@@ -63,9 +77,13 @@ export class Asm {
     }
   }
 
-  bytes(...b: number[]): void { for (const v of b) this.out.push(v & 0xff); }
+  /** Start a part of the program with a title (only for the source writer; emits nothing). */
+  section(title: string): void { this.rec?.push({ k: 'section', title }); }
+
+  bytes(...b: number[]): void { this.rec?.push({ k: 'bytes', b: b.map((v) => v & 0xff) }); for (const v of b) this.out.push(v & 0xff); }
 
   word(arg: Operand): void {
+    this.rec?.push({ k: 'word', arg });
     if (typeof arg === 'number') { this.out.push(arg & 0xff, (arg >> 8) & 0xff); return; }
     const ref = typeof arg === 'string' ? { l: arg, off: 0 } : { l: arg.l, off: arg.off ?? 0, part: arg.part };
     this.fixups.push({ at: this.out.length, ref, kind: 'word' });
