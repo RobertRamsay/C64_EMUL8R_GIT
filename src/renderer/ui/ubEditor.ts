@@ -160,6 +160,16 @@ function opensBlock(line: string): boolean {
 
 interface Problem { script: number; line: number; col: number; msg: string; kind: 'err' | 'warn' }
 
+/** A compiled program in a few words, for the Claude link. */
+function summary(r: ProjectResult) {
+  const h4 = (v: number) => '$' + v.toString(16).toUpperCase().padStart(4, '0');
+  return {
+    prg_bytes: r.prg.length, code: `${h4(r.start)}-${h4(r.codeEnd - 1)}`, variables_end: h4(r.end), basic_rom_off: r.basicOff,
+    ...(r.sprites ? { sprites: `${h4(r.sprites.from)}-${h4(r.sprites.to - 1)}` } : {}),
+    ...(r.blobs?.length ? { included_at: r.blobs.map((b) => `${b.what} ${h4(b.from)}-${h4(b.to - 1)}`) } : {}),
+  };
+}
+
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** Colour one line of source as HTML. `errCol` (1-based) marks the word with the mistake. */
@@ -569,6 +579,12 @@ export class UBEditor {
 
   private get dirty(): boolean { return this.serialize() !== this.app.settings.ub.saved; }
 
+  /** Something would be lost by replacing what's in the editor (the starter program and empty text don't count). */
+  get hasUnsavedWork(): boolean {
+    const all = this.allText();
+    return this.dirty && !(!this.app.settings.ub.path && !this.isProject && all === STARTER) && !!all.trim();
+  }
+
   private paint(): void {
     const lines = this.ta.value.split('\n');
     const mine = this.problems.filter((p) => p.script === this.cur);
@@ -790,18 +806,20 @@ export class UBEditor {
     return EXAMPLE_FILES[name] ?? null;
   }
 
-  async run(): Promise<void> {
+  /** Compile and start the program. Returns what was started, or the mistake that stopped it. */
+  async run(): Promise<{ result?: ProjectResult; problem?: Problem }> {
     clearTimeout(this.checkTimer);
     await this.loadIncludes(true);
     const r = this.check();
     const err = this.problems.find((p) => p.kind === 'err');
     if (!r || err) {
       if (err) { toast(`${this.where(err)}: ${err.msg}`, true, 5000); this.jumpTo(err); }
-      return;
+      return { problem: err };
     }
-    this.app.attach(`${this.baseName()}.prg`, r.prg, true);
+    await this.app.attach(`${this.baseName()}.prg`, r.prg, true);
     this.debugHooks(r);
     document.getElementById('screen-wrap')?.focus();
+    return { result: r };
   }
 
   /**
@@ -924,12 +942,77 @@ export class UBEditor {
     if (path) toast(`Saved ${path.split(/[\\/]/).pop()} (${r.prg.length} bytes): it runs on any C64`);
   }
 
+  // ------------------------------------------------------------ Claude link (MCP)
+  /** The editor's text, up to date with what's being typed. */
+  private flush(): void { if (this.ta) this.proj.scripts[this.cur].text = this.ta.value; }
+
+  private problemOut(p: Problem, proj = this.proj, project = this.isProject) {
+    return { ...(project ? { script: proj.scripts[p.script]?.name } : {}), line: p.line, column: p.col, message: p.msg };
+  }
+
+  /** What's in the editor, for the Claude link. */
+  mcpState() {
+    this.flush();
+    const s = this.app.settings.ub;
+    return {
+      kind: this.isProject ? 'project' : 'program', name: this.isProject ? this.proj.name : undefined,
+      file: s.path || null, unsaved_work: this.hasUnsavedWork, editor_open: this.isOpen,
+      start: this.isProject ? this.proj.scripts[this.proj.start]?.name : undefined,
+      scripts: this.proj.scripts.map((x) => ({ name: x.name, text: x.text })),
+      problems: this.problems.map((p) => ({ kind: p.kind === 'err' ? 'error' : 'warning', ...this.problemOut(p) })),
+    };
+  }
+
+  /** Everything needed to put the editor back as it was. */
+  mcpSnapshot(): { proj: Project; isProject: boolean; path: string; saved: string } {
+    this.flush();
+    const s = this.app.settings.ub;
+    return { proj: { ...this.proj, scripts: this.proj.scripts.map((x) => ({ ...x })) }, isProject: this.isProject, path: s.path, saved: s.saved };
+  }
+
+  async mcpRestore(x: { proj: Project; isProject: boolean; path: string; saved: string }): Promise<void> {
+    await this.replace(x.proj, x.isProject, x.path, 'the program from before', x.saved, false);
+  }
+
+  /** Put a program or project in the editor (the caller has checked for unsaved work). */
+  async mcpWrite(p: Project, project: boolean): Promise<void> {
+    this.setOpen(true, false);
+    await this.replace(p, project, '', project ? `project ${p.name} from Claude` : 'a program from Claude', '', false);
+  }
+
+  /** Compile without running: the editor's program, or the one given. Included files are found as the editor finds them. */
+  async mcpCompile(given?: { proj: Project; project: boolean }) {
+    this.flush();
+    const proj = given?.proj ?? this.proj, project = given ? given.project : this.isProject;
+    const files = new Map<string, Uint8Array>(), missing: string[] = [];
+    for (const p of includedFiles(proj.scripts.map((x) => x.text).join('\n'))) {
+      const d = this.files.get(p) ?? await this.readInclude(p);
+      if (d) files.set(p, d); else missing.push(p);
+    }
+    try {
+      const r = compileProject(proj, { files });
+      const warn = (w: UBError) => this.problemOut({ script: w.script ?? 0, line: w.line, col: w.col, msg: w.message, kind: 'warn' }, proj, project);
+      return { ok: true, ...summary(r), warnings: r.warnings.map(warn), ...(missing.length ? { missing_files: missing } : {}) };
+    } catch (e) {
+      if (!(e instanceof UBError)) throw e;
+      return { ok: false, error: this.problemOut({ script: e.script ?? 0, line: e.line, col: e.col, msg: e.message, kind: 'err' }, proj, project), ...(missing.length ? { missing_files: missing } : {}) };
+    }
+  }
+
+  /** Run the editor's program, as the Run button does. */
+  async mcpRun() {
+    this.setOpen(true, false);
+    const { result, problem } = await this.run();
+    if (problem) return { started: false, error: this.problemOut(problem) };
+    if (!result) return { started: false, error: { message: 'The program could not be compiled' } };
+    return { started: true, ...summary(result), warnings: this.problems.filter((p) => p.kind === 'warn').map((p) => this.problemOut(p)) };
+  }
+
   // ------------------------------------------------------------ files
   /** Ask before throwing away unsaved changes. */
   private async okToDiscard(): Promise<boolean> {
     const s = this.app.settings.ub;
-    const all = this.allText();
-    if (!this.dirty || (!s.path && !this.isProject && all === STARTER) || !all.trim()) return true;
+    if (!this.hasUnsavedWork) return true;
     return new Promise<boolean>((resolve) => {
       const close = (v: boolean) => { back.remove(); resolve(v); };
       const what = this.isProject ? `The project ${this.proj.name}` : 'This program';

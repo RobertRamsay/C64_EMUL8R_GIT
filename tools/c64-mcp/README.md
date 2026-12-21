@@ -66,6 +66,10 @@ after it), and **camera menu > Undo all Claude changes** reverts them all.
 | `c64_find_writers` | which instructions write an address, with values and the `LDA #nn` feeding them |
 | `c64_patch_immediate`, `c64_write_memory` | RAM patches (guarded) |
 | `c64_undo`, `c64_changes`, `c64_run` | history, pause / resume |
+| `ub_reference` | Ultimate BASIC command reference: categories, one entry in full, or a search |
+| `ub_get_program`, `ub_compile` | the editor's program and its problems; compile any source without running it |
+| `ub_write_program` | put a program or project in the editor (refused over unsaved work unless forced; undoable) |
+| `ub_run` | compile and run the editor's program, like the Run button |
 
 ## Test
 

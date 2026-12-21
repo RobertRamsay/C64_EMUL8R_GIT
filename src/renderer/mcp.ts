@@ -16,6 +16,8 @@ import {
   ramRisks, resolveField, rowsToSprite, sidState, spriteRows, vicState,
 } from '../core/inspect';
 import { PALETTES } from '../core/palettes';
+import { CATALOGUE, CATEGORIES, lookup } from '../core/ubasic/catalogue';
+import { readProject, type Project } from '../core/ubasic/project';
 import { toast } from './ui/dom';
 
 export const MCP_PORT = 5175;
@@ -405,6 +407,55 @@ export class McpLink {
   }
 
   cmd_changes() { return { changes: this.changes.map((ch) => ({ change: ch.id, label: ch.label, at: new Date(ch.at).toISOString() })), overrides: this.overrideList() }; }
+
+  // ------------------------------------------------------------- commands: Ultimate BASIC
+  /** Source given to a tool: one program, or a whole project file (.ubp text). */
+  private ubSource(a: { source?: unknown; project?: unknown }): { proj: Project; project: boolean } {
+    if (typeof a.source !== 'string') throw new Error('source: the program text');
+    const text = a.source.replace(/\r\n?/g, '\n');
+    if (a.project) return { proj: readProject(text), project: true };
+    return { proj: { name: 'program', start: 0, scripts: [{ name: 'main', text }] }, project: false };
+  }
+
+  cmd_ub_reference(a: { name?: unknown; search?: unknown; category?: unknown }) {
+    const full = (x: (typeof CATALOGUE)[number]) => ({ name: x.name, kind: x.kind, category: x.cat, syntax: x.syntax, description: x.desc, ...(x.range ? { range: x.range } : {}), ...(x.reg ? { registers: x.reg } : {}), ...(x.example ? { example: x.example } : {}) });
+    const brief = (x: (typeof CATALOGUE)[number]) => ({ name: x.name, kind: x.kind, syntax: x.syntax });
+    if (typeof a.name === 'string' && a.name.trim()) {
+      const x = lookup(a.name.trim());
+      if (!x) throw new Error(`No entry "${a.name}": use search`);
+      return full(x);
+    }
+    const q = typeof a.search === 'string' ? a.search.trim().toLowerCase() : '';
+    const cat = typeof a.category === 'string' ? a.category.trim().toLowerCase() : '';
+    if (!q && !cat) {
+      return { categories: CATEGORIES.map((c) => ({ category: c, entries: CATALOGUE.filter((x) => x.cat === c).map((x) => x.name) })), note: 'name="..." gives one entry in full; search="..." finds entries by word.' };
+    }
+    const hits = CATALOGUE.filter((x) => (!cat || x.cat.toLowerCase() === cat) && (!q || `${x.name} ${x.syntax} ${x.desc}`.toLowerCase().includes(q)));
+    return { found: hits.length, entries: hits.slice(0, 60).map(q ? full : brief), ...(hits.length > 60 ? { note: 'First 60 only: narrow the search' } : {}) };
+  }
+
+  cmd_ub_get_program() { return this.app.ubEditor.mcpState(); }
+
+  async cmd_ub_compile(a: { source?: unknown; project?: unknown }) {
+    return this.app.ubEditor.mcpCompile(a.source === undefined ? undefined : this.ubSource(a));
+  }
+
+  async cmd_ub_write_program(a: { source?: unknown; project?: unknown; force?: unknown }) {
+    const ed = this.app.ubEditor;
+    const given = this.ubSource(a);
+    if (ed.hasUnsavedWork && a.force !== true) {
+      throw new Error('The editor has work that is not saved in a file. Ask the user before replacing it (then force=true); c64_undo would bring it back, but ask first.');
+    }
+    const before = ed.mcpSnapshot();
+    await ed.mcpWrite(given.proj, given.project);
+    const change = this.record(given.project ? `Ultimate BASIC project ${given.proj.name} put in the editor` : 'Ultimate BASIC program put in the editor', () => void ed.mcpRestore(before));
+    return { change, ...ed.mcpState() };
+  }
+
+  async cmd_ub_run() {
+    this.ensureRoms();
+    return this.app.ubEditor.mcpRun();
+  }
 
   cmd_run(a: { action: 'pause' | 'resume' }) {
     if (a.action === 'pause') this.app.pause();

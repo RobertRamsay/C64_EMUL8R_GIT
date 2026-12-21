@@ -364,7 +364,10 @@ in the debugger with variables by name in the Watch tab.
 
 ## 9b. Extras
 
-- Claude link: MCP tools to write, compile and run Ultimate BASIC programs.
+- Claude link (built): MCP tools `ub_reference` (the command catalogue), `ub_get_program`,
+  `ub_compile` (any source, nothing runs), `ub_write_program` (refused over unsaved work unless
+  forced, undoable with `c64_undo`) and `ub_run`. Commands in `src/renderer/mcp.ts`, tool list in
+  `tools/c64-mcp/bridge.mjs`.
 - Later: character set editor link, like the sprite editor link.
 
 ## 10. Free
@@ -411,7 +414,7 @@ interrupts, disk, Ultimate commands, source-level debugging.
     `sound beep/zap/explosion/pickup/jump/hit` (voice 3), `filter cutoff/resonance/type`,
     `filter voice(v) on/off`.
   - Examples 13-20, including a complete game (catch the stars).
-- Not yet: mouse and paddles, `play sid`, `sid2`, other kinds of `include`, text variables.
+- Not yet at this stage (all built later: text variables 6b, includes and `play music` 6c, mouse and paddles 6d): `sid2`.
 - Stage 4, suggestions and reference: done. One catalogue (`src/core/ubasic/catalogue.ts`,
   about 200 entries, every example compiles in the tests) feeds all of it:
   - Suggestions while typing (`src/renderer/ui/ubAssist.ts`), with the syntax and description
