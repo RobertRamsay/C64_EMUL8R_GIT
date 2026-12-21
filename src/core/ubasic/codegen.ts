@@ -50,6 +50,8 @@ export interface CompileResult {
   needsMove?: boolean;
   /** internal: the code overlaps an included file with a fixed address: build it again here */
   moveTo?: number;
+  /** where the text screen is, when "screen at" moved it */
+  screen?: number;
   /** included files that sit at fixed addresses (character sets, tunes) */
   blobs?: { from: number; to: number; what: string }[];
   /** "breakpoint" lines: the emulator's debugger stops at these addresses */
@@ -400,7 +402,7 @@ class Gen {
       if (n) labels.push({ addr, name: n });
     }
     return {
-      prg, start: this.org, codeEnd, end, image, loaderEnd, basicOff: this.basicOff, lineMap: this.lineMap, labels, warnings: this.warnings, bitmap: this.usesBitmap,
+      prg, start: this.org, codeEnd, end, image, loaderEnd, basicOff: this.basicOff, lineMap: this.lineMap, labels, warnings: this.warnings, bitmap: this.usesBitmap, screen: this.prog.screenAt ? this.a.screen : undefined,
       ...(this.a.sid2 ? { sid2: this.a.sid2 } : {}),
       blobs: this.blobs.map((b) => ({ from: b.from, to: b.from + b.bytes.length, what: b.what })),
       breakpoints: this.bps.map((b) => ({ addr: a.labels.get(b.label)!, line: b.line })),

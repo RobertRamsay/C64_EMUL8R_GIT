@@ -868,7 +868,7 @@ export class UBEditor {
     type Seg = { from: number; to: number; cls: string; what: string };
     const fixed: Seg[] = [
       { from: 0x0000, to: 0x0400, cls: 'sys', what: 'C64 work area: zero page, stack, KERNAL variables' },
-      { from: 0x0400, to: 0x0800, cls: 'scr', what: 'screen memory' },
+      { from: 0x0400, to: 0x0800, cls: r.screen ? 'free' : 'scr', what: r.screen ? 'BASIC\'s screen (this program uses its own)' : 'screen memory' },
       { from: 0x0800, to: 0xa000, cls: 'free', what: 'free memory' },
       { from: 0xa000, to: 0xc000, cls: 'rom', what: 'BASIC ROM (free memory under it)' },
       { from: 0xc000, to: 0xd000, cls: 'free', what: 'free memory ($C000 block)' },
@@ -880,6 +880,7 @@ export class UBEditor {
       { from: r.start, to: r.codeEnd, cls: 'code', what: `your program: ${r.codeEnd - r.start} bytes of machine code` },
       { from: Math.max(r.codeEnd, r.sprites && r.sprites.from >= r.codeEnd ? r.sprites.to : 0), to: r.end, cls: 'vars', what: 'variables' },
       ...(r.sprites ? [{ from: r.sprites.from, to: r.sprites.to, cls: 'spr', what: `sprite pictures: ${(r.sprites.to - r.sprites.from) / 64} frames (the VIC-II reads them here)` }] : []),
+      ...(r.screen ? [{ from: r.screen, to: r.screen + 0x400, cls: 'scr', what: `the screen (screen at ${hex4(r.screen)}): text, and the sprite pointers in its last 8 bytes` }] : []),
       ...(r.bitmap ? [{ from: 0x2000, to: 0x4000, cls: 'bmp', what: 'the bitmap (8000 bytes of pixels; its colours are in the screen memory)' }] : []),
       ...(r.blobs ?? []).map((b) => ({ from: b.from, to: b.to, cls: 'inc', what: `${b.what} (an included file at a fixed place)` })),
     ].filter((x) => x.to > x.from);
