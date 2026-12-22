@@ -2028,6 +2028,14 @@ if (part('fixes and additions of 0.4.42')) {
     procedure hey()
       print "HEY"
     end procedure`, ['ABHEY\n5,1234,3']);
+  // a file with Windows line ends: the comments in asm and sprite define blocks still go
+  {
+    const src = 'cls\ncount = 3\nsprite define 13\n  ####  // four\nend define\nasm\n  inc count          ; the BASIC variable\n  lsr count          // halved\nend asm\nsprite shape(0) = 13\nsprite on(0)\nprint count';
+    screenHas('asm comments with Windows line ends', src.replace(/\n/g, '\r\n'), ['2']);
+    let same = false, why = 'different bytes';
+    try { same = Buffer.compare(Buffer.from(compile(src).prg), Buffer.from(compile(src.replace(/\n/g, '\r\n')).prg)) === 0; } catch (e) { why = String(e); }
+    check('Windows line ends make the same program', same, why);
+  }
   on('swap, increase, decrease, pokew, digits$, repeat$, joy x', `
     dim a(3), b(4)
     b(4) = 2 : a(1) = 5 : x = 1 : y = 2 : n$ = "A" : m$ = "B" : q = 49160

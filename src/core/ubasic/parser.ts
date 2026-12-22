@@ -280,7 +280,8 @@ type Ender = string; // 'end if', 'next', 'until', 'else', 'case', ...
 
 export function parse(src: string): Program {
   // sprite define blocks hold picture rows, not commands: take them out (keeping the line numbers)
-  const lines = src.split('\n');
+  // Windows line ends go first: . in a regex stops at \r, so comments in these blocks would stay in
+  const lines = src.replace(/\r\n/g, '\n').split('\n');
   const defs = new Map<number, { text: string; line: number }[]>();
   for (let i = 0; i < lines.length; i++) {
     if (!/^\s*sprite\s+define\b/i.test(lines[i])) continue;

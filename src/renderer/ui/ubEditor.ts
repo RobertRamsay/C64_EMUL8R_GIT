@@ -111,6 +111,14 @@ for i = 1 to 5
 next
 `;
 
+/** Upgrade the pre-rename Ultimate BASIC starter saved in settings.json from earlier builds. */
+function migrateOldStarter(text: string): string {
+  if (!text.startsWith("' Welcome to Ultimate BASIC!")) return text;
+  return text
+    .replace("' Welcome to Ultimate BASIC!", "' Welcome to EMUL8R BASIC!")
+    .replace('print "HELLO FROM ULTIMATE BASIC"', 'print "HELLO FROM EMUL8R BASIC"');
+}
+
 /** the first script of a new project */
 const PROJECT_STARTER = `' This is the start script: it runs when you press Ctrl+Enter.
 ' Add scripts with the + above the list. Put procedures and functions
@@ -364,7 +372,10 @@ export class UBEditor {
       resize);
 
     // what was being edited last time (before projects there was just s.text)
-    const scripts = s.scripts.length ? s.scripts : [{ name: 'main', text: s.text || STARTER }];
+    const rawScripts = s.scripts.length ? s.scripts : [{ name: 'main', text: s.text || STARTER }];
+    const scripts = !s.path && !s.project && !s.saved && rawScripts.length === 1 && rawScripts[0].name === 'main'
+      ? [{ name: 'main', text: migrateOldStarter(rawScripts[0].text) }]
+      : rawScripts;
     this.isProject = !!s.project;
     this.proj = { name: s.project || 'program', start: Math.min(s.start, scripts.length - 1), scripts: scripts.map((x) => ({ ...x })) };
     this.cur = Math.min(s.cur, scripts.length - 1);
