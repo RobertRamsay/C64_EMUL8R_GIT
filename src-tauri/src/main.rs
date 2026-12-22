@@ -575,6 +575,37 @@ fn binmon_send(app: AppHandle, request: Request<'_>) -> Result<(), String> {
 #[derive(Serialize)]
 struct HttpReply { status: u16, body: String }
 
+/// The HTTP reply in what has been read so far, or None while there is more to
+/// come. `ended`: nothing more will come, so make do with what there is.
+fn http_reply(resp: &[u8], ended: bool) -> Option<HttpReply> {
+    let split = resp.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&resp[..split]).into_owned();
+    let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let header = |name: &str| head.lines().skip(1).filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_lowercase());
+    let raw = &resp[split + 4..];
+    let whole = |b: &[u8]| Some(HttpReply { status, body: String::from_utf8_lossy(b).into_owned() });
+    if header("transfer-encoding").map_or(false, |v| v.contains("chunked")) {
+        let (mut out, mut at) = (vec![], 0);
+        loop {
+            let Some(eol) = raw[at..].windows(2).position(|w| w == b"\r\n") else { break };
+            let size = String::from_utf8_lossy(&raw[at..at + eol]).split(';').next().and_then(|n| usize::from_str_radix(n.trim(), 16).ok());
+            let Some(size) = size else { break };
+            if size == 0 { return whole(&out); }
+            let from = at + eol + 2;
+            // the chunk and the line end after it
+            if size > raw.len() || from + size + 2 > raw.len() { break; }
+            out.extend_from_slice(&raw[from..from + size]);
+            at = from + size + 2;
+        }
+        return if ended { whole(&out) } else { None };
+    }
+    match header("content-length").and_then(|v| v.parse::<usize>().ok()) {
+        Some(n) if raw.len() >= n => whole(&raw[..n]),
+        _ if ended || status == 204 => whole(raw),
+        _ => None,
+    }
+}
+
 /// REST request to a C64 Ultimate on the network ("Send to C64 Ultimate"), plain
 /// HTTP/1.1 over a socket. Mirrors 'c64u:request' in src/main/main.ts.
 #[tauri::command]
@@ -600,12 +631,45 @@ async fn c64u_request(request: Request<'_>) -> Result<HttpReply, String> {
         head += "\r\n";
         s.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
         s.write_all(&body).map_err(|e| e.to_string())?;
+        // read until the reply is whole, not until the connection closes: a server may keep it open
         let mut resp = vec![];
-        if let Err(e) = s.read_to_end(&mut resp) { if resp.is_empty() { return Err(format!("No answer from {host}: {e}")); } }
-        let split = resp.windows(4).position(|w| w == b"\r\n\r\n").ok_or("Bad reply")?;
-        let head = String::from_utf8_lossy(&resp[..split]).into_owned();
-        let status = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-        Ok(HttpReply { status, body: String::from_utf8_lossy(&resp[split + 4..]).into_owned() })
+        let mut tmp = [0u8; 4096];
+        loop {
+            if let Some(r) = http_reply(&resp, false) { return Ok(r); }
+            match s.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => resp.extend_from_slice(&tmp[..n]),
+                Err(e) => { if resp.is_empty() { return Err(format!("No answer from {host}: {e}")); } break; }
+            }
+        }
+        http_reply(&resp, true).ok_or_else(|| "Bad reply".to_string())
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// Addresses on this computer's own network (the 254 next to its own) that have
+/// a web server. Mirrors c64uScan in src/main/c64u.ts.
+#[tauri::command]
+async fn c64u_scan() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        // "connecting" a UDP socket sends nothing: it only picks the address this computer would use
+        let s = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+        s.connect("192.0.2.1:80").map_err(|_| "this computer has no network".to_string())?;
+        let me = match s.local_addr().map_err(|e| e.to_string())?.ip() { std::net::IpAddr::V4(a) => a.octets(), _ => return Err("no IPv4 network".to_string()) };
+        let next = std::sync::atomic::AtomicUsize::new(1);
+        let found = Mutex::new(vec![]);
+        std::thread::scope(|sc| {
+            for _ in 0..64 {
+                sc.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i > 254 { break; }
+                    let ip = std::net::Ipv4Addr::new(me[0], me[1], me[2], i as u8);
+                    if TcpStream::connect_timeout(&(ip, 80).into(), std::time::Duration::from_millis(900)).is_ok() { found.lock().unwrap().push(ip); }
+                });
+            }
+        });
+        let mut found = found.into_inner().unwrap();
+        found.sort();
+        Ok(found.iter().map(|ip| ip.to_string()).collect())
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -865,7 +929,7 @@ fn main() {
             roms_find, roms_palettes, open_file, save_file, choose_dir, read_file, read_text, write_file,
             list_dir, join_path, dirname, home_dir, user_data_dir, app_args, settings_load, settings_save,
             toggle_fullscreen, set_fullscreen, set_title, close_window, toggle_devtools, capture_config, capture_log, capture_eval, capture_quit,
-            binmon_listen, binmon_send, c64u_request, c64u_ftp_put, c64u_ftp_clean, native_pads
+            binmon_listen, binmon_send, c64u_request, c64u_scan, c64u_ftp_put, c64u_ftp_clean, native_pads
         ])
         .build(tauri::generate_context!())
         .expect("error while building C64EMUL8R")

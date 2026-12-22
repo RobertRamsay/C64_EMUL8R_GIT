@@ -102,7 +102,8 @@ export class MemoryUciFs {
     const realPath = existing ? existing.path : n;
     this.files.set(key, { path: realPath, name: baseName(realPath), data });
     this.loadedFiles.add(key);
-    if (persist && this.hooks?.writeFile) void this.hooks.writeFile(realPath, data).catch(() => {});
+    // /Temp is the Ultimate's RAM disk: it never reaches a real folder
+    if (persist && this.hooks?.writeFile && !key.startsWith('/temp/')) void this.hooks.writeFile(realPath, data).catch(() => {});
   }
 
   removeFile(filePath: string, persist = true): boolean {
@@ -410,6 +411,8 @@ export class UltimateCommandInterface {
     const [target, command] = msg;
     if (target === 4 && command >= 0x51 && command <= 0x54) { this.paletteCommand(msg); return; }
     if (target === 1 || target === 2) { this.dosCommand(target, msg); return; }
+    if (target === 4 && command === 0x28) { this.finish(enc(msg[2] ? '' : 'C64EMUL8R'), msg[2] ? '81,INVALID PARAMS' : '00,OK'); return; } // GET_HWINFO
+    if (target === 4 && command === 0x50) { this.loadConfig(msg); return; }
     if (command === 0x01) { this.finish(enc(target === 4 ? 'C64EMUL8R ULTIMATE CONTROL V1.0' : 'C64EMUL8R'), '00,OK'); return; }
     this.finish([], '21,UNKNOWN COMMAND');
   }
@@ -493,10 +496,10 @@ export class UltimateCommandInterface {
         this.finishPackets(pkts);
         return;
       }
-      case 0x05: { // DOS_CMD_WRITE_DATA(bytes...)
+      case 0x05: { // DOS_CMD_WRITE_DATA(2 bytes of filler, bytes...), as the real one: checked on a C64 Ultimate
         if (!d.openFile) { this.finish([], '01,NO FILE OPEN'); return; }
         if (!(d.openFile.flags & 0x02)) { this.finish([], '85,ACCESS DENIED'); return; }
-        this.writeOpenFile(d.openFile, new Uint8Array(msg.slice(2)));
+        this.writeOpenFile(d.openFile, new Uint8Array(msg.slice(4)));
         this.finish([], '00,OK');
         return;
       }
@@ -630,6 +633,31 @@ export class UltimateCommandInterface {
     f.data.set(chunk, f.pos);
     f.pos = end;
     f.dirty = true;
+  }
+
+  /** settings programs have loaded ("group/name" -> value). Kept, but they change nothing here. */
+  readonly loadedSettings = new Map<string, string>();
+
+  /** LOAD_CONFIG [file]: "[group]" lines with "name=value" lines after them, from a file. */
+  private loadConfig(msg: number[]): void {
+    const path = msg.length > 2 ? dec(msg.slice(2)) : '/temp/uci_config.cfg';
+    const gen = this.opGen;
+    const use = (f: { data: Uint8Array } | null) => {
+      if (!f) { this.finish([], '88,CANNOT OPEN CONFIG FILE'); return; }
+      let group = '', log = '';
+      String.fromCharCode(...f.data.subarray(0, 16384)).split(/\r?\n/).forEach((line, i) => {
+        const head = /^\[([^\]]+)\]/.exec(line), at = line.indexOf('=');
+        if (head) group = head[1];
+        else if (!line || line[0] === '#' || line[0] === ';') return;
+        else if (!group) log += `Line ${i + 1}: Not inside valid store.\n`;
+        else if (at < 1) log += `Line ${i + 1}: Syntax error.\n`;
+        else this.loadedSettings.set(`${group}/${line.slice(0, at)}`, line.slice(at + 1));
+      });
+      this.finish(enc(log.slice(0, 511)), log ? '89,CONFIG FILE HAD ERRORS' : '00,OK');
+    };
+    const hit = this.fs ? this.fs.getFileSync(normUciPath('/', path)) : null;
+    if (hit !== 'unloaded') { use(hit); return; }
+    this.runAsync(async () => { const f = await this.fs!.loadFile(normUciPath('/', path)); if (this.opGen === gen) use(f); });
   }
 
   private paletteCommand(msg: number[]): void {

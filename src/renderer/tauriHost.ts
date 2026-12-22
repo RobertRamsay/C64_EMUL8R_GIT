@@ -64,6 +64,7 @@ if (T && !(window as unknown as { host?: HostApi }).host) {
       if (r.contentType) h['x-ctype'] = encodeURIComponent(r.contentType);
       return invoke('c64u_request', r.body ?? new Uint8Array(0), { headers: h });
     },
+    c64uScan: () => invoke('c64u_scan'),
     c64uFtpPut: async (r) => {
       // one raw body: the files back to back; x-files = JSON [[path, length], ...]
       const total = r.files.reduce((a, f) => a + f.data.length, 0);

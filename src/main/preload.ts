@@ -37,6 +37,8 @@ const api = {
   /** REST request to a C64 Ultimate on the network (made by the host: no CORS there) */
   c64uRequest: (r: { ip: string; method: string; path: string; password?: string; contentType?: string; body?: Uint8Array; timeoutMs?: number }): Promise<{ status: number; body: string }> =>
     ipcRenderer.invoke('c64u:request', r),
+  /** addresses on this computer's own network that have a web server (to find an Ultimate) */
+  c64uScan: (): Promise<string[]> => ipcRenderer.invoke('c64u:scan'),
   /** FTP upload of files to a C64 Ultimate (one session); rejects with the reason */
   c64uFtpPut: (r: { ip: string; password?: string; files: { path: string; data: Uint8Array }[]; timeoutMs?: number }): Promise<void> =>
     ipcRenderer.invoke('c64u:ftpPut', r),

@@ -219,6 +219,8 @@ export class UBAssist {
   private wholeWord(): boolean {
     const { prefix: p, start } = this.context();
     if (!p) return false;
+    // one letter is a variable more often than the start of a command (unless one was picked with the arrows)
+    if (p.length === 1 && this.sel === 0) return true;
     if (this.items.some((it) => it.label.toLowerCase() === p)) return true;
     // one of the program's own names, made somewhere else than right here
     const v = this.ta.value;

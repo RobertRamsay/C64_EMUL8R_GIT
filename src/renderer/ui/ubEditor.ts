@@ -56,6 +56,8 @@ import ex39 from '../../../examples/emul8r-basic/39-demo.ub';
 import ex40 from '../../../examples/emul8r-basic/40-game-shooter.ub';
 import ex41 from '../../../examples/emul8r-basic/41-plasma.ub';
 import ex42 from '../../../examples/emul8r-basic/42-sorting.ub';
+import ex43 from '../../../examples/emul8r-basic/43-ultimate-lights.ub';
+import { PaletteEditor } from './paletteEditor';
 import boomWav from '../../../examples/emul8r-basic/boom.wav';
 import laserWav from '../../../examples/emul8r-basic/laser.wav';
 import humWav from '../../../examples/emul8r-basic/hum.wav';
@@ -179,6 +181,7 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '40 Game: Star patrol', text: ex40 },
   { name: '41 Plasma: BASIC and machine code', text: ex41 },
   { name: '42 Sorting', text: ex42 },
+  { name: '43 Ultimate lights, settings, your own palette', text: ex43 },
 ];
 
 /** what well-known addresses are, for the machine code view */
@@ -200,15 +203,40 @@ const SWATCH = ['#3a3a3a', '#ffffff', '#68372b', '#70a4b2', '#6f3d86', '#588d43'
   '#6f4f25', '#433900', '#9a6759', '#444444', '#6c6c6c', '#9ad284', '#6c5eb5', '#959595'];
 
 /** words shown as commands (some only mean something after another word, like "at" or "times") */
-const KEYWORDS = new Set([...RESERVED, 'at', 'times', 'frame', 'frames', 'key', 'seconds', 'second', 'seed', 'stop', 'byref', 'recursive', 'include', 'asm', 'endif', 'wend', 'elseif',
+const KEYWORDS = new Set([...RESERVED, 'command', 'setting', 'lights', 'at', 'times', 'frame', 'frames', 'key', 'seconds', 'second', 'seed', 'stop', 'byref', 'recursive', 'include', 'asm', 'endif', 'wend', 'elseif',
   'speed', 'define', 'sprites', 'sid2', 'shift', 'music', 'fire', 'edge', 'hit', 'hits', 'moving', 'on', 'off', 'wave', 'envelope', 'pulse', 'note', 'frequency', 'cutoff', 'resonance', 'type',
   'colour1', 'colour2', 'shape', 'multicolour', 'wide', 'tall', 'behind', 'up', 'down', 'left', 'right', 'code',
   'beep', 'zap', 'explosion', 'pickup', 'jump', ...COMMAND_WORDS, ...LATER_WORDS, 'text', 'size', 'by', 'from', 'centre', 'center', 'clear', 'memory', 'length', 'with', 'upper', 'lower', 'raster', 'timer']);
 
+/** A line without its texts and comment, in small letters. */
+const bare = (line: string): string => line.replace(/"[^"]*"?/g, '""').replace(/('|\/\/).*$/, '').trim().toLowerCase();
+
+/** a line that finishes a block, or starts its next part */
+const CLOSES = /^(end\s+[a-z]+|endif|wend|next|until)\b/;
+const MIDDLE = /^(else|elseif|case)\b/;
+
+/** The indent a closing line (next, end if, else...) should have: that of the line that opened its block. */
+function closingIndent(above: string[], line: string): string | null {
+  const code = bare(line);
+  if (!CLOSES.test(code) && !MIDDLE.test(code)) return null;
+  let depth = 0;
+  for (let i = above.length - 1; i >= 0; i--) {
+    const c = bare(above[i]);
+    if (CLOSES.test(c)) depth++;
+    else if (opensBlock(above[i]) && !MIDDLE.test(c)) {
+      if (depth-- > 0) continue;
+      const indent = /^\s*/.exec(above[i])![0];
+      return /^(case\b|else$)/.test(code) && /^select\b/.test(c) ? indent + '  ' : indent;
+    }
+  }
+  return null;
+}
+
 /** Does this line open a block (so the next line is indented one step further)? One-line forms with ":" don't. */
 function opensBlock(line: string): boolean {
-  const code = line.replace(/'.*$/, '').trim().toLowerCase();
+  const code = bare(line);
   if (code.includes(':')) return false;
+  if (/^sprite\s+define\b/.test(code)) return true;
   if (/^if\b/.test(code)) return /\bthen$/.test(code) || !/\bthen\b/.test(code);
   return /^(else|elseif|for|while|forever|function|procedure|select|case|repeat|asm)\b/.test(code);
 }
@@ -306,6 +334,10 @@ export class UBEditor {
   private bpAt = new Map<number, { line: number; script?: number }>();
   private memEl: HTMLElement;
   private mcBtn: HTMLButtonElement;
+  private findEl!: HTMLElement;
+  private findIn!: HTMLInputElement;
+  private replaceIn!: HTMLInputElement;
+  private findCount!: HTMLElement;
   private assist: UBAssist;
   readonly button: HTMLButtonElement;
 
@@ -338,6 +370,7 @@ export class UBEditor {
       menuItem(this.isProject ? 'Add a script' : 'Add a script (makes this a project)', () => this.addScript()),
       h('hr'),
       menuItem('New character set…', () => void this.newCharset()),
+      menuItem('New palette…', () => PaletteEditor.open(this.app, 6)),
     ]);
     const openMenu = dropdown(btn('Open', { icon: 'open', cls: 'small', title: 'Open a program (.ub) or a project (.ubp); Ctrl+O while typing' }), () => {
       const recent = this.app.settings.ub.recent.map((p) => menuItem(p.split(/[\\/]/).pop()!, () => void this.openPath(p)));
@@ -348,7 +381,6 @@ export class UBEditor {
       menuItem('Save as…', () => void this.save(true), 'Ctrl+Shift+S'),
       menuItem('Build .prg… (runs on any C64)', () => void this.buildPrg()),
       menuItem('Export for C64 Dev Machine…', () => void this.exportDevMachine()),
-      menuItem('Send to C64 Ultimate (runs it there)', () => void this.sendToUltimate(), '', 'ultimate'),
     ]);
     const resize = h('div', { class: 'ub-resize', title: 'Drag to resize' });
 
@@ -356,6 +388,7 @@ export class UBEditor {
       h('div', { class: 'ub-bar' },
         h('span', { class: 'ub-title' }, 'EMUL8R BASIC'),
         btn('Run', { icon: 'play', cls: 'small primary', title: 'Compile and run (Ctrl+Enter or F5)', onClick: () => void this.run() }),
+        btn('Run on Ultimate', { icon: 'ultimate', cls: 'small', title: 'Compile and run on a real C64 Ultimate on your network (Ctrl+Shift+Enter). Its address is in Settings > Ultimate', onClick: () => void this.sendToUltimate() }),
         newMenu, openMenu, saveMenu, examplesMenu,
         btn('Reference', { icon: 'help', cls: 'small', title: 'Every command, with examples (F1 on a word opens its page)', onClick: () => this.reference() }),
         this.mcBtn,
@@ -363,6 +396,7 @@ export class UBEditor {
         this.fileEl,
         h('span', { class: 'tb-spacer' }),
         btn('', { icon: 'close', cls: 'icon small', title: 'Close the editor (Ctrl+E)', onClick: () => this.toggle(false) })),
+      this.findBar(),
       h('div', { class: 'ub-body' }, this.listEl, this.gutter, this.code),
       this.assist.hint,
       this.mcEl,
@@ -694,13 +728,17 @@ export class UBEditor {
 
   private confirm(title: string, text: string, yes: string): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
-      const close = (v: boolean) => { back.remove(); resolve(v); };
+      const close = (v: boolean) => { back.remove(); this.ta.focus(); resolve(v); };
+      // the box takes the keyboard, so Esc closes it instead of going to the program behind it
+      const cancel = btn('Cancel', { onClick: () => close(false) });
       const back = h('div', { class: 'modal-back' },
         h('div', { class: 'modal notice' },
           h('div', { class: 'modal-head' }, h('h2', {}, title), btn('', { icon: 'close', cls: 'icon small', onClick: () => close(false) })),
           h('div', { class: 'modal-page' }, h('p', {}, text)),
-          h('div', { class: 'modal-foot' }, btn('Cancel', { onClick: () => close(false) }), btn(yes, { cls: 'primary', onClick: () => close(true) }))));
+          h('div', { class: 'modal-foot' }, cancel, btn(yes, { cls: 'primary', onClick: () => close(true) }))));
+      back.addEventListener('close', () => close(false));
       document.body.append(back);
+      cancel.focus();
     });
   }
 
@@ -794,6 +832,7 @@ export class UBEditor {
     this.fileEl.textContent = this.isProject ? `${this.proj.name} · ${this.proj.scripts[this.cur].name}` : file;
     this.fileEl.title = (s.path || 'Kept in the editor; use Save to put it in a file') + (this.isProject ? ` (project "${this.proj.name}", ${this.proj.scripts.length} scripts)` : '');
     this.fileEl.classList.toggle('dirty', !!s.path && this.dirty);
+    if (!this.findEl.hidden) this.countFound();
     this.syncScroll();
   }
 
@@ -1267,7 +1306,31 @@ export class UBEditor {
     const r = this.check();
     const err = this.problems.find((p) => p.kind === 'err');
     if (!r || err) { if (err) { toast(`${this.where(err)}: ${err.msg}`, true, 5000); this.jumpTo(err); } return; }
-    await this.app.sendToUltimate({ name: `${this.baseName()}.prg`, data: r.prg });
+    await this.app.sendToUltimate({ name: `${this.baseName()}.prg`, data: r.prg },
+      r.sid2 ? `. Its second SID is at ${hex4(r.sid2)}: the Ultimate needs one set there too` : '');
+  }
+
+  // ------------------------------------------------------------ palette
+  /** The palette editor's colours as palette colour lines: over the block an earlier one made, or at the cursor's line. */
+  putPalette(hex: string[]): void {
+    if (!this.isOpen) this.toggle(true);
+    const head = '// my palette (made in the palette editor; needs an Ultimate)';
+    const names = Object.keys(COLOURS);
+    const rows = hex.map((c, i) => `palette colour(C_${(names.find((n) => COLOURS[n] === i) ?? String(i)).toUpperCase()}) = ${[0, 2, 4].map((k) => parseInt(c.slice(k, k + 2), 16)).join(', ')}`);
+    const ta = this.ta, lines = ta.value.split('\n');
+    const at = lines.findIndex((l) => l.trim().startsWith('// my palette'));
+    const first = at >= 0 ? at : this.cursorLine() - 1;
+    let last = first;
+    if (at >= 0) while (last + 1 < lines.length && /^\s*palette\s+colou?r\b/i.test(lines[last + 1])) last++;
+    const indent = /^\s*/.exec(lines[first] ?? '')![0];
+    const start = lines.slice(0, first).reduce((n, l) => n + l.length + 1, 0);
+    const end = at >= 0 ? lines.slice(0, last + 1).reduce((n, l) => n + l.length + 1, 0) - 1 : start;
+    const text = [head, ...rows].map((l) => indent + l).join('\n') + (at >= 0 ? '' : '\n');
+    ta.focus();
+    ta.setSelectionRange(start, end);
+    this.insert(text);
+    this.assist.switched();
+    toast(at >= 0 ? 'The palette in your program is changed' : 'The palette is in your program: these colours show from this line on', false, 3500);
   }
 
   // ------------------------------------------------------------ C64 Dev Machine export
@@ -1373,18 +1436,20 @@ export class UBEditor {
     const s = this.app.settings.ub;
     if (!this.hasUnsavedWork) return true;
     return new Promise<boolean>((resolve) => {
-      const close = (v: boolean) => { back.remove(); resolve(v); };
+      const close = (v: boolean) => { back.remove(); this.ta.focus(); resolve(v); };
+      const cancel = btn('Cancel', { onClick: () => close(false) });
       const what = this.isProject ? `The project ${this.proj.name}` : 'This program';
       const back = h('div', { class: 'modal-back' },
         h('div', { class: 'modal notice' },
           h('div', { class: 'modal-head' }, h('h2', {}, 'Unsaved changes'), btn('', { icon: 'close', cls: 'icon small', onClick: () => close(false) })),
           h('div', { class: 'modal-page' }, h('p', {}, s.path ? `${s.path.split(/[\\/]/).pop()} has changes that aren't saved.` : `${what} isn't saved in a file yet.`)),
           h('div', { class: 'modal-foot' },
-            btn('Cancel', { onClick: () => close(false) }),
+            cancel,
             btn('Save first', { onClick: async () => { back.remove(); resolve(await this.save(false)); } }),
             btn("Don't save", { cls: 'primary', onClick: () => close(true) }))));
       back.addEventListener('close', () => close(false));
       document.body.append(back);
+      cancel.focus();
     });
   }
 
@@ -1483,10 +1548,16 @@ export class UBEditor {
   // ------------------------------------------------------------ keys
   private onKey(e: KeyboardEvent): void {
     // F-keys (pause, step, debugger) stay global; everything else belongs to the editor
+    // a box is open over the editor (settings, a question): keys are for that, and Esc closes it (App.onKey)
+    if (document.querySelector('.modal-back')) { e.preventDefault(); return; }
     if (this.assist.onKey(e)) { e.stopPropagation(); return; }
-    if (/^F\d+$/.test(e.key) && e.key !== 'F5') return;
+    if (/^F\d+$/.test(e.key) && e.key !== 'F5' && e.key !== 'F3') return;
     e.stopPropagation();
-    const ctrl = e.ctrlKey || e.metaKey;
+    const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey;   // AltGr is Ctrl+Alt: it types characters
+    if (ctrl && e.shiftKey && (e.key === 'Enter' || e.code === 'KeyU')) { e.preventDefault(); void this.sendToUltimate(); return; }
+    if (ctrl && (e.code === 'KeyF' || e.code === 'KeyH')) { e.preventDefault(); this.openFind(e.code === 'KeyH'); return; }
+    if (e.key === 'F3') { e.preventDefault(); if (this.findIn.value) this.findNext(e.shiftKey ? -1 : 1); else this.openFind(false); return; }
+    if (ctrl && (e.key === '/' || e.code === 'Slash')) { e.preventDefault(); this.toggleComment(); return; }
     if ((ctrl && e.key === 'Enter') || e.key === 'F5') { e.preventDefault(); void this.run(); return; }
     if (ctrl && e.code === 'KeyS') { e.preventDefault(); void this.save(e.shiftKey); return; }
     if (ctrl && e.code === 'KeyO') { e.preventDefault(); void this.open(); return; }
@@ -1510,8 +1581,179 @@ export class UBEditor {
     const lineStart = v.lastIndexOf('\n', pos - 1) + 1;
     const line = v.slice(lineStart, pos);
     let indent = /^\s*/.exec(line)![0];
+    // next, end if, else...: back out to where the block started
+    const want = pos === this.ta.selectionEnd && indent ? closingIndent(v.slice(0, lineStart).split('\n').slice(0, -1), line) : null;
+    if (want !== null && want.length < indent.length) {
+      const text = want + line.trimStart();
+      this.ta.setSelectionRange(lineStart, pos);
+      this.insert(text + '\n' + want + (opensBlock(line) ? '  ' : ''));
+      return;
+    }
     if (opensBlock(line)) indent += '  ';
     this.insert('\n' + indent);
+  }
+
+  /** Ctrl+/: make the selected lines comments, or bring them back. */
+  private toggleComment(): void {
+    const ta = this.ta, v = ta.value;
+    const a = ta.selectionStart;
+    let b = ta.selectionEnd;
+    if (b > a && v[b - 1] === '\n') b--;
+    const start = v.lastIndexOf('\n', a - 1) + 1;
+    const end = v.indexOf('\n', b) < 0 ? v.length : v.indexOf('\n', b);
+    const lines = v.slice(start, end).split('\n');
+    const full = lines.filter((l) => l.trim());
+    if (!full.length) return;
+    const off = full.every((l) => /^\s*('|\/\/)/.test(l));
+    const by = Math.min(...full.map((l) => /^\s*/.exec(l)![0].length));
+    // "//" is a comment everywhere, also in asm and sprite define blocks (a ' is not in asm)
+    const text = lines.map((l) => (!l.trim() ? l : off ? l.replace(/^(\s*)('|\/\/) ?/, '$1') : `${l.slice(0, by)}// ${l.slice(by)}`)).join('\n');
+    ta.setSelectionRange(start, end);
+    this.insert(text);
+    if (lines.length > 1) ta.setSelectionRange(start, start + text.length);
+    else { const at = Math.max(start, a + text.length - (end - start)); ta.setSelectionRange(at, at); }
+  }
+
+  // ------------------------------------------------------------ find and replace
+  private findBar(): HTMLElement {
+    const input = (placeholder: string) => h('input', { type: 'text', class: 'ub-find-in', placeholder, spellcheck: 'false', 'aria-label': placeholder }) as HTMLInputElement;
+    this.findIn = input('Find');
+    this.replaceIn = input('Replace with');
+    this.findCount = h('span', { class: 'ub-find-count' });
+    this.findEl = h('div', { class: 'ub-find', hidden: true }, this.findIn, this.findCount,
+      btn('Previous', { cls: 'small', title: 'Previous (Shift+Enter or Shift+F3)', onClick: () => this.findNext(-1) }),
+      btn('Next', { cls: 'small', title: 'Next (Enter or F3)', onClick: () => this.findNext(1) }),
+      this.replaceIn,
+      btn('Replace', { cls: 'small', title: 'Replace this one and go to the next (Enter)', onClick: () => this.replaceOne() }),
+      btn('All', { cls: 'small', title: 'Replace all of them in this script (Ctrl+Z undoes it)', onClick: () => this.replaceAll() }),
+      h('span', { class: 'tb-spacer' }),
+      btn('', { icon: 'close', cls: 'icon small', title: 'Close (Esc)', onClick: () => this.closeFind() }));
+    this.findIn.addEventListener('input', () => {
+      this.ta.setSelectionRange(this.ta.selectionStart, this.ta.selectionStart);
+      this.findNext(1);
+    });
+    this.findEl.addEventListener('keydown', (e) => {
+      const ctrl = e.ctrlKey || e.metaKey;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.closeFind(); return; }
+      if (e.key === 'F3') { e.preventDefault(); e.stopPropagation(); this.findNext(e.shiftKey ? -1 : 1); return; }
+      if (/^F\d+$/.test(e.key)) return;
+      e.stopPropagation();
+      if (ctrl && (e.code === 'KeyF' || e.code === 'KeyH')) { e.preventDefault(); (e.code === 'KeyF' ? this.findIn : this.replaceIn).select(); return; }
+      if (e.key === 'Enter' && e.target === this.findIn) { e.preventDefault(); this.findNext(e.shiftKey ? -1 : 1); }
+      if (e.key === 'Enter' && e.target === this.replaceIn) { e.preventDefault(); this.replaceOne(); }
+    });
+    this.findEl.addEventListener('keyup', (e) => { if (!/^F\d+$/.test(e.key)) e.stopPropagation(); });
+    return this.findEl;
+  }
+
+  /** Ctrl+F / Ctrl+H: look for what is selected, or what was looked for last. */
+  private openFind(replace: boolean): void {
+    const sel = this.ta.value.slice(this.ta.selectionStart, this.ta.selectionEnd);
+    if (sel && !sel.includes('\n')) this.findIn.value = sel;
+    this.findEl.hidden = false;
+    this.countFound();
+    const to = replace && this.findIn.value ? this.replaceIn : this.findIn;
+    to.focus();
+    to.select();
+  }
+
+  private closeFind(): void { this.findEl.hidden = true; this.markFound([]); this.ta.focus(); }
+
+  /** Colour what was found in the text on the page (the selection doesn't show while the find box has the keyboard). */
+  private markFound(all: { script: number; at: number }[]): void {
+    if (!('highlights' in CSS)) return;   // an older web engine: the count and the scrolling still work
+    CSS.highlights.delete('ub-found');
+    CSS.highlights.delete('ub-found-now');
+    const mine = all.filter((m) => m.script === this.cur).slice(0, 2000), n = this.findIn.value.length;
+    if (!mine.length) return;
+    // the coloured text can have an extra space at the end of a line (a mistake there), so go line by line
+    const starts = (t: string) => { const out = [0]; for (let i = t.indexOf('\n'); i >= 0; i = t.indexOf('\n', i + 1)) out.push(i + 1); return out; };
+    const from = starts(this.ta.value), to = starts(this.pre.textContent ?? '');
+    const nodes: { node: Text; at: number }[] = [];
+    const walk = document.createTreeWalker(this.pre, NodeFilter.SHOW_TEXT);
+    let pos = 0;
+    while (walk.nextNode()) { const node = walk.currentNode as Text; nodes.push({ node, at: pos }); pos += node.length; }
+    let k = 0, line = 0;
+    const place = (p: number): [Text, number] => {
+      while (k + 1 < nodes.length && nodes[k + 1].at <= p) k++;
+      return [nodes[k].node, Math.min(p - nodes[k].at, nodes[k].node.length)];
+    };
+    const found = new Highlight(), now = new Highlight();
+    for (const m of mine) {
+      while (line + 1 < from.length && from[line + 1] <= m.at) line++;
+      const at = to[line] + m.at - from[line];
+      const r = new Range();
+      r.setStart(...place(at));
+      r.setEnd(...place(at + n));
+      (m.at === this.ta.selectionStart && this.ta.selectionEnd === m.at + n ? now : found).add(r);
+    }
+    CSS.highlights.set('ub-found', found);
+    CSS.highlights.set('ub-found-now', now);
+  }
+
+  /** Where the text is, in every script in order. Capitals don't matter, as in the language. */
+  private found(): { script: number; at: number }[] {
+    const q = this.findIn.value.toLowerCase();
+    const out: { script: number; at: number }[] = [];
+    if (!q) return out;
+    this.tas.forEach((t, script) => {
+      const v = t.value.toLowerCase();
+      for (let at = v.indexOf(q); at >= 0; at = v.indexOf(q, at + q.length)) out.push({ script, at });
+    });
+    return out;
+  }
+
+  private countFound(all = this.found()): void {
+    const i = all.findIndex((m) => m.script === this.cur && m.at === this.ta.selectionStart && this.ta.selectionEnd === m.at + this.findIn.value.length);
+    this.findCount.textContent = !this.findIn.value ? '' : !all.length ? 'None' : i < 0 ? `${all.length} found` : `${i + 1} of ${all.length}`;
+    this.markFound(all);
+  }
+
+  private findNext(dir: 1 | -1): void {
+    const all = this.found();
+    if (all.length) {
+      const { selectionStart: a, selectionEnd: b } = this.ta, n = this.findIn.value.length;
+      const m = dir > 0
+        ? all.find((x) => x.script > this.cur || (x.script === this.cur && x.at >= b)) ?? all[0]
+        : [...all].reverse().find((x) => x.script < this.cur || (x.script === this.cur && x.at + n <= a)) ?? all[all.length - 1];
+      const back = document.activeElement as HTMLElement | null;
+      if (m.script !== this.cur) this.show(m.script, false);
+      this.goTo(this.ta.value.slice(0, m.at).split('\n').length, 1);
+      this.ta.setSelectionRange(m.at, m.at + n);
+      // keep typing in the find box when that's where it came from
+      if (back && this.findEl.contains(back)) back.focus();
+    }
+    this.countFound(all);
+  }
+
+  private replaceOne(): void {
+    const { selectionStart: a, selectionEnd: b } = this.ta, q = this.findIn.value;
+    if (!q) return;
+    if (this.ta.value.slice(a, b).toLowerCase() === q.toLowerCase()) {
+      this.ta.focus();
+      this.insert(this.replaceIn.value);
+      this.assist.switched();
+    }
+    this.findNext(1);
+    this.replaceIn.focus();
+  }
+
+  private replaceAll(): void {
+    const mine = this.found().filter((m) => m.script === this.cur), n = this.findIn.value.length, v = this.ta.value;
+    if (!mine.length) { this.countFound(); return; }
+    let out = '', from = 0;
+    for (const m of mine) { out += v.slice(from, m.at) + this.replaceIn.value; from = m.at + n; }
+    out += v.slice(from);
+    const top = this.ta.scrollTop;
+    this.ta.focus();
+    this.ta.setSelectionRange(0, v.length);
+    this.insert(out);
+    this.assist.switched();
+    this.ta.setSelectionRange(0, 0);
+    this.ta.scrollTop = top;
+    this.replaceIn.focus();
+    this.countFound();
+    toast(`Replaced ${mine.length}${this.isProject ? ` in ${this.proj.scripts[this.cur].name}` : ''}`, false, 2000);
   }
 
   /** Tab: indent (the selected lines, or insert two spaces); Shift+Tab: outdent. */

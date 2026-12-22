@@ -502,6 +502,32 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-title { font-weight: 600; letter-spacing: .04em; margin-right: 6px; white-space: nowrap; }
 .ub-file { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
 .ub-file.dirty::after { content: ' ●'; color: var(--warn); }
+.modal.us { width: min(820px, 94vw); height: min(640px, 90vh); }
+.us .modal-nav { width: 200px; }
+.us-page { line-height: 1.5; }
+.us-page h4 { margin: 14px 0 4px; font-size: 13px; }
+.us-page p { margin: 6px 0; }
+.us-page code { user-select: all; }
+.us-steps { margin: 4px 0; padding-left: 22px; }
+.us-steps li { margin: 4px 0; }
+.us-go { margin: 10px 0; }
+.us-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
+.us-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg0); }
+.us-row .us-mark { width: 16px; text-align: center; font-weight: 700; color: var(--muted); }
+.us-row.ok .us-mark { color: #7ee08a; }
+.us-row.warn .us-mark { color: var(--warn); }
+.us-what { flex: 1; display: flex; flex-direction: column; }
+.us-what > span { color: var(--muted); font-size: 12px; }
+.us-update { padding: 8px 12px; border-left: 3px solid var(--warn); }
+.us-form { display: grid; grid-template-columns: 130px 200px; gap: 6px 10px; align-items: center; margin: 8px 0; }
+.us-form .btn { grid-column: 2; justify-self: start; }
+.ub-find { display: flex; align-items: center; gap: 4px; padding: 5px 6px; border-bottom: 1px solid var(--line); background: var(--bg2); flex-wrap: wrap; }
+.ub-find[hidden] { display: none; }
+.ub-find-in { width: 130px; box-sizing: border-box; padding: 3px 7px; font-family: var(--mono); font-size: 13px; background: var(--bg0); color: var(--text); border: 1px solid var(--line2); border-radius: 5px; outline: none; }
+.ub-find-in:focus { border-color: var(--accent); }
+.ub-find-count { color: var(--muted); font-size: 12px; min-width: 52px; white-space: nowrap; }
+::highlight(ub-found) { background-color: rgba(138, 127, 245, .35); }
+::highlight(ub-found-now) { background-color: #ffcb6b; color: #14141f; }
 .ub-body { position: relative; flex: 1; min-height: 0; display: flex; background: var(--bg0); }
 .ub-gutter { flex: none; padding: 8px 8px 8px 6px; text-align: right; color: var(--dim); font-family: var(--mono); font-size: 13px; line-height: 19px; user-select: none; overflow: hidden; white-space: pre; }
 .ub-gutter .err { color: var(--err); font-weight: 700; }

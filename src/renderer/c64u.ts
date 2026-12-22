@@ -42,6 +42,67 @@ export async function c64uPing(t: C64uTarget): Promise<string> {
   try { return JSON.parse(b).version ?? '?'; } catch { return '?'; }
 }
 
+// ---------------------------------------------------------------------------
+// The setup guide (ui/ultimateSetup.ts): finding it, what it is, its settings.
+
+export interface C64uFound { ip: string; product: string; hostname: string; firmware: string; /** it wants a network password first */ locked?: boolean }
+
+/** GET /v1/info: which machine this is and its firmware. */
+export async function c64uInfo(t: C64uTarget, timeoutMs = 5000): Promise<C64uFound> {
+  const b = await rest(t, 'GET', '/v1/info', undefined, undefined, timeoutMs);
+  let j: Record<string, string> = {};
+  try { j = JSON.parse(b); } catch { /* something else that has a web page */ }
+  if (!j.product) throw new C64uError(`The device at ${t.ip} is not an Ultimate (or its firmware is too old to say so)`);
+  return { ip: t.ip, product: j.product, hostname: j.hostname ?? '', firmware: j.firmware_version ?? '?' };
+}
+
+/** Every Ultimate on this computer's own network. */
+export async function c64uFind(password: string): Promise<C64uFound[]> {
+  const ips = await window.host.c64uScan();
+  const all = await Promise.all(ips.map(async (ip): Promise<C64uFound | null> => {
+    try { return await c64uInfo({ ip, password }, 3000); } catch { /* not one, or locked */ }
+    try {
+      const r = await window.host.c64uRequest({ ip, method: 'GET', path: '/v1/version', timeoutMs: 3000 });
+      if (r.status === 403 && /"errors"/.test(r.body)) return { ip, product: 'Ultimate', hostname: '', firmware: '?', locked: true };
+    } catch { /* no */ }
+    return null;
+  }));
+  return all.filter((x): x is C64uFound => !!x);
+}
+
+/** Below 0 when version a ("1.1.0") is older than b, 0 when the same, above 0 when newer. */
+export function c64uCompareVersions(a: string, b: string): number {
+  const n = (v: string) => (v.match(/\d+/g) ?? []).map(Number);
+  const x = n(a), y = n(b);
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
+  return 0;
+}
+
+const settingPath = (group: string, item: string) => `/v1/configs/${q(group)}/${q(item)}`;
+
+/** One of its settings: how it is and what it can be. */
+export async function c64uGetSetting(t: C64uTarget, group: string, item: string): Promise<{ current: string; values: string[] }> {
+  const s = JSON.parse(await rest(t, 'GET', settingPath(group, item), undefined, undefined, 5000))[group]?.[item];
+  if (!s) throw new C64uError(`This Ultimate has no setting called ${item}`);
+  return { current: String(s.current), values: (s.values ?? []).map(String) };
+}
+
+/** Change a setting (until it is switched off, unless c64uSaveSettings follows). */
+export async function c64uSetSetting(t: C64uTarget, group: string, item: string, value: string): Promise<void> {
+  await rest(t, 'PUT', `${settingPath(group, item)}?value=${q(value)}`, undefined, undefined, 5000);
+}
+
+/** Keep the settings as they are now, also after it is switched off. */
+export async function c64uSaveSettings(t: C64uTarget): Promise<void> {
+  await rest(t, 'PUT', '/v1/configs:save_to_flash', undefined, undefined, 8000);
+}
+
+/** The text on its screen (at $0400), capitals only. */
+export async function c64uReadScreen(t: C64uTarget): Promise<string> {
+  const b = await rest(t, 'GET', '/v1/machine:readmem?address=0400&length=1000', undefined, undefined, 5000);
+  return Array.from(b, (c) => { const v = c.charCodeAt(0) & 0x7f; return v < 32 ? String.fromCharCode(64 + v) : v < 64 ? String.fromCharCode(v) : ' '; }).join('');
+}
+
 /** The disk image as a multipart form (fields file, mode, type), as C64 Dev Machine sends it. */
 function mountForm(data: Uint8Array, type: string): { body: Uint8Array; contentType: string } {
   const boundary = '----C64EMUL8R' + Math.random().toString(16).slice(2);

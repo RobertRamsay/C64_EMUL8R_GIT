@@ -13,7 +13,8 @@ import { keyMatrix } from './sprites-rt';
 import { EFFECT_NAMES, noteFreq } from './sound-rt';
 import { readSpriteFile } from '../sprites';
 import { parseSid } from '../loaders';
-import { foldConst, LATER_FUNCS, parse, UBError, type CmdOp, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
+import { closest, hintFor } from './hints';
+import { BUILTINS, COLOURS, COMMAND_WORDS, foldConst, LATER_FUNCS, LATER_WORDS, parse, RESERVED, UBError, type CmdOp, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
 import { LIB_FOR, LIB_FUNCS, LIB_NAMES, libRoutines } from './lib';
 import { TEXT_MAX, TEXT_SIZE } from './text-rt';
 import { TEXT_BUILTINS, type PrintItem, type Target } from './parser';
@@ -206,6 +207,8 @@ class Gen {
   private cur: RInfo | null = null;
   private loops: { brk: string; cont: string }[] = [];
   private strings = new Map<string, string>();
+  /** texts sent letter for letter (the Ultimate's names) */
+  private rawStrings = new Map<string, string>();
   private hidden = 0;
   private globalsSet = new Set<string>();
   private globalsRead = new Map<string, Pos>();
@@ -352,6 +355,7 @@ class Gen {
     emitRuntime(a, this.used);
     a.section('text and data');
     for (const [text, label] of this.strings) { a.label(label); a.bytes(...this.chars(text), 0); }
+    for (const [text, label] of this.rawStrings) { a.label(label); a.bytes(text.length, ...Array.from(text, (c) => c.charCodeAt(0) & 0xff)); }
     for (const [text, label] of this.lstrings) { a.label(label); a.bytes(text.length, ...this.chars(text)); }
     if (this.usesData) {
       a.label('rt_data');
@@ -412,7 +416,9 @@ class Gen {
       this.warnings.push(new UBError(`The program reaches ${hex4(Math.max(this.org, 0xa000))}-${hex4(Math.min(end, 0xc000) - 1)}, under the BASIC ROM: BASIC is switched off while it runs and back on when it ends`, at.line, at.col));
     }
     for (const [name, pos] of this.globalsRead) {
-      if (!this.globalsSet.has(name)) this.warnings.push(new UBError(`"${name}" is used but never set, so it's always ${name.endsWith('$') ? 'empty' : '0'}. Is it misspelt?`, pos.line, pos.col));
+      if (this.globalsSet.has(name)) continue;
+      const hint = COLOURS[name] !== undefined ? `Did you mean C_${name.toUpperCase()}?` : hintFor(name, this.globalsSet) ?? 'Is it misspelt?';
+      this.warnings.push(new UBError(`"${name}" is used but never set, so it's always ${name.endsWith('$') ? 'empty' : '0'}. ${hint}`, pos.line, pos.col));
     }
     const image = Uint8Array.from(this.prog.codeAt ? a.out : a.out.slice(this.org - ORG));
     let file: number[];
@@ -892,7 +898,7 @@ class Gen {
             : e.k === 'call' && e.name === 'point' ? 'read the bitmap'
             : e.k === 'call' && e.name === '$dleft' ? 'read data'
             : e.k === 'call' && ['$exists', '$derr', '$dmsg$'].includes(e.name) ? 'use the disk'
-            : e.k === 'call' && e.name === '$utime$' ? 'send Ultimate commands' : null;
+            : e.k === 'call' && (e.name === '$utime$' || e.name === '$umodel$') ? 'send Ultimate commands' : null;
           if (bad) this.err(`"${n}" runs on a raster line, so it can't ${bad}`, e);
         });
       });
@@ -1145,7 +1151,12 @@ class Gen {
     return this.lower ? b.map((c, i) => (/[A-Z]/.test(text[i]) ? c + 0x80 : c)) : b;
   }
 
-  private lstr(text: string, at: Pos): string {
+  private lstr(text: string, at: Pos, raw = false): string {
+    if (raw) {
+      let l = this.rawStrings.get(text);
+      if (!l) { l = `lr_${this.rawStrings.size}`; this.rawStrings.set(text, l); this.names.set(l, `"${text.trim().slice(0, 14)}"`); }
+      return l;
+    }
     if (text.length > TEXT_MAX) this.err(`Text holds at most ${TEXT_MAX} characters; this has ${text.length}`, at);
     let l = this.lstrings.get(text);
     if (!l) { l = `ls_${this.lstrings.size}`; this.lstrings.set(text, l); this.names.set(l, `"${text.length > 14 ? text.slice(0, 13) + '…' : text}"`); }
@@ -1167,7 +1178,7 @@ class Gen {
 
   /** Text to read: a variable or literal as it is, anything else worked out into a work buffer (temp: give it back). */
   private textSource(e: Expr): { label: string; temp: boolean } {
-    if (e.k === 'str') return { label: this.lstr(e.v, e), temp: false };
+    if (e.k === 'str') return { label: this.lstr(e.v, e, e.raw), temp: false };
     if (e.k === 'var' && e.name.endsWith('$')) return { label: this.textLabel(e.name, e, false), temp: false };
     const t = this.tempText();
     this.evalText(e, t);
@@ -1217,6 +1228,10 @@ class Gen {
             return;
           case '$utime$':
             this.jsr('uclear'); a.op('LDA', 'imm', 1); this.jsr('uput'); a.op('LDA', 'imm', 0x26); this.jsr('uput'); this.jsr('uexec');
+            this.jsr('ureptext'); this.copyText('rt_urt', dst);
+            return;
+          case '$umodel$':
+            this.jsr('uclear'); a.op('LDA', 'imm', 4); this.jsr('uput'); a.op('LDA', 'imm', 0x28); this.jsr('uput'); this.jsr('uexec');
             this.jsr('ureptext'); this.copyText('rt_urt', dst);
             return;
           case '$urep$': this.jsr('ureptext'); this.copyText('rt_urt', dst); return;
@@ -1493,7 +1508,7 @@ class Gen {
     const rnd = (n: Expr): Expr => ({ line: e.line, col: e.col, k: 'call', name: 'rnd', args: [n] });
     const textArgs = new Set(['len', 'val', 'asc', 'instr', '$cmp', 'choose', '$address', '$size', '$exists']);
     if (e.name === '$dmsg$') this.err('disk message$ is text: print it, or keep it in a text variable (m$ = disk message$)', e);
-    if (['$urep$', '$ustat$', '$utime$'].includes(e.name)) this.err(`ultimate ${e.name.slice(2)} is text: print it, or keep it in a text variable`, e);
+    if (['$urep$', '$ustat$', '$utime$', '$umodel$'].includes(e.name)) this.err(`ultimate ${e.name.slice(2)} is text: print it, or keep it in a text variable`, e);
     if (TEXT_BUILTINS.has(e.name) || (e.name === 'choose' && isText(e))) this.err(`"${e.name}" gives text, but a number is needed here`, e);
     if (!textArgs.has(e.name) && !this.routines.has(e.name)) {
       for (const x of args) if (isText(x)) this.err('This is text, but a number is needed here. val(…) reads a number from text', x);
@@ -1669,7 +1684,11 @@ class Gen {
     const arr = this.arrays.get(e.name);
     if (arr) { this.elementAddr(e.name, args, e); a.op('LDY', 'imm', 1); a.op('LDA', 'izy', PTR); a.op('TAX'); a.op('DEY'); a.op('LDA', 'izy', PTR); return; }
     const r = this.routines.get(e.name);
-    if (!r) this.err(`There's no function or array called "${e.name}"`, e);
+    if (!r) {
+      const own = [...this.routines.values()].filter((x) => !x.r.lib && x.r.isFunction).map((x) => x.r.name);
+      const near = closest(e.name, [...this.arrays.keys(), ...own, ...Object.keys(BUILTINS), ...Object.keys(LATER_FUNCS)]);
+      this.err(`There's no function or array called "${e.name}"${near ? `. Did you mean ${near}?` : ''}`, e);
+    }
     if (!r.r.isFunction) this.err(`"${e.name}" is a procedure, so it doesn't give a value. Make it a function and "return" a value`, e);
     this.callRoutine(r, args, e);
   }
@@ -2009,7 +2028,10 @@ class Gen {
         const r = this.routines.get(s.name);
         if (!r) {
           if (this.arrays.has(s.name)) this.err(`"${s.name}" is an array: to set a value write ${s.name}(number) = value`, s);
-          this.err(s.args.length ? `Unknown command "${s.name}"` : `Unknown command "${s.name}". To set a variable write ${s.name} = value`, s);
+          const own = [...this.routines.values()].filter((x) => !x.r.lib && !x.r.isFunction).map((x) => x.r.name);
+          const words = [...own, ...[...RESERVED, ...COMMAND_WORDS, ...LATER_WORDS].filter((x) => !BUILTINS[x])];
+          const hint = hintFor(s.name, words) ?? (s.args.length ? undefined : `To set a variable write ${s.name} = value`);
+          this.err(`Unknown command "${s.name}"${hint ? '. ' + hint : ''}`, s);
         }
         this.callRoutine(r, s.args, s);
         return;
@@ -2188,20 +2210,28 @@ class Gen {
       }
       case 'ultimate': {
         // ultimate time$ sends a command of its own, which would replace this one half built
-        for (const x of s.items) walkExpr(x, (e) => { if (e.k === 'call' && e.name === '$utime$') this.err('ultimate time$ sends a command of its own: keep it in a text variable first (t$ = ultimate time$), then use t$ here', e); });
-        this.jsr('uclear');
-        for (const x of s.items) {
-          if (isText(x)) {
-            const src = this.textSource(x);
-            this.setPtr(T1, src.label); this.jsr('uputs');
-            if (src.temp) this.release();
-          } else {
-            const v = foldConst(x);
-            if (v !== undefined && (v < 0 || v > 255)) this.err('Command bytes go from 0 to 255 (text in quotes goes as it is)', x);
-            this.ev(x); this.jsr('uput');
-          }
+        for (const x of [...(s.first ?? []).flat(), ...s.items]) {
+          walkExpr(x, (e) => {
+            if (e.k !== 'call' || (e.name !== '$utime$' && e.name !== '$umodel$')) return;
+            const n = e.name === '$utime$' ? 'time$' : 'model$';
+            this.err(`ultimate ${n} sends a command of its own: keep it in a text variable first (t$ = ultimate ${n}), then use t$ here`, e);
+          });
         }
-        this.jsr('uexec');
+        for (const items of [...(s.first ?? []), s.items]) {
+          this.jsr('uclear');
+          for (const x of items) {
+            if (isText(x)) {
+              const src = this.textSource(x);
+              this.setPtr(T1, src.label); this.jsr('uputs');
+              if (src.temp) this.release();
+            } else {
+              const v = foldConst(x);
+              if (v !== undefined && (v < 0 || v > 255)) this.err('Command bytes go from 0 to 255 (text in quotes goes as it is)', x);
+              this.ev(x); this.jsr('uput');
+            }
+          }
+          this.jsr('uexec');
+        }
         return;
       }
       case 'reu': {
@@ -2976,7 +3006,7 @@ function exprsOf(s: Stmt): Expr[] {
     case 'reu': return s.args;
     case 'playSample': return [s.ch, s.vol, s.pan, s.rate].filter((x): x is Expr => !!x);
     case 'stopSample': return s.e ? [s.e] : [];
-    case 'ultimate': return s.items;
+    case 'ultimate': return [...(s.first ?? []).flat(), ...s.items];
     case 'debugPrint': return s.items.flatMap((i) => ('e' in i ? [i.e] : []));
     case 'watch': return s.targets.flatMap((t) => t.idx ?? []);
   }

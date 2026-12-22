@@ -26,6 +26,7 @@ import { InputManager, DEVICE_NAMES } from './input';
 import { Settings, flushSettings, keyLabel, loadSettings, saveSettings, REU_SIZES, TURBO_SPEEDS } from './settings';
 import { btn, dropdown, h, icon, installTooltips, menuItem, toast, clear, hex4 } from './ui/dom';
 import { openSettings } from './ui/settingsDialog';
+import { openUltimateSetup } from './ui/ultimateSetup';
 import { DebuggerUI } from './ui/debugger';
 import { UltimateMenu } from './ui/ultimate';
 import { UBEditor } from './ui/ubEditor';
@@ -444,6 +445,7 @@ export class App {
         menuItem(`${tick(m.ultimateAudio)}Ultimate Audio sample player ($DF20–$DFFF)`, () => this.setMachine({ ultimateAudio: !m.ultimateAudio }, false, m.ultimateAudio ? 'Ultimate Audio off' : 'Ultimate Audio on')),
         menuItem(`${tick(m.turboControl !== 'manual')}Programs may set the CPU speed ($D030/$D031)`, () => this.setMachine({ turboControl: m.turboControl === 'manual' ? 'registers' : 'manual' }, false, m.turboControl === 'manual' ? 'Programs can now set the CPU speed with $D031' : 'CPU speed set from the toolbar only')),
         h('hr'),
+        menuItem('Set up your C64 Ultimate…', () => openUltimateSetup(this), '', 'ultimate'),
         menuItem('Ultimate file browser', () => void this.ultimate.open(), 'Ctrl+U', 'open'),
         menuItem(this.sendable ? `Send ${this.sendable.name} to a real C64 Ultimate` : 'Send to a real C64 Ultimate', () => void this.sendToUltimate(), 'Ctrl+Shift+U', 'ultimate'),
         menuItem('Ultimate settings…', () => openSettings(this, 'ultimate'), '', 'settings'),
@@ -648,7 +650,7 @@ export class App {
     // Esc (tapped or held) always lets a captured mouse go, before anything else can eat the key
     if (this.mouseGrabbed && e.code === 'Escape') { if (down) this.grabMouse(false); e.preventDefault(); return; }
     if (this.input.capture) { if (down) this.input.keyDown(e); return; }
-    if (document.querySelector('.modal-back')) { if (down && e.key === 'Escape') document.querySelector<HTMLElement>('.modal-back')?.dispatchEvent(new Event('close')); return; }
+    if (document.querySelector('.modal-back')) { if (down && e.key === 'Escape') [...document.querySelectorAll('.modal-back')].pop()?.dispatchEvent(new Event('close')); return; }
     // global hotkeys
     if (down) {
       const ctrl = e.ctrlKey && !e.altKey;
@@ -927,7 +929,7 @@ export class App {
   }
 
   private async prepareFolderSession(name: string, path?: string): Promise<void> {
-    if (!path) { this.applySessionCfg(null); this.c64.uci.setFs(null); return; }
+    if (!path) { this.applySessionCfg(null); this.c64.uci.setFs(new MemoryUciFs()); return; }   // an empty one: /Temp works, as on an Ultimate
     const f = await this.folderNames(path);
     if (!f) { this.applySessionCfg(null); this.c64.uci.setFs(null); return; }
     const stem = name.replace(/\.[^.]+$/, '').toLowerCase();
@@ -1253,28 +1255,31 @@ export class App {
   }
 
   /**
-   * Start the program running here on a real C64 Ultimate over the network
-   * (its REST API, see c64u.ts). A file that came from disk is read again, so
-   * a rebuilt program goes over as it is now.
+   * Send a program (the one last started, unless one is given) to a real C64
+   * Ultimate over the network, which starts it (its REST API, see c64u.ts). A
+   * file that came from disk is read again, so a rebuilt program goes over as
+   * it is now. `note` is added to the message when it worked.
    */
-  /** Send a program (the one last started, unless one is given) to a real C64 Ultimate, which starts it. */
-  async sendToUltimate(file?: { name: string; data: Uint8Array; path?: string }): Promise<void> {
+  async sendToUltimate(file?: { name: string; data: Uint8Array; path?: string }, note = ''): Promise<boolean> {
     const u = this.settings.ultimate;
-    if (!u.device.trim()) { toast("Set your C64 Ultimate's IP address first", true, 3500); openSettings(this, 'ultimate'); return; }
+    if (!u.device.trim()) { openUltimateSetup(this, 0); return false; }
     const f = file ?? this.sendable;
-    if (!f) { toast('Nothing to send yet: start a program first', true); return; }
-    if (this.c64uBusy) { toast('Still sending to the Ultimate…', true); return; }
+    if (!f) { toast('Nothing to send yet: start a program first', true); return false; }
+    if (this.c64uBusy) { toast('Still sending to the Ultimate…', true); return false; }
     this.c64uBusy = true;
-    toast(`Sending ${f.name} to ${u.device}…`, false, 8000);
+    const sent = toast(`Sending ${f.name} to ${u.device}…`, false, 60000);
     try {
       let data = f.data;
       if (f.path) { try { data = await window.host.readFile(f.path); } catch { /* gone: send the copy from before */ } }
       if (isArchive(data)) data = f.data; // started from a zip / 7z: send the file that was in it
       const isSid = detectMedia(f.name, data) === 'sid';
-      toast('C64 Ultimate: ' + await c64uSend({ ip: u.device.trim(), password: u.password }, { name: f.name, data, sidSong: isSid && this.sidInfo ? this.sidSong : undefined }));
+      toast('C64 Ultimate: ' + await c64uSend({ ip: u.device.trim(), password: u.password }, { name: f.name, data, sidSong: isSid && this.sidInfo ? this.sidSong : undefined }) + note, false, note ? 6000 : undefined);
+      return true;
     } catch (e) {
       toast(e instanceof C64uError ? e.message : 'Send failed: ' + (e as Error).message, true, 5000);
+      return false;
     } finally {
+      sent();
       this.c64uBusy = false;
     }
   }

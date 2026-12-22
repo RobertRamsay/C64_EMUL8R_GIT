@@ -5,6 +5,7 @@
 
 import { request as httpRequest } from 'node:http';
 import { connect as netConnect, type Socket } from 'node:net';
+import { networkInterfaces } from 'node:os';
 
 export interface C64uRequest { ip: string; method: string; path: string; password?: string; contentType?: string; body?: Uint8Array; timeoutMs?: number }
 export interface C64uFtpPut { ip: string; password?: string; files: { path: string; data: Uint8Array }[]; timeoutMs?: number }
@@ -28,6 +29,25 @@ export const c64uRequest = (r: C64uRequest) =>
     req.on('error', (err) => reject(err));
     req.end(r.body ? Buffer.from(r.body) : undefined);
   });
+
+/** Addresses on this computer's own networks (the 254 next to each of its own) that have a web server. */
+export async function c64uScan(): Promise<string[]> {
+  const nets = new Set<string>();
+  for (const list of Object.values(networkInterfaces())) {
+    for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')) nets.add(a.address.replace(/\d+$/, ''));
+  }
+  const todo = [...nets].slice(0, 4).flatMap((n) => Array.from({ length: 254 }, (_, i) => `${n}${i + 1}`));
+  const found: string[] = [];
+  const probe = (host: string) => new Promise<void>((resolve) => {
+    const s = netConnect({ host, port: 80 });
+    const end = (ok: boolean) => { clearTimeout(timer); s.destroy(); if (ok) found.push(host); resolve(); };
+    const timer = setTimeout(() => end(false), 900);
+    s.once('connect', () => end(true));
+    s.once('error', () => end(false));
+  });
+  await Promise.all(Array.from({ length: 64 }, async () => { for (let h = todo.shift(); h; h = todo.shift()) await probe(h); }));
+  return found;
+}
 
 // FTP session with the Ultimate (USER anonymous / PASS <network password>,
 // binary, passive mode). Used by c64uFtpPut and c64uFtpClean; mirrors the Ftp

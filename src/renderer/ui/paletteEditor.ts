@@ -78,6 +78,7 @@ export class PaletteEditor {
       btn('Reset to Settings', { cls: 'small', title: 'Drop the edits: back to the palette chosen in Settings > Video', onClick: () => { this.app.c64.uci.setPalette(null); toast(`Back to the Settings palette (${this.app.settings.video.palette})`); } }));
     const files = h('div', { class: 'se-row' },
       btn('Load .vpl…', { cls: 'small', icon: 'load', title: 'Load a VICE palette file', onClick: () => void this.load() }),
+      btn('Put in my program', { cls: 'small primary', icon: 'code', title: 'Write these colours into the EMUL8R BASIC program as palette colour lines (or change the ones it has)', onClick: () => app.ubEditor.putPalette(this.hex()) }),
       btn('Save .vpl…', { cls: 'small', icon: 'save', title: 'Save these colours as a VICE palette file', onClick: () => void this.save() }));
     this.el = h('div', { class: 'sprite-editor pal-editor', tabindex: -1 }, head,
       h('div', { class: 'se-body' }, grid, edit, resets, files, this.status,

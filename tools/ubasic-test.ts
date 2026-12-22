@@ -13,6 +13,7 @@ import { UBError, includedFiles } from '../src/core/ubasic/parser';
 import { noteFreq } from '../src/core/ubasic/sound-rt';
 import { decodeSample, sampleDivider } from '../src/core/ubasic/ultimate-rt';
 import { CATALOGUE, entryFor, expandSnippet } from '../src/core/ubasic/catalogue';
+import { MemoryUciFs } from '../src/core/uci';
 import { badScriptName, compileProject, readProject, writeProject, type Project } from '../src/core/ubasic/project';
 import { assembleSource, toSource } from '../src/core/ubasic/source';
 import { devMachineProject } from '../src/core/ubasic/devmachine';
@@ -919,6 +920,25 @@ compileError('colour out of range', 'border 16', /0 to 15/);
 compileError('next without for', 'print 1\nnext', /without a matching start/, 2);
 compileError('missing end if', 'if 1 then\nprint 2', /missing its "end if"/);
 compileError('unknown command', 'prnt "HI"', /Unknown command "prnt"/);
+compileError('a misspelt command says which', 'prnit "HI"', /Did you mean print\?/);
+compileError('a misspelt procedure of your own', 'procedure draw_ship\ncls\nend procedure\ndraw_shpi', /Did you mean draw_ship\?/);
+compileError('a word like no command', 'xyzzy', /To set a variable write xyzzy = value/);
+compileError('let', 'let a = 5', /Leave out "let"/);
+compileError('break', 'forever\nbreak\nend forever', /write exit/, 2);
+compileError('==', 'if a == 1 then print 1', /One = is enough/);
+compileError('!=', 'if a != 1 then print 1', /write <>/);
+compileError('+=', 'score += 1', /score = score \+ \.\.\., or increase score by/);
+compileError('0x', 'poke 0xD020, 1', /write \$D020/);
+compileError('line numbers', '10 print 1', /Lines have no numbers/);
+compileError('end for', 'for i = 1 to 3\nend for', /finishes with next/, 2);
+compileError('curly quotes', 'print \u201cHI\u201d', /plain quotes/);
+compileError('a misspelt function', 'print rnod(6)', /no function or array called "rnod"/);
+{
+  const warns = (src: string) => compile(src).warnings.map((w) => w.message).join('|');
+  check('a colour without C_', /Did you mean C_RED\?/.test(warns('border red')), warns('border red'));
+  check('a misspelt variable', /Did you mean score\?/.test(warns('score = 1\nprint scroe')), warns('score = 1\nprint scroe'));
+  check('no guess for short names', /Is it misspelt\?/.test(warns('x = 1\nprint y')), warns('x = 1\nprint y'));
+}
 compileError('recursion is reported', 'function f(n)\nreturn f(n - 1)\nend function\nprint f(3)', /calls itself/);
 compileError('exit outside a loop', 'exit', /only works inside a loop/);
 compileError('command word as a variable', 'print = 3', /./);
@@ -1689,6 +1709,15 @@ if (part('samples and Ultimate commands (stage 6f)')) {
     check('ultimate command with no command interface: error 255', screen(c).includes('E255') && screen(c).includes('NO COMMAND INTERFACE'), screen(c));
   });
 
+  tryIt('ultimate setting, lights, model$', () => {
+    const src = 'n = 7\nultimate setting "LED Strip Settings", "Strip Intensity", n * 3\nprint "E"; ultimate error\nultimate setting "User Interface Settings", "Item", "Mixed Case"\n'
+      + 'ultimate lights "green"\nprint "F"; ultimate error\nultimate lights "Rainbow Sparkle"\nprint ultimate model$\nprint "END"';
+    const c = runF(src, new Map(), ult, 'END', (x) => x.uci.setFs(new MemoryUciFs()));
+    const g = (k: string) => c.uci.loadedSettings.get(k);
+    check('ultimate setting, lights, model$', screen(c).includes('E0') && screen(c).includes('F0') && screen(c).includes('C64EMUL8R')
+      && g('LED Strip Settings/Strip Intensity') === '21' && g('User Interface Settings/Item') === 'Mixed Case' && g('LED Strip Settings/Fixed Color') === 'Green'
+      && g('Keyboard Lighting/LedStrip Mode') === 'Rainbow Sparkle', JSON.stringify([...c.uci.loadedSettings]) + screen(c));
+  });
   tryIt('palette colour and palette reset; ultimate time$', () => {
     let after: number[] | null = null;
     const src = 'palette colour(C_BLUE) = 1, 2, 250\nprint "P"; ultimate error\nwait frames 2\npalette reset\nprint ultimate time$\nprint "END"';
@@ -1749,6 +1778,9 @@ if (part('samples and Ultimate commands (stage 6f)')) {
   err('a file that is not a sound', 'include sample "x.wav" as s', /isn't a WAV file/, one);
   err('stop sample: channels 1 to 7', 'stop sample 9', /1 to 7/);
   err('play sample options', 'include sample "a.wav" as s\nplay sample s louder', /channel n, volume v/, one);
+  err('ultimate lights: no such colour', 'ultimate lights "Beige"', /have no "Beige".*Lemon-Lime/);
+  err('ultimate setting wants quotes', 'ultimate setting a, "b", 1', /in quotes/);
+  err('ultimate setting with a text variable', 'v$ = "X"\nultimate setting "a", "b", v$', /no small letters/);
   err('command bytes are 0 to 255', 'ultimate command 4, 300', /0 to 255/);
   err('palette without colour or reset is a procedure call', 'palette 1, 2', /Unknown command "palette"/);
   err('ultimate reply$ is text', 'poke 1024, ultimate reply$', /is text/);

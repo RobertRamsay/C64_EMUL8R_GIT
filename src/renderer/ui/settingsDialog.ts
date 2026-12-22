@@ -6,6 +6,7 @@ import type { TurboControl } from '../../core/c64';
 import { ALL_C64_KEYS, C64Key } from '../../core/keyboard';
 import { DEVICE_NAMES } from '../input';
 import { JOY_DIRS, JoyDir, REU_SIZES, SID2_ADDRESSES, TURBO_SPEEDS, keyLabel } from '../settings';
+import { openUltimateSetup } from './ultimateSetup';
 import { btn, clear, h, hex4, toast } from './dom';
 import { c64uPing, C64uError } from '../c64u';
 
@@ -325,6 +326,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
         'The Ultimate-style file browser (Ctrl+U) opens this folder: Enter runs a file or looks inside a disk, Space mounts it without running, Backspace goes up a folder.'),
       h('div', { class: 'hint', style: 'margin-top:10px' }, 'Dual SID, SID player and the menu work like on the Ultimate. Stereo SID is set on the Machine page.'),
       h('div', { class: 'page-title', style: 'margin-top:18px' }, 'Real C64 Ultimate on the network'),
+      h('div', { class: 'row', style: 'margin-bottom:8px' }, btn('Set it up step by step…', { cls: 'primary', icon: 'ultimate', title: 'Wi-Fi, finding it, its firmware and settings, and a test', onClick: () => openUltimateSetup(app, 0) })),
       field('IP address', h('div', { class: 'row' },
         textInput(app.settings.ultimate.device, '192.168.0.64', (v) => { app.settings.ultimate.device = v.trim(); app.persist(); }),
         btn('Test', { cls: 'small', onClick: async () => {
@@ -340,7 +342,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
 
   keys(_app, el) {
     const rows: [string, string][] = [
-      ['Ctrl+O', 'Open & autostart'], ['Drag & drop', 'Autostart (hold Shift to only attach)'], ['Ctrl+U', 'Ultimate-style file browser'], ['Ctrl+E', 'EMUL8R BASIC editor (Ctrl+Enter or F5 runs the program)'], ['Ctrl+Shift+U', 'Send the program to a real C64 Ultimate'],
+      ['Ctrl+O', 'Open & autostart'], ['Drag & drop', 'Autostart (hold Shift to only attach)'], ['Ctrl+U', 'Ultimate-style file browser'], ['Ctrl+E', 'EMUL8R BASIC editor (Ctrl+Enter or F5 runs the program, Ctrl+Shift+Enter on a real C64 Ultimate)'], ['Ctrl+F / Ctrl+H / Ctrl+/', 'In the EMUL8R BASIC editor: find / replace / comment lines'], ['Ctrl+Shift+U', 'Send the program to a real C64 Ultimate'],
       ['F9 / Ctrl+P', 'Pause / resume'], ['Ctrl+R / Ctrl+Shift+R', 'Soft / hard reset'], ['Ctrl+W', 'Warp mode'],
       ['Ctrl+S / Ctrl+L', 'Quick save / load state'], ['Ctrl+Z (hold)', 'Rewind'], ['Ctrl+J', 'Swap joystick ports'],
       ['Ctrl+Shift+V', 'Type clipboard text'], ['Ctrl+Enter', 'Fullscreen'], ['F12 / Ctrl+D', 'Toggle debugger'],

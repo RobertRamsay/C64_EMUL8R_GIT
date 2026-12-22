@@ -22,6 +22,19 @@ export type Tok =
 
 const OPS2 = ['<=', '>=', '<>', '<<', '>>'];
 
+/** What to write instead of a character the language doesn't have. */
+function charHint(two: string): string {
+  const c = two[0];
+  if (two === '!=') return '. For "is not equal to" write <>';
+  if (/^&h/i.test(two)) return '. Hex numbers start with $: $D020';
+  if ('\u201c\u201d\u201e'.includes(c)) return '. Text goes in plain quotes: "HELLO"';
+  if (c === '&') return '. Write and';
+  if (c === '|') return '. Write or';
+  if (c === '!') return '. Write not';
+  if (c === '{' || c === '}') return '. Blocks have no brackets: they finish with a word, like next or end if';
+  return '';
+}
+
 export function lex(src: string): Tok[] {
   const out: Tok[] = [];
   let i = 0, line = 1, lineStart = 0;
@@ -39,6 +52,8 @@ export function lex(src: string): Tok[] {
     }
     const start = col();
     if (/[0-9]/.test(c)) {
+      const hex = /^0x([0-9a-f]+)/i.exec(src.slice(i, i + 12));
+      if (hex) throw new UBError(`Hex numbers start with $ here: write $${hex[1].toUpperCase()}`, line, start);
       let j = i;
       while (j < src.length && /[0-9]/.test(src[j])) j++;
       if (src[j] === '.' && /[0-9]/.test(src[j + 1] ?? '')) {
@@ -74,7 +89,7 @@ export function lex(src: string): Tok[] {
     const two = src.slice(i, i + 2);
     if (OPS2.includes(two)) { out.push({ t: 'op', v: two, line, col: start }); i += 2; continue; }
     if ('+-*/(),;:=<>'.includes(c)) { out.push({ t: 'op', v: c, line, col: start }); i++; continue; }
-    throw new UBError(`Unexpected character "${c}"`, line, start);
+    throw new UBError(`Unexpected character "${c}"${charHint(two)}`, line, start);
   }
   out.push({ t: 'nl', v: '\n', line, col: col() });
   out.push({ t: 'eof', v: '', line, col: col() });
@@ -86,7 +101,8 @@ export interface Pos { line: number; col: number; /** for blocks: the line of th
 
 export type Expr = Pos & (
   | { k: 'num'; v: number }
-  | { k: 'str'; v: string }
+  /** raw: the letters as they are (capitals and small), for the Ultimate's names, not turned into C64 characters */
+  | { k: 'str'; v: string; raw?: boolean }
   | { k: 'var'; name: string }
   | { k: 'un'; op: '-' | 'not'; e: Expr }
   | { k: 'bin'; op: string; l: Expr; r: Expr }
@@ -198,7 +214,8 @@ export type Stmt = Pos & (
   /** stop sample n (a channel, or a sample's name) / stop samples (all) */
   | { k: 'stopSample'; e?: Expr }
   /** ultimate command a, b, "text"…: bytes (and texts) sent to the Ultimate's command interface */
-  | { k: 'ultimate'; items: Expr[] }
+  /** first: commands sent before it */
+  | { k: 'ultimate'; items: Expr[]; first?: Expr[][] }
 );
 
 export type IncludeKind = 'data' | 'map' | 'charset' | 'picture' | 'music' | 'sample';
@@ -217,6 +234,13 @@ export interface Program { main: Stmt[]; routines: Routine[]; /** where the mach
 import { EFFECT_NAMES, parseNote } from './sound-rt';
 
 // ------------------------------------------------------------------ names
+
+/** the Ultimate's case and keyboard lights: what its menu calls their colours and patterns */
+export const LIGHT_COLOURS = ['Red', 'Scarlet', 'Orange', 'Amber', 'Yellow', 'Lemon-Lime', 'Chartreuse', 'Lime', 'Green', 'Jade', 'Spring Green', 'Aquamarine', 'Cyan',
+  'Deep Sky Blue', 'Azure', 'Royal Blue', 'Blue', 'Indigo', 'Violet', 'Purple', 'Magenta', 'Fuchsia', 'Rose', 'Cerise', 'White'];
+export const LIGHT_MODES = ['Off', 'SID Music', 'Rainbow', 'Rainbow Sparkle', 'Default'];
+/** where a program's settings go on their way in (/Temp is the Ultimate's RAM disk: gone when it is switched off) */
+const SETTINGS_FILE = '/Temp/uci_config.cfg';
 
 export const COLOURS: Record<string, number> = {
   black: 0, white: 1, red: 2, cyan: 3, purple: 4, green: 5, blue: 6, yellow: 7, orange: 8, brown: 9,
@@ -412,8 +436,59 @@ class Parser {
     return t as Tok & { t: 'id' };
   }
   private skipNewlines(): void { while (this.kind() === 'nl' || this.isOp(':')) this.p++; }
+  /**
+   * ultimate setting "group", "name", value / ultimate lights "Green": write a settings file on the
+   * Ultimate's RAM disk (DOS target: open, write, close), then load it (control target $50).
+   */
+  private ultimateSetting(at: Pos): Stmt {
+    const num = (v: number): Expr => ({ ...at, k: 'num', v });
+    const raw = (v: string): Expr => ({ ...at, k: 'str', v, raw: true });
+    const quoted = (what: string): string => {
+      const t = this.tok;
+      if (t.t !== 'str') this.err(`Expected ${what} in quotes, written as in the Ultimate's menu: ultimate setting "LED Strip Settings", "Strip Intensity", 20`);
+      if (/[\[\]=]/.test(t.v)) this.err(`${what[0].toUpperCase() + what.slice(1)} can't have [, ] or = in it`);
+      this.p++;
+      return t.v;
+    };
+    const lights = this.isId('lights', this.peek());
+    this.p += 2;
+    const text: Expr[][] = [];
+    if (lights) {
+      const t = this.tok;
+      if (t.t !== 'str') this.err(`Expected a colour or pattern in quotes: ultimate lights "Green"`);
+      const same = (x: string) => x.toLowerCase() === t.v.trim().toLowerCase();
+      const colour = LIGHT_COLOURS.find(same), mode = LIGHT_MODES.find(same);
+      if (!colour && !mode) this.err(`The Ultimate's lights have no "${t.v}". Colours: ${LIGHT_COLOURS.join(', ')}. Patterns: ${LIGHT_MODES.join(', ')}`);
+      this.p++;
+      const set = colour ? `LedStrip Mode=Fixed Color\nFixed Color=${colour}\n` : `LedStrip Mode=${mode}\n`;
+      for (const group of ['LED Strip Settings', 'Keyboard Lighting']) text.push([raw(`[${group}]\n`)], [raw(set)]);
+    } else {
+      const group = quoted('the group'); this.expectOp(',', '"," and the setting\'s name');
+      const name = quoted('the setting\'s name'); this.expectOp(',', '"," and the new value');
+      text.push([raw(`[${group}]\n`)]);
+      if (this.tok.t === 'str') text.push([raw(`${name}=`), raw(quoted('the value')), num(10)]);
+      else {
+        const e = this.expr(true);
+        if (e.k === 'str' || (e.k === 'var' && e.name.endsWith('$')) || (e.k === 'call' && e.name.endsWith('$'))) {
+          this.err('The value is text in quotes, or a number (a text variable has no small letters, and the Ultimate wants them)', this.toks[this.p - 1]);
+        }
+        text.push([raw(`${name}=`), { ...at, k: 'call', name: 'str$', args: [e] }, num(10)]);
+      }
+    }
+    return { ...at, k: 'ultimate', items: [num(4), num(0x50)], first: [
+      // the 0 ends the name: firmware 1.2.1 reads on into what an earlier, longer command left behind.
+      // Loading without a name takes this same file
+      [num(1), num(2), num(0x0a), raw(SETTINGS_FILE), num(0)],
+      // the write command has two bytes of filler before the data
+      ...text.map((x) => [num(1), num(5), num(0), num(0), ...x]),
+      [num(1), num(3)]] };
+  }
+
   private endStatement(): void {
-    if (!this.atEol()) this.err(`Didn't expect ${this.desc(this.tok)} here`);
+    if (this.atEol()) return;
+    const prev = this.toks[this.p - 1];
+    const hint = prev && this.isId('end', prev) && this.isId('for') ? '. A for loop finishes with next' : '';
+    this.err(`Didn't expect ${this.desc(this.tok)} here${hint}`);
   }
   private pos(t: Tok = this.tok): Pos { return { line: t.line, col: t.col }; }
 
@@ -468,6 +543,7 @@ class Parser {
     this.statements++;
     const t = this.tok;
     const at = this.pos(t);
+    if (t.t === 'num') this.err(`A line can't start with ${this.desc(t)}. Lines have no numbers here: to jump, write label again and goto again`);
     if (t.t !== 'id') this.err(`A line can't start with ${this.desc(t)}`);
     const w = t.v;
     switch (w) {
@@ -1056,6 +1132,7 @@ class Parser {
       }
       case 'breakpoint': this.p++; return { ...at, k: 'breakpoint' };
       case 'ultimate': {
+        if (this.isId('setting', this.peek()) || this.isId('lights', this.peek())) return this.ultimateSetting(at);
         if (!this.isId('command', this.peek())) return null;
         this.p += 2;
         const items: Expr[] = [];
@@ -1387,7 +1464,17 @@ class Parser {
     }
     if (t.t === 'str') { this.p++; return { ...at, k: 'str', v: t.v }; }
     if (this.acceptOp('(')) { const e = this.expr(); this.expectOp(')'); return e; }
-    if (t.t !== 'id') this.err(`Expected a number or a name but found ${this.desc(t)}`);
+    if (t.t !== 'id') {
+      // habits from other languages: a == b, a += 1
+      const prev = this.toks[this.p - 1], name = this.toks[this.p - 2];
+      const v = name?.t === 'id' ? name.v : 'a';
+      if (this.isOp('=') && prev && this.isOp('=', prev)) this.err('One = is enough, also in a comparison: if a = 1 then');
+      if (this.isOp('=') && prev?.t === 'op' && '+-*/'.includes(prev.v)) {
+        const also = prev.v === '+' ? `, or increase ${v} by ...` : prev.v === '-' ? `, or decrease ${v} by ...` : '';
+        this.err(`Write ${v} = ${v} ${prev.v} ...${also}`);
+      }
+      this.err(`Expected a number or a name but found ${this.desc(t)}`);
+    }
     const w = t.v;
     if (w.startsWith('c_')) {
       const c = COLOURS[w.slice(2).replace('gray', 'grey')];
@@ -1423,14 +1510,14 @@ class Parser {
     }
     if (w === 'reu' && this.isId('size', this.peek())) { this.p += 2; return { ...at, k: 'call', name: '$reusize', args: [] }; }
     if (w === 'is' && this.isId('ultimate', this.peek())) { this.p += 2; return { ...at, k: 'call', name: '$isult', args: [] }; }
-    if (w === 'ultimate' && this.peek().t === 'id' && ['reply$', 'status$', 'time$', 'error', 'reply'].includes(String(this.peek().v))) {
+    if (w === 'ultimate' && this.peek().t === 'id' && ['reply$', 'status$', 'time$', 'model$', 'error', 'reply'].includes(String(this.peek().v))) {
       this.p += 2;
       const d = String(this.toks[this.p - 1].v);
       if (d === 'reply') {
         if (this.acceptId('size')) return { ...at, k: 'call', name: '$ulen', args: [] };
         return { ...at, k: 'call', name: '$ubyte', args: [this.bracketed('which byte of the reply (0 is the first)')] };
       }
-      return { ...at, k: 'call', name: ({ 'reply$': '$urep$', 'status$': '$ustat$', 'time$': '$utime$', error: '$uerr' } as Record<string, string>)[d], args: [] };
+      return { ...at, k: 'call', name: ({ 'reply$': '$urep$', 'status$': '$ustat$', 'time$': '$utime$', 'model$': '$umodel$', error: '$uerr' } as Record<string, string>)[d], args: [] };
     }
     if (w === 'paddle' && this.isId('fire', this.peek())) {
       this.p += 2;

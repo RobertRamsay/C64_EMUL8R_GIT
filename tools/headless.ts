@@ -1066,6 +1066,17 @@ async function testUciDos(): Promise<void> {
   };
   const str = (s: string) => Array.from(s).map((ch) => ch.charCodeAt(0));
 
+  // a settings file on the RAM disk: written with 2 bytes of filler (as on a real C64 Ultimate), then loaded
+  const wrote: string[] = [];
+  c.uci.setFs(new MemoryUciFs({ writeFile: async (p) => { wrote.push(p); } }));
+  call([1, 0x02, 0x0a, ...str('/Temp/t.cfg')]);
+  call([1, 0x05, 0, 0, ...str('[LED Strip Settings]\nFixed Color=Green\n')]);
+  call([1, 0x03]);
+  check('UCI: LOAD_CONFIG reads a settings file', call([4, 0x50, ...str('/Temp/t.cfg')])[0].stat === '00,OK' && c.uci.loadedSettings.get('LED Strip Settings/Fixed Color') === 'Green');
+  check('UCI: LOAD_CONFIG without the file', call([4, 0x50, ...str('/Temp/none.cfg')])[0].stat.startsWith('88'));
+  check('UCI: /Temp stays off the host\'s disk', wrote.length === 0, wrote.join());
+  c.uci.setFs(fs);
+
   // GET_PATH, CD /, OPEN_DIR + READ_DIR multi-packet, CD sub, OPEN_FILE + LOAD_REU + READ_DATA (>512) + SAVE_REU
   const p0 = call([1, 0x12]);
   check('UCI DOS: initial cwd is homeDir', p0[0].stat === '00,OK' && String.fromCharCode(...p0[0].resp) === '/sub');

@@ -245,7 +245,8 @@ to a length n`, `reu swap a with bank, place length n`, `reu size` (64 KB banks)
 `include sample "f.wav" as s [rate r]`, `play sample s [channel n] [volume v] [pan p] [rate r]
 [loop]`, `stop sample n / name`, `stop samples` (Ultimate Audio); `ultimate command target,
 command, …` with `ultimate reply$`, `ultimate reply(n)`, `ultimate reply size`,
-`ultimate status$`, `ultimate error`; `ultimate time$`, `palette colour(c) = r, g, b`,
+`ultimate status$`, `ultimate error`; `ultimate time$`, `ultimate model$`, `ultimate lights "Green"`,
+`ultimate setting "group", "name", value`, `palette colour(c) = r, g, b`,
 `palette reset` (command interface).
 Using these marks the program as needing an Ultimate 64 (the existing
 "needs an Ultimate 64" pop-up).
@@ -327,7 +328,7 @@ script list).
   as five scripts, Examples menu).
 - **Folders** (built): a script's ⋯ menu moves it to a folder (`@folder name` lines in the .ubp,
   before the scripts in it); folder headings fold up. **Drag a script** to reorder it, or onto
-  another folder's script or heading to move it there. **Save > Send to C64 Ultimate** compiles
+  another folder's script or heading to move it there. **Run on Ultimate** (Ctrl+Shift+Enter) compiles
   and starts the program on a real Ultimate (its address from Settings > Ultimate).
 - Later: templates (text adventure, shooter).
 
@@ -663,3 +664,21 @@ A program whose code or variables run past $9FFF switches BASIC off by itself
   - Editor: with suggestions open, Enter after a whole word (a variable of yours, a full command)
     starts a new line instead of putting a suggestion in.
   - `node dist/tests/ubasic.js` runs its parts side by side (`--part "name"` runs one).
+- 0.4.43:
+  - **Run on Ultimate** has its own button and Ctrl+Shift+Enter (it was in the Save menu); Ctrl+Shift+U
+    works while typing too, and sends the program in the editor.
+  - Mistakes say more (`hints.ts`): "Did you mean print?" for a misspelt command, variable or function,
+    and what to write instead of habits from other languages (`==`, `!=`, `+=`, `let`, `break`, `0xD020`,
+    line numbers, `end for`, curly quotes, `border red`).
+  - Editor: find and replace (Ctrl+F, Ctrl+H, F3) through all scripts, Ctrl+/ makes lines comments,
+    `next`, `end if`, `else` and the like go back to their block's indent on Enter, Enter after a one-letter
+    name no longer puts a suggestion in, and Esc closes boxes that open over the editor.
+  - Comments in `asm` and `sprite define` blocks work in files with Windows line ends.
+  - New for the Ultimate: `ultimate lights "Green"` (case and keyboard), `ultimate setting "group", "name", value`
+    (any setting in its menu, until it is switched off), `ultimate model$`; example 43. They write a settings
+    file to /Temp and load it (control target $50), checked on a C64 Ultimate with firmware 1.2.1.
+  - **New > New palette** opens the palette editor; **Put in my program** writes it as `palette colour` lines.
+  - **Ultimate > Set up your C64 Ultimate**: a guide through Wi-Fi, its services, finding it on the network,
+    its firmware and the settings programs need, and a test program.
+  - The emulator's Ultimate DOS write command skips two bytes of filler, as the real one does, and /Temp
+    stays in memory.

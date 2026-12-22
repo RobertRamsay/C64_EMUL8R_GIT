@@ -79,11 +79,13 @@ export function btn(label: string, opts: { icon?: string; title?: string; onClic
   return b;
 }
 
-export function toast(msg: string, err = false, ms = 2600): void {
+/** Show a message for a while. Returns a function that takes it away sooner. */
+export function toast(msg: string, err = false, ms = 2600): () => void {
   const root = document.getElementById('toast-root')!;
   const t = h('div', { class: 'toast' + (err ? ' err' : '') }, msg);
   root.append(t);
   setTimeout(() => t.remove(), ms);
+  return () => t.remove();
 }
 
 /** Simple dropdown menu attached to a button. */

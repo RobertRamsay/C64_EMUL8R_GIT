@@ -1,0 +1,43 @@
+// 43 ULTIMATE LIGHTS, SETTINGS AND YOUR OWN PALETTE
+//
+//   ultimate model$                       which machine is this?
+//   ultimate lights "Green"               the lights in its case and keyboard
+//   ultimate setting "group", "name", v   any setting in its menu
+//   palette colour(c) = red, green, blue  how a colour looks
+//
+// Run it on a real C64 Ultimate (Run on Ultimate, Ctrl+Shift+Enter):
+// the emulator shows the palette, but it has no lights.
+// Settings hold until the Ultimate is switched off.
+
+cls
+m$ = ultimate model$
+if ultimate error then
+  print "THIS NEEDS A C64 ULTIMATE"
+  end
+end if
+print "HELLO, "; m$
+print
+
+print "LIGHTS: RED"
+ultimate lights "Red"
+wait 1 seconds
+print "LIGHTS: GREEN"
+ultimate lights "Green"
+wait 1 seconds
+print "LIGHTS: BLUE, GETTING BRIGHTER"
+ultimate lights "Blue"
+for i = 2 to 20 step 6
+  ultimate setting "LED Strip Settings", "Strip Intensity", i
+next
+if ultimate error then print ultimate status$
+
+// a palette of your own: make one with New > New palette
+print
+print "NOW THE SCREEN TURNS TO AMBER..."
+wait 1 seconds
+palette colour(C_BLUE) = 40, 20, 0
+palette colour(C_LIGHT_BLUE) = 255, 176, 0
+wait 3 seconds
+palette reset
+ultimate lights "Rainbow"
+print "AND BACK, WITH A RAINBOW."
