@@ -3,6 +3,8 @@
 
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { cpus } from 'node:os';
 import { C64, type MachineConfig } from '../src/core/c64';
 import { D64 } from '../src/core/d64';
 import { attachMedia } from '../src/core/loaders';
@@ -76,7 +78,69 @@ function compileError(name: string, src: string, want: RegExp, line?: number): v
   }
 }
 
+/** compile with files, start, then run until the program has started (frame 150) plus `frames` */
+function boot(src: string, files?: Map<string, Uint8Array>): C64 {
+  const r = compile(src, { files });
+  const c = new C64();
+  c.loadRoms(roms); c.hardReset(); c.updateTraps();
+  attachMedia(c, 'test.prg', r.prg, true);
+  for (let i = 0; i < 150; i++) c.runFrame();
+  return c;
+}
+function frames(c: C64, n: number): void { for (let i = 0; i < n; i++) { const s = c.runFrame(); if (s) throw new Error('stopped: ' + JSON.stringify(s)); } }
+/** the program sets "ready" (poke 49152, 1) when it has done its setup */
+function untilReady(c: C64, max = 200): void { for (let i = 0; i < max && c.ram[0xc000] !== 1; i++) frames(c, 1); }
+const hwX = (c: C64, n: number) => c.vic.regs[n * 2] + ((c.vic.regs[0x10] >> n) & 1) * 256 - 24;
+const hwY = (c: C64, n: number) => c.vic.regs[n * 2 + 1] - 50;
+
+const SHIP = `
+sprite define 13
+  ..........##..........
+  .........####.........
+  ........######........
+  ..####################
+end define
+`;
+
+// ------------------------------------------------------------- parts
+// Each part below is on its own. With no --part, this program starts itself once for each part,
+// several side by side, and shows what they say in order.
+const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42'];
+const EX_PARTS = 14;
+const arg = process.argv.indexOf('--part') < 0 ? '' : process.argv[process.argv.indexOf('--part') + 1];
+const EX_PART = /^examples#\d+$/.test(arg) ? +arg.split('#')[1] : -1;
+const part = (name: string): boolean => (EX_PART >= 0 ? name === 'examples' : name === arg);
+
+async function runParts(): Promise<never> {
+  const jobs = PARTS.flatMap((p) => (p === 'examples' ? Array.from({ length: EX_PARTS }, (_, i) => `examples#${i}`) : [p]));
+  // the long ones first, so none is left running alone at the end
+  const order = jobs.map((_, i) => i).sort((a, b) => Number(/^(examples#|basics)/.test(jobs[b])) - Number(/^(examples#|basics)/.test(jobs[a])));
+  const results = new Array<{ code: number | null; out: string; secs: number }>(jobs.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < jobs.length) {
+      const i = order[next++];
+      const t0 = Date.now();
+      results[i] = await new Promise((done) => {
+        const p = spawn(process.execPath, [process.argv[1], '--part', jobs[i]]);
+        let out = '';
+        p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
+        p.on('close', (code) => done({ code, out, secs: Math.round((Date.now() - t0) / 1000) }));
+      });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(jobs.length, Math.floor(cpus().length * 0.7))) }, worker));
+  results.forEach((r) => process.stdout.write(r.out));
+  console.log(`seconds: ${jobs.map((j, i) => `${j} ${results[i].secs}`).join(', ')}`);
+  const bad = jobs.filter((_, i) => results[i].code !== 0);
+  console.log(bad.length ? `Ultimate BASIC tests failed in: ${bad.join(', ')}` : 'all Ultimate BASIC tests passed');
+  process.exit(bad.length ? 1 : 0);
+}
+if (arg && EX_PART < 0 && !PARTS.includes(arg)) throw new Error(`No part "${arg}". The parts: ${PARTS.join(', ')}`);
+
+function runPart(): void {
 // ---------------------------------------------------------------- basics
+if (part('basics')) {
 {
   const c = screenHas('print, border, background with C_ colours', `
     border C_WHITE
@@ -476,7 +540,10 @@ for (const addr of ['$C000', '$4000', '$0900']) {
   frames(c, 10);
   check('sid2: returning to BASIC releases all six voices', chips.every((regs) => regs && [4, 11, 18].every((n) => !(regs[n] & 1))));
 }
+}
 
+// ---------------------------------------------------------------- examples as source
+if (part('examples as source')) {
 // written out as assembly source (the C64 Dev Machine export), every example assembles back to the same bytes
 {
   const { readdirSync } = require('node:fs') as typeof import('node:fs');
@@ -532,12 +599,16 @@ for (const addr of ['$C000', '$4000', '$0900']) {
   one('under BASIC ROM', 'code at $A000\nprint "BANK TEST"', new Map()); n++;
   check(`every example written out as source assembles to the same bytes (${n} programs)`, bad.length === 0, bad.join('\n'));
 }
+}
 
+// ---------------------------------------------------------------- examples
+if (part('examples')) {
 // every example compiles without warnings, runs (keys pressed now and then) and ends at READY or keeps running cleanly
 {
   const { readdirSync } = require('node:fs') as typeof import('node:fs');
   const dir = 'examples/ultimate-basic';
-  for (const f of readdirSync(dir).filter((n) => n.endsWith('.ub')).sort()) {
+  const list = readdirSync(dir).filter((n) => n.endsWith('.ub')).sort();
+  for (const f of list.filter((_, i) => EX_PART < 0 || i % EX_PARTS === EX_PART)) {
     try {
       const text = readFileSync(join(dir, f), 'utf8');
       const files = new Map(includedFiles(text).map((p) => [p, new Uint8Array(readFileSync(join(dir, p)))] as [string, Uint8Array]));
@@ -564,32 +635,10 @@ for (const addr of ['$C000', '$4000', '$0900']) {
     } catch (e) { check(`example ${f}`, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); }
   }
 }
+}
 
 // ---------------------------------------------------------------- stage 3: sprites, joystick, keys
-/** compile with files, start, then run until the program has started (frame 150) plus `frames` */
-function boot(src: string, files?: Map<string, Uint8Array>): C64 {
-  const r = compile(src, { files });
-  const c = new C64();
-  c.loadRoms(roms); c.hardReset(); c.updateTraps();
-  attachMedia(c, 'test.prg', r.prg, true);
-  for (let i = 0; i < 150; i++) c.runFrame();
-  return c;
-}
-function frames(c: C64, n: number): void { for (let i = 0; i < n; i++) { const s = c.runFrame(); if (s) throw new Error('stopped: ' + JSON.stringify(s)); } }
-/** the program sets "ready" (poke 49152, 1) when it has done its setup */
-function untilReady(c: C64, max = 200): void { for (let i = 0; i < max && c.ram[0xc000] !== 1; i++) frames(c, 1); }
-const hwX = (c: C64, n: number) => c.vic.regs[n * 2] + ((c.vic.regs[0x10] >> n) & 1) * 256 - 24;
-const hwY = (c: C64, n: number) => c.vic.regs[n * 2 + 1] - 50;
-
-const SHIP = `
-sprite define 13
-  ..........##..........
-  .........####.........
-  ........######........
-  ..####################
-end define
-`;
-
+if (part('stage 3: sprites, joystick, keys')) {
 try {
   const c = boot(SHIP + `
     sprite colour(0) = C_YELLOW
@@ -769,8 +818,10 @@ screenHas('a program with sprites ends cleanly back at READY (interrupt handed b
   cls
   print "SPRITES DONE"
 `, ['SPRITES DONE', 'READY.'], 120);
+}
 
 // ---------------------------------------------------------------- stage 3: sound
+if (part('stage 3: sound')) {
 try {
   const c = boot(`
     volume 12
@@ -843,8 +894,10 @@ compileError('include needs the file', 'include sprites "nope.spd" at 1', /Can't
 compileError('keydown needs a key name', 'x = keydown(1000)', /key name/);
 compileError('sprite rows too wide', 'sprite define 1\n  .........................\nend define', /at most 24 wide/);
 compileError('unknown sprite setting', 'sprite size(0) = 2', /Unknown sprite setting/);
+}
 
 // ---------------------------------------------------------------- stage 4: the command catalogue
+if (part('stage 4: the command catalogue')) {
 {
   const bad: string[] = [];
   for (const en of CATALOGUE) {
@@ -857,8 +910,10 @@ compileError('unknown sprite setting', 'sprite size(0) = 2', /Unknown sprite set
   check('snippets: text and Tab stops', sn.text === 'move sprite 0 to 160, 100' && JSON.stringify(sn.stops) === '[[12,13],[17,20],[22,25]]', JSON.stringify(sn));
   check('lookup with the word before: "sprite" + "x"', entryFor('x', 'sprite')?.name === 'sprite x' && entryFor('print')?.name === 'print' && entryFor('at', 'print')?.name === 'print at', '');
 }
+}
 
 // ---------------------------------------------------------------- errors
+if (part('errors')) {
 compileError('unknown colour lists the colours', 'border C_PINK', /no colour called C_PINK.*C_LIGHT_RED/);
 compileError('colour out of range', 'border 16', /0 to 15/);
 compileError('next without for', 'print 1\nnext', /without a matching start/, 2);
@@ -881,8 +936,10 @@ compileError('procedure used as value', 'procedure p\nend procedure\nx = p(1)', 
   const r = compile('x = y + 1');
   check('warning for a variable that is never set', r.warnings.length === 1 && /"y" is used but never set/.test(r.warnings[0].message), JSON.stringify(r.warnings.map((w) => w.message)));
 }
+}
 
 // ---------------------------------------------------------------- projects (several scripts)
+if (part('projects (several scripts)')) {
 {
   const runPrg = (prg: Uint8Array, n = 60): C64 => {
     const c = new C64(); c.loadRoms(roms); c.hardReset(); c.updateTraps();
@@ -938,8 +995,10 @@ compileError('procedure used as value', 'procedure p\nend procedure\nx = p(1)', 
     check(`example project "${ex.name}" (${ex.scripts.length} scripts) compiles and runs`, ex.scripts.length >= 3 && /SCORE/.test(s), s);
   } catch (e) { check('example project compiles and runs', false, e instanceof UBError ? `${ex.scripts[e.script ?? 0]?.name} line ${e.line}: ${e.message}` : String(e)); }
 }
+}
 
 // ---------------------------------------------------------------- screen, graphics, raster, memory (stage 6a)
+if (part('screen, graphics, raster, memory (stage 6a)')) {
 {
   const hold = '\nforever\nend forever';
   const bmByte = (x: number, y: number) => 0x2000 + (y >> 3) * 320 + (x & ~7) + (y & 7);
@@ -1020,8 +1079,10 @@ compileError('procedure used as value', 'procedure p\nend procedure\nx = p(1)', 
   compileError('fine scrolling is 0-7', 'scroll x 9', /0 to 7/);
   compileError('columns are 38 or 40', 'columns 39', /38 or 40/);
 }
+}
 
 // ---------------------------------------------------------------- text (stage 6b)
+if (part('text (stage 6b)')) {
 screenHas('text variables: set, join, print', 'cls\nname$ = "ADA"\ngreet$ = "HELLO " + name$ + "!"\nprint greet$\nprint name$; " IS "; len(name$); " LONG"', ['HELLO ADA!', 'ADA IS 3 LONG']);
 screenHas('left$, right$, mid$', 'cls\nw$ = "COMMODORE"\nprint left$(w$, 3); "/"; right$(w$, 4); "/"; mid$(w$, 4, 3); "/"; mid$(w$, 7); "/"; left$(w$, 0); "/"; right$(w$, 99)', ['COM/DORE/MOD/ORE//COMMODORE']);
 screenHas('str$, val, chr$, asc', 'cls\nn = val("  -123XY") + 3\nprint n\na$ = "SCORE " + str$(n * 2) + " " + str$(0) + " " + str$(32767)\nprint a$\nprint chr$(65) + chr$(66); " "; asc("A"); " "; asc("")', ['-120', 'SCORE -240 0 32767', 'AB 65 0']);
@@ -1057,8 +1118,10 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
   const r = compile('print n$');
   check('warning for a text variable never set says it is empty', r.warnings.some((w) => /"n\$" is used but never set, so it's always empty/.test(w.message)), JSON.stringify(r.warnings.map((w) => w.message)));
 }
+}
 
 // ---------------------------------------------------------------- included files (stage 6c)
+if (part('included files (stage 6c)')) {
 {
   const runFiles = (src: string, files: Map<string, Uint8Array>, n = 80): { c: C64; r: ReturnType<typeof compile> } => {
     const r = compile(src, { files });
@@ -1135,8 +1198,10 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
   err('a map needs its width', 'include map "p.bin" as m', /needs its width/);
   err('showing something that isn\'t a picture', 'include data "p.bin" as d\nshow picture d', /isn't a picture/);
 }
+}
 
 // ---------------------------------------------------------------- raster interrupts, mouse, paddles (stage 6d)
+if (part('raster interrupts, mouse, paddles (stage 6d)')) {
 {
   /** compile, start, then run frame by frame with `each(c, frame)` before every frame */
   const runEach = (src: string, n: number, each?: (c: C64, i: number) => void): C64 => {
@@ -1367,8 +1432,10 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
   err('paddles are 1 to 4', 'x = paddle(5)', /Paddles are 1 to 4/);
   err('the mouse port is 1 or 2', 'mouse port 3', /mouse port is 1 or 2/);
 }
+}
 
 // ---------------------------------------------------------------- disk, Ultimate, debugging (stage 6e)
+if (part('disk, Ultimate, debugging (stage 6e)')) {
 {
   const tryIt = (name: string, fn: () => void) => { try { fn(); } catch (e) { check(name, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); } };
   /** run until `until` shows on the screen (or `max` frames), with the machine set up first */
@@ -1509,8 +1576,10 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
   err('watch needs fixed places in a list', 'dim a(3)\nwatch a(i)', /fixed places/);
   err('a raster procedure can\'t use the disk', 'on raster 100 call r\nforever\nend forever\nprocedure r\nload "x"\nend procedure', /can't use the disk/);
 }
+}
 
 // ---------------------------------------------------------------- samples and Ultimate commands (stage 6f)
+if (part('samples and Ultimate commands (stage 6f)')) {
 {
   const tryIt = (name: string, fn: () => void) => { try { fn(); } catch (e) { check(name, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); } };
   /** a WAV file: 16-bit (or 8-bit) PCM, mono or stereo */
@@ -1694,8 +1763,10 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
     check('reu store to bank 0 warns when there are samples', r.warnings.length === 1 && /bank 0/.test(r.warnings[0].message) && r.warnings[0].line === 2, r.warnings.map((w) => w.message).join('; '));
   });
 }
+}
 
 // ---------------------------------------------------------------- fixes after the review of 6d-6f
+if (part('fixes after the review of 6d-6f')) {
 {
   const tryIt = (name: string, fn: () => void) => { try { fn(); } catch (e) { check(name, false, e instanceof UBError ? `line ${e.line}:${e.col} ${e.message}` : String(e)); } };
   /** compile, start, run `n` frames after the start; `each` runs before every frame */
@@ -1816,7 +1887,235 @@ compileError('a text parameter given a number', 'procedure p(t$)\nend procedure\
   basicDisk('a file left open, then CLR, then another device', '10 OPEN 1,8,2,"S"\n20 CLR:OPEN 1,3:PRINT#1,"SCREEN OK":CLOSE 1\n30 PRINT "DO";"NE"', ['SCREEN OK']);
   basicDisk('a file that is there already', '10 OPEN 2,8,2,"S,S,W":OPEN 15,8,15\n20 INPUT#15,E,E$:PRINT E;E$\n30 CLOSE 2:CLOSE 15:PRINT "DO";"NE"', [' 63 FILE EXISTS']);
 }
+}
+
+// ---------------------------------------------------------------- fixes and additions of 0.4.42
+if (part('fixes and additions of 0.4.42')) {
+{
+  const on = (name: string, lines: string, want: string[], n = 60) => screenHas(name, 'cls\n' + lines, want, n);
+  on('a text function used inside its own values', `
+    function join$(a$, b$)
+      return a$ + b$
+    end function
+    function tag$(a$, n)
+      return a$ + str$(n)
+    end function
+    function size(a$)
+      return len(tag$("QQQQ", 1))
+    end function
+    print join$("A", join$("B", "C"))
+    print tag$("X", size("L"))`, ['ABC', 'X5']);
+  on('for up to 32767 and down to -32768 ends', `
+    for i = 32765 to 32767 : print i : next
+    for i = -32767 to -32768 step -1 : print i : next
+    print "DONE"`, ['32767\n-32767\n-32768\nDONE']);
+  on('random with a random lower end stays in range', `
+    for i = 1 to 500
+      x = random(rnd(9), 9)
+      if x > 9 or x < 0 then b = b + 1
+    next
+    print "BAD "; b
+    b = 0`, ['BAD 0'], 250);
+  on('shifts of 16 and more', 'a = 1000 : n = 17\nprint 1000 << 17; ","; 1000 >> 17; ","; -5 >> 20; ","; a << n; ","; a >> n; ","; -a >> n', ['0,0,-1,0,0,-1']);
+  {
+    const c = run('screen at $0c00\nbackground 6\npen 1\nmode M_BITMAP\nforever\nend forever', 60);
+    check('bitmap colours go to the screen\'s own place (screen at)', c.ram[0xc00] === 0x16 && c.ram[0xc00 + 999] === 0x16, `${c.ram[0xc00]} ${c.ram[0xc00 + 999]}`);
+    const d = run('sprite on(0)\ngosub red\nlabel red\nborder 2\nreturn', 60);
+    check('return with no gosub ends the program and gives the interrupt back', (d.ram[0x314] | (d.ram[0x315] << 8)) === 0xea31, (d.ram[0x314] | (d.ram[0x315] << 8)).toString(16));
+  }
+  check('goto out of a procedure warns', /runs out of stack/.test(compile('label x\nprocedure p()\ngoto x\nend procedure\np').warnings.map((w) => w.message).join()), '');
+
+  on('data, read, restore, data left', `
+    while data left
+      read a$, b
+      print a$; b
+    end while
+    restore two
+    read a$, c, c
+    print a$; "END"; c
+    dim q(3)
+    restore
+    read a$, q(2)
+    print q(2)
+    end
+    data "ONE", -1
+    label two
+    data "TWO", 2 * 300`, ['ONE-1\nTWO600\nTWOEND0\n-1']);
+  on('shuffle keeps every value, and place 0 with from 1', `
+    dim c(52), t$(2)
+    for i = 0 to 52 : c(i) = i : next
+    shuffle c from 1 to 52
+    for i = 1 to 52
+      s = s + c(i) * c(i)
+      if c(i) <> i then m = m + 1
+    next
+    t$(0) = "A" : t$(1) = "B" : t$(2) = "C"
+    shuffle t$
+    print s; ","; c(0); ","; m > 30; ","; asc(t$(0)) + asc(t$(1)) + asc(t$(2))
+    s = 0 : m = 0`, ['-17306,0,-1,198'], 200);
+  on('sqr of 0 to 300 and the ends', `
+    for i = 0 to 300
+      r = sqr(i)
+      if r * r > i or (r + 1) * (r + 1) <= i then b = b + 1
+    next
+    print b; ","; sqr(32767); ","; sqr(-4)
+    b = 0`, ['0,181,0'], 200);
+  {
+    // every degree against the real thing
+    const c = run('dim s(400), d(400)\nfor a = 0 to 400\n  s(a) = sin(a - 20, 1000)\n  d(a) = cos(a - 20, 160)\nnext\nborder 5\nforever\nend forever', 400);
+    const r = compile('dim s(400), d(400)\nfor a = 0 to 400\n  s(a) = sin(a - 20, 1000)\n  d(a) = cos(a - 20, 160)\nnext\nborder 5\nforever\nend forever');
+    const at = (n: string) => r.labels.find((l) => l.name === n + '()')!.addr;
+    const v = (n: string, i: number) => ((c.ram[at(n) + i * 2] | (c.ram[at(n) + i * 2 + 1] << 8)) << 16) >> 16;
+    let worst = 0;
+    for (let i = 0; i <= 400; i++) {
+      worst = Math.max(worst, Math.abs(v('s', i) - 1000 * Math.sin((i - 20) * Math.PI / 180)) / 1000, Math.abs(v('d', i) - 160 * Math.cos((i - 20) * Math.PI / 180)) / 160);
+    }
+    check('sin and cos within half a percent (0.7 of a pixel at 160)', (c.vic.regs[0x20] & 15) === 5 && worst < 0.005, `worst ${worst}`);
+  }
+  on('distance and limit', 'print distance(0, 0, 3, 4); ","; distance(0, 0, 100, 100); ","; limit(500, 0, 296); ","; limit(-5, 0, 9); ","; limit(4, 0, 9)', ['5,141,296,0,4']);
+  on('a program\'s own names go before the new words', `
+    function distance(a)
+      return a * 2
+    end function
+    procedure swap(a)
+      print "MINE"; a
+    end procedure
+    dim sin(5)
+    sin(3) = 9 : data = 5 : read = 1 : draw = 2 : centre = 4
+    print distance(4); sin(3); data; read + draw
+    swap 7
+    print centre; "C"`, ['8953\nMINE7\n4C']);
+  on('byref: numbers, text and list places', `
+    dim a(5), z$(3)
+    a(3) = 10 : z$(1) = "HI" : i = 3
+    add 5, a(i), z$(1)
+    print a(3); z$(1)
+    inside
+    procedure add(n, byref x, byref t$)
+      x = x + n
+      t$ = t$ + "!"
+    end procedure
+    procedure inside
+      v = 5 : w$ = "IN"
+      add 1, v, w$
+      print v; w$
+    end procedure`, ['15HI!\n6IN!']);
+  on('asm: labels, constants, variables, lists, data, procedures', `
+    const c = 5
+    count = 3
+    total = 0
+    dim l(3)
+    asm
+        ldx #c          ; five
+      loop: inc total
+        dex
+        bne loop
+        lda #<1234
+        sta l+2
+        lda #>1234      // the high half
+        sta l+3
+        lda #'A'
+        jsr $ffd2
+        lda msg
+        jsr $ffd2
+        jmp done
+      msg: .byte 66, "X", $0d
+        .word loop
+      done:
+        jsr hey
+    end asm
+    print total; ","; l(1); ","; count
+    procedure hey()
+      print "HEY"
+    end procedure`, ['ABHEY\n5,1234,3']);
+  on('swap, increase, decrease, pokew, digits$, repeat$, joy x', `
+    dim a(3), b(4)
+    b(4) = 2 : a(1) = 5 : x = 1 : y = 2 : n$ = "A" : m$ = "B" : q = 49160
+    increase a(1)
+    increase a(1) by b(4) * 2
+    decrease b(4)
+    swap x, y
+    swap a(1), x
+    swap n$, m$
+    print x; ","; y; ","; a(1); ","; b(4); ","; n$; m$
+    pokew 49152, 513
+    pokew q, 1000
+    print peek(49152); peek(49153); ","; peekw(q)
+    print digits$(42, 6); " "; digits$(-7, 4); " "; repeat$("AB", 3); "."
+    print joy x(2); joy y(1)`, ['10,1,2,1,BA', '12,1000', '000042 -007 ABABAB.\n00']);
+  on('print centre, case ranges, select with text, wait 0.1 seconds, stop', `
+    print centre 12, "SCORE "; 42
+    y = 1 : n$ = "B"
+    print at 0, 0, ""
+    select y
+      case 5 to 9
+        print "NO"
+      case -3 to 1
+        print "RANGE"
+    end select
+    select n$
+      case "A"
+        print "NO"
+      case "C", "B"
+        print "TEXT"
+    end select
+    wait 0.1 seconds
+    stop
+    print "NOT THIS"`, ['RANGE\nTEXT\n', '                SCORE 42\n']);
+  {
+    const c = run('cls\ncharset lower\nprint "Hello World"', 60);
+    check('charset lower keeps capitals and small letters as typed', [...c.ram.slice(0x400, 0x40b)].join() === '72,5,12,12,15,32,87,15,18,12,4', [...c.ram.slice(0x400, 0x40b)].join());
+  }
+  on('copy (up, down, over itself), fill memory and fill off the edges', `
+    for i = 0 to 599 : poke 49152 + i, i : next
+    copy 49152 to 49153 length 599
+    for i = 1 to 599 : if peek(49152 + i) <> lo(i - 1) then b = b + 1
+    next
+    copy 49153 to 49152 length 599
+    for i = 0 to 598 : if peek(49152 + i) <> lo(i) then b = b + 1
+    next
+    fill memory at 49152 length 513 with 7
+    print "BAD "; b; ","; peek(49152); peek(49664); ","; peek(49665)
+    fill -3, 20, 10, 99, 1, 2
+    fill 38, 3, 9, 2, 1, 2
+    print char(6, 24); char(7, 24); char(39, 4); charcolour(6, 20)
+    b = 0`, ['BAD 0,77,1', '13212'], 300);
+  for (const mode of ['M_BITMAP', 'M_MULTICOLOUR_BITMAP']) {
+    // whole bytes at a time gives the same pixels and colours as one at a time
+    const draw = (s: string) => run(`background 0\nmode ${mode}\npen 3\n${s}\nborder 5\nforever\nend forever`, 700);
+    const fast = draw('filled box 13, 7 to 97, 30\npen 4\nfilled box 40, 20 to 47, 50');
+    const slow = draw('for y = 7 to 30 : for x = 13 to 97 : plot x, y : next : next\npen 4\nfor y = 20 to 50 : for x = 40 to 47 : plot x, y : next : next');
+    const same = (a: number, b: number) => fast.ram.slice(a, b).every((v, i) => v === slow.ram[a + i]);
+    check(`filled box is the same as plotting it (${mode})`, (slow.vic.regs[0x20] & 15) === 5 && same(0x2000, 0x3f40) && same(0x400, 0x7e8), `finished ${slow.vic.regs[0x20] & 15}`);
+  }
+  {
+    const c = run('mode M_BITMAP\nfilled circle 160, 100, 20\ndraw text 8, 8, "A"; 1\ndraw text 0, 184, "A" size 2\nfilled circle 0, 0, 30\nfilled circle 319, 199, 30\nborder 5\nforever\nend forever', 200);
+    const px = (x: number, y: number) => (c.ram[0x2000 + (y >> 3) * 320 + (x & ~7) + (y & 7)] >> (7 - (x & 7))) & 1;
+    let area = 0;
+    for (let y = 75; y < 125; y++) for (let x = 130; x < 190; x++) area += px(x, y);
+    check('filled circle is solid and round', px(160, 100) === 1 && px(140, 100) === 1 && px(180, 100) === 1 && px(139, 100) === 0 && px(160, 80) === 1 && Math.abs(area - Math.PI * 20.5 * 20.5) < 40, `area ${area}`);
+    const glyph = [...roms.chargen.subarray(8, 16)];
+    let big = true;
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) if (px(x, 184 + y) !== ((glyph[y >> 1] >> (7 - (x >> 1))) & 1)) big = false;
+    check('draw text: the C64\'s own letters, twice the size', big && (c.vic.regs[0x20] & 15) === 5, '');
+  }
+  compileError('asm: not an instruction', 'asm\n  lda #1\n  ldq #2\nend asm', /"ldq" isn't a 6502 instruction/, 3);
+  compileError('asm: a branch to nowhere', 'asm\n  bne nowhere\nend asm', /no label "nowhere"/, 2);
+  compileError('asm: a branch too far', 'asm\nl:\n' + '  sta $d020\n'.repeat(50) + '  jmp l\n  bne l\nend asm', /too far/, 54);
+  compileError('asm: too big for a byte', 'asm\n  lda #300\nend asm', /doesn't fit in a byte/, 2);
+  compileError('asm: no end', 'asm\n  lda #1', /missing its "end asm"/);
+  compileError('byref needs a variable', 'procedure p(byref x)\nx = 1\nend procedure\np 5', /needs a variable/);
+  compileError('byref on a function', 'function f(byref x)\nreturn 1\nend function\nprint f(a)', /for procedures/);
+  compileError('read with no data', 'read a', /no data in this program/);
+  compileError('swap of a number and a text', 'swap a, b$', /two numbers or two texts/);
+  compileError('a range the wrong way round', 'select 3\ncase 9 to 5\nprint 1\nend select', /case 5 to 9/);
+  compileError('read in a raster procedure', 'on raster 100 call p\ndata 1\nprocedure p\nread a\nend procedure', /can't read data/);
+}
+}
+
+console.log(failures ? `${failures} test(s) failed in "${arg}"` : `ok: ${arg}`);
+process.exit(failures ? 1 : 0);
+}
 
 if (process.argv.includes('--prg')) writeFileSync('ubasic-test.prg', compile('border C_RED').prg);
-console.log(failures ? `${failures} Ultimate BASIC test(s) failed` : 'all Ultimate BASIC tests passed');
-process.exit(failures ? 1 : 0);
+if (arg) runPart(); else void runParts();

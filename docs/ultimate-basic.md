@@ -69,10 +69,9 @@ words stay free for variables.
 | `gosub name` … `return` | subroutine |
 | `procedure name(a, b)` … `end procedure` | named routine, no result; call as `name 1, 2` or `call name(1, 2)` |
 | `function name(a, b)` … `return value` … `end function` | named routine that gives a result: `d = distance(x1, y1, x2, y2)` (see section 5) |
-| `end` / `stop` | end the program / pause into the debugger |
-| `include "file.ub"` | pull in a file from outside the project |
+| `end` / `stop` | end the program (to pause in the debugger: `breakpoint`) |
 | `code at $C000` | first line only: where the machine code goes (see section 14) |
-| `asm` … `end asm` | inline 6502 assembly |
+| `asm` … `end asm` | inline 6502 assembly; variables, lists, constants, labels and procedures work as names |
 
 ### Variables, data and maths
 | Command | Meaning |
@@ -80,10 +79,14 @@ words stay free for variables.
 | `x = 5` | no declaring needed; whole numbers −32768…32767 by default |
 | `name$ = "text"` | text: names ending in `$` (up to 80 characters); no types to declare |
 | `const speed = 3` | fixed value |
-| `dim map(40, 25)` | arrays |
-| `data`, `read`, `restore` | value lists |
+| `dim map(40, 25)` | arrays (several on one line: `dim a(5), b(5)`) |
+| `data`, `read`, `restore [label]`, `data left` | value lists (numbers and texts) |
+| `increase x by 5`, `decrease x`, `swap a, b` | change variables or list places |
 | `+ - * / mod`, `and or xor not`, `<< >>` | operators |
-| `abs sgn min max hi lo sqr sin cos` | maths functions |
+| `abs sgn min max hi lo sqr` | maths functions |
+| `sin(angle[, size])`, `cos(…)` | degrees; -size to size (100 unless said) |
+| `distance(x1, y1, x2, y2)`, `limit(n, low, high)` | how far apart; kept between two numbers |
+| `digits$(n, width)`, `repeat$(t$, n)` | zeros in front; the same text over and over |
 | `len left$ right$ mid$ instr str$ val chr$ asc`, `+` joins, `= <> < >` compare | text functions |
 
 ### Random numbers
@@ -93,7 +96,7 @@ words stay free for variables.
 | `random(a, b)` | a to b, both included: `random(1, 6)` |
 | `choose(a, b, c, …)` | one of the values at random; numbers, colours, text, variables |
 | `chance(25)` | true 25 % of the time |
-| `shuffle list` | mix up an array |
+| `shuffle list [from a to b]` | mix up an array (it starts at 0) |
 | `random seed 1234` | same sequence every run (levels, testing) |
 | `s = random seed` | read the current seed (level codes) |
 | `randomize` | unpredictable seed; mixes in the moment of the player's first key/fire press, because an emulator starts on the same cycle every run |
@@ -110,7 +113,7 @@ A small 16-bit generator, a few cycles per number.
 | `while cond` … `end while` | loop while true |
 | `forever` … `end forever` | endless (game loops) |
 | `exit` / `continue` | leave the loop / next round |
-| `select x` … `case 1, 2` … `case else` … `end select` | pick a case |
+| `select x` … `case 1, 2` … `case 5 to 9` … `case else` … `end select` | pick a case (numbers or text) |
 
 ### Screen and text
 | Command | Meaning |
@@ -119,12 +122,12 @@ A small 16-bit generator, a few cycles per number.
 | `background n` (= `background(0)`) | background colour ($D021) |
 | `background(1..3) = n` | extra background colours ($D022–$D024) |
 | `cls` | clear screen |
-| `print …` / `print at x, y, …` | text |
+| `print …` / `print at x, y, …` / `print centre row, …` | text |
 | `ink n` | text colour |
 | `reverse on/off` | reversed text |
 | `char(x, y) = code` / `charcolour(x, y) = c`, `char(x, y)` / `charcolour(x, y)` | write/read a screen cell / its colour (-1 off the screen) |
 | `fill x, y, w, h, char, colour` | fill an area |
-| `charset upper/lower` | character set (`charset at addr`: with `include charset`, 6c) |
+| `charset upper/lower` | character set; with `lower` in the program, texts keep their capitals and small letters (`charset at addr`: with `include charset`, 6c) |
 | `screen on/off` | blanking |
 | `screen at $0C00` | the text screen somewhere else ($0400/$0800/$0C00, $2000-$3C00); the code moves out of its way, BASIC gets $0400 back at the end |
 
@@ -133,7 +136,8 @@ A small 16-bit generator, a few cycles per number.
 |---|---|
 | `mode M_TEXT / M_MULTICOLOUR_TEXT / M_EXTENDED / M_BITMAP / M_MULTICOLOUR_BITMAP` | screen mode |
 | `plot`, `unplot`, `line x1, y1 to x2, y2` | pixels, lines |
-| `box`, `filled box`, `circle x, y, r`, `pen n` | shapes, drawing colour |
+| `box`, `filled box`, `circle x, y, r`, `filled circle`, `pen n` | shapes, drawing colour |
+| `draw text x, y, … [size n]` | the C64's letters on the bitmap, at any pixel, 1-25 times the size |
 | `bitmap clear`, `point(x, y)`, `unplot x, y`, `filled box` | bitmap helpers (pictures: `include picture`, 6c) |
 
 ### Scrolling and raster
@@ -191,6 +195,7 @@ Fractions use a whole part plus a hidden 1/256 part per sprite. At 50 frames/s,
 | Command | Meaning |
 |---|---|
 | `joy up/down/left/right/fire(p)` | joystick port 1 or 2 |
+| `joy x(p)`, `joy y(p)` | -1, 0 or 1: `x = x + joy x(2)` |
 | `wait fire(p)` | wait for fire (also stirs the random seed) |
 | `key`, `wait key`, `keydown(K_SPACE)` | keyboard |
 | `input "prompt"; v` | type a value |
@@ -225,9 +230,9 @@ are ignored. See example 34 for a six-voice chord and a filter sweep.
 | Command | Meaning |
 |---|---|
 | `wait 0.5 seconds`, `timer`, `reset timer` | timing |
-| `peek`, `poke`, `peekw`, `pokew` | raw memory |
+| `peek`, `poke`, `peekw`, `pokew` | raw memory (`w`: two bytes) |
 | `copy a to b length n`, `fill memory at a length n with v` | block moves |
-| `vic bank n`, `sys addr`, `memory free` | misc |
+| `sys addr` | call machine code (bytes free: the editor's memory bar) |
 
 ### Disk
 `load "x" [to addr]`, `save "x" from addr length n` (replaces), `directory`, `file exists("x")`,
@@ -272,12 +277,13 @@ if distance(px, py, ex, ey) < 12 then explode 1
 - **Local by default.** Variables first set inside a function belong to it;
   `shared score` uses the program-wide one.
 - **Optional parameters** with defaults: `procedure flash(n, times = 3)`.
-- **Several results** through `byref`: `procedure get_pos(n, byref x, byref y)`.
+- **Several results** through `byref`: `procedure get_pos(n, byref x, byref y)`. The values are
+  copied in, and back to the caller's variables (or list places) when the procedure ends.
+  Procedures only: a function has its `return`.
 - Functions can be passed to `on raster … call` and used from any script in
   the project.
 - Locals live in fixed memory per function (fast on a 6510), so a function
-  can't call itself unless marked `recursive` (which uses a small software
-  stack).
+  can't call itself (the compiler says so). A `recursive` mark is an idea for later.
 
 ## 6. Projects and scripts
 
@@ -639,3 +645,19 @@ loader at $080D copies it there and calls it.
 
 A program whose code or variables run past $9FFF switches BASIC off by itself
 (with the same warning); past $CFFF it is too big.
+- Vetting, December 2026 (0.4.42): every command promised in section 4 was tried against the
+  compiler, about 3000 random sums were compared with the right answers, and the gaps were filled.
+  - New: `data/read/restore/data left`, `shuffle`, `swap`, `increase/decrease`, `sqr`, `sin`, `cos`,
+    `distance`, `limit`, `digits$`, `repeat$`, `pokew`, `byref`, `asm … end asm`, `stop`,
+    `wait 0.5 seconds`, `print centre`, `case 5 to 9`, `select` with text, several lists in one
+    `dim`, `filled circle`, `draw text`, `joy x/y`. Examples 36-39.
+  - The new words give way to a program's own names: a program with its own `distance` function,
+    `swap` procedure or `data` variable compiles as before (`LATER_FUNCS`, `LATER_WORDS`).
+  - Fixed: a text function used inside its own values (`join$("A", join$("B", "C"))`) lost the
+    first one; `for i = 1 to 32767` never ended; `random(rnd(9), 9)` could leave its range; the
+    bitmap's colours went to $0400 with `screen at`; a `return` with no `gosub` left the frame
+    interrupt running after the program; fixed shifts of 16 or more; capitals showed as small
+    letters with `charset lower`.
+  - Faster: `fill` about 5 times, `filled box` about 5 times (whole bitmap bytes at once, `rt_hspan`),
+    `copy` and `fill memory` a page at a time.
+  - `node dist/tests/ubasic.js` runs its parts side by side (`--part "name"` runs one).

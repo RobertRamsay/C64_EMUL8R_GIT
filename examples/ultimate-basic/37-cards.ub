@@ -1,0 +1,73 @@
+// 37 CARDS: data, read, shuffle, swap, case 1 to 5, print centre, digits$
+//
+//   data 1, 2, "THREE"     values kept in the program
+//   read a, name$          takes the next ones (numbers into a, text into a$ names)
+//   restore                starts again from the first (restore name: from a label)
+//   data left              true while there's more to read
+//   shuffle list           mixes up a list; "from 1 to 52" for part of it
+//   swap a, b              each gets the other's value
+//   increase x by 5        x = x + 5 (decrease takes away; without "by": 1)
+//   case 1 to 5            any value from 1 to 5; select works with text too
+//   print centre row, ...  prints in the middle of a row
+//   digits$(n, 6)          a number with zeros in front: 000042
+
+dim suit$(3), colour(3)
+dim deck(52)
+
+for i = 0 to 3
+  read suit$(i), colour(i)
+next
+
+for i = 1 to 52
+  deck(i) = i - 1
+next
+
+border C_GREEN
+background C_GREEN
+ink C_WHITE
+cls
+print centre 1, "HIGHEST CARD WINS"
+
+shuffle deck from 1 to 52
+total = 0
+wins = 0
+
+for round = 1 to 5
+  mine = deck(round * 2 - 1)
+  yours = deck(round * 2)
+  row = 2 + round * 3
+  show_card 3, row, mine
+  show_card 22, row, yours
+  // 2 is the lowest card and the ace the highest
+  if yours mod 13 > mine mod 13 then
+    increase wins
+    increase total by (yours mod 13 - mine mod 13) * 10
+  end if
+  wait 0.3 seconds
+next
+
+ink C_YELLOW
+print centre 21, "YOU WIN "; wins; " OF 5   SCORE "; digits$(total, 6)
+print centre 23, "PRESS A KEY"
+wait key
+
+data "SPADES", C_BLACK, "HEARTS", C_RED, "CLUBS", C_BLACK, "DIAMONDS", C_RED
+
+procedure show_card(x, y, card)
+  shared suit$, colour
+  ink colour(card / 13)
+  n = card mod 13 + 2
+  select n
+    case 2 to 10
+      name$ = str$(n)
+    case 11
+      name$ = "JACK"
+    case 12
+      name$ = "QUEEN"
+    case 13
+      name$ = "KING"
+    case else
+      name$ = "ACE"
+  end select
+  print at x, y, name$ + " OF " + suit$(card / 13)
+end procedure

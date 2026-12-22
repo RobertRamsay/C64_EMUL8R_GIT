@@ -1,0 +1,43 @@
+// 36 CURVES: sin, cos, sqr, distance, filled circle and draw text
+//
+//   sin(angle)         -100 to 100, with the angle in degrees (any number)
+//   sin(angle, size)   -size to size: ready to use as pixels
+//   cos(angle, size)   the same, a quarter turn further on
+//   sqr(n)             the square root, rounded down
+//   distance(x1, y1, x2, y2)   how far apart two places are
+//   filled circle x, y, r      a solid circle
+//   draw text x, y, "HI" [size n]   text on the bitmap, up to 25 times as big
+
+border C_BLACK
+background C_BLACK
+pen C_WHITE
+mode M_BITMAP
+
+pen C_YELLOW
+draw text 64, 4, "CURVES" size 4
+
+// a sun, with planets round it: cos gives x and sin gives y
+pen C_ORANGE
+filled circle 80, 120, 22
+for a = 0 to 359 step 45
+  pen 2 + a / 45
+  filled circle 80 + cos(a, 55), 120 + sin(a, 55), 7
+next
+
+// a wave across the right half
+pen C_LIGHT_BLUE
+for x = 0 to 143
+  plot 168 + x, 90 + sin(x * 5, 28)
+next
+
+// rings of dots: distance says which places are inside the circle
+pen C_LIGHT_GREEN
+for y = 0 to 40 step 4
+  for x = 0 to 140 step 4
+    if distance(x, y, 70, 20) < 21 then plot 168 + x, 138 + y
+  next
+next
+
+pen C_WHITE
+draw text 168, 188, "SQR(144) = "; sqr(144)
+wait key

@@ -168,10 +168,10 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
       a.op('LDA', 'abs', 0xd021); a.op('AND', 'imm', 15); a.op('STA', 'zp', T4);
       a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('ASL', 'acc'); a.op('ORA', 'zp', T4);
       a.label(fill);
-      // the 1000 screen bytes only: $07F8-$07FF are the sprite pointers
+      // the 1000 screen bytes only: the sprite pointers follow them
       a.op('LDX', 'imm', 250);
       a.label(l2);
-      a.op('STA', 'abx', 0x03ff); a.op('STA', 'abx', 0x04f9); a.op('STA', 'abx', 0x05f3); a.op('STA', 'abx', 0x06ed);
+      for (const o of [0, 250, 500, 750]) a.op('STA', 'abx', a.screen - 1 + o);
       a.op('DEX'); a.op('BNE', 'rel', l2);
       a.op('LDA', 'abs', 'rt_gmode'); a.op('CMP', 'imm', 4); a.op('BNE', 'rel', done);
       a.op('LDA', 'zp', T4); a.op('LDX', 'imm', 250);
@@ -188,7 +188,8 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
    */
   plot: {
     deps: ['rows'], emit: (a) => {
-      a.bss(AV, 12); a.bss('rt_pmode', 1); a.bss('rt_pen', 1); a.bss('rt_gmode', 1);
+      // rt_wide: $FF makes it the whole bitmap byte (hspan), 0 one pixel
+      a.bss(AV, 12); a.bss('rt_pmode', 1); a.bss('rt_pen', 1); a.bss('rt_gmode', 1); a.bss('rt_wide', 1);
       const out = a.fresh(), hx = a.fresh(), ok = a.fresh(), hires = a.fresh(), hset = a.fresh(), hclr = a.fresh(), z = a.fresh();
       const mset = a.fresh(), z2 = a.fresh(), v1 = a.fresh(), v2 = a.fresh(), v3 = a.fresh(), take1 = a.fresh(), take2 = a.fresh(), put0 = a.fresh(), put = a.fresh();
       a.op('LDA', 'abs', av(3)); a.op('BNE', 'rel', out);
@@ -215,7 +216,7 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
       a.op('JMP', 'abs', 'rt_mcplot');
       a.label(out); a.op('LDA', 'imm', 0); a.op('TAX'); a.op('RTS');
       a.label(hires);
-      a.op('LDA', 'abs', av(0)); a.op('AND', 'imm', 7); a.op('TAX'); a.op('LDA', 'abx', 'rt_bits');
+      a.op('LDA', 'abs', av(0)); a.op('AND', 'imm', 7); a.op('TAX'); a.op('LDA', 'abx', 'rt_bits'); a.op('ORA', 'abs', 'rt_wide');
       a.op('LDY', 'abs', 'rt_pmode'); a.op('BEQ', 'rel', hset); a.op('CPY', 'imm', 1); a.op('BEQ', 'rel', hclr);
       a.op('LDY', 'imm', 0); a.op('AND', 'izy', PTR); a.op('BEQ', 'rel', z); a.op('LDA', 'imm', 1); a.label(z); a.op('LDX', 'imm', 0); a.op('RTS');
       a.label(hclr); a.op('EOR', 'imm', 0xff); a.op('LDY', 'imm', 0); a.op('AND', 'izy', PTR); a.op('STA', 'izy', PTR); a.op('RTS');
@@ -229,7 +230,7 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
       // multicolour: bits 01 = screen top 4 bits, 10 = screen bottom 4 bits, 11 = colour RAM, 00 = background
       a.label('rt_mcplot');
       a.op('LDA', 'abs', av(0)); a.op('AND', 'imm', 6); a.op('LSR', 'acc'); a.op('TAX');
-      a.op('LDA', 'abx', 'rt_mcmask'); a.op('STA', 'zp', T4);
+      a.op('LDA', 'abx', 'rt_mcmask'); a.op('ORA', 'abs', 'rt_wide'); a.op('STA', 'zp', T4);
       a.op('LDY', 'abs', 'rt_pmode'); a.op('CPY', 'imm', 2); a.op('BNE', 'rel', mset);
       a.op('LDY', 'imm', 0); a.op('LDA', 'izy', PTR); a.op('AND', 'zp', T4); a.op('BEQ', 'rel', z2); a.op('LDA', 'imm', 1); a.label(z2); a.op('LDX', 'imm', 0); a.op('RTS');
       a.label(mset);
@@ -268,6 +269,238 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
     },
   },
 
+  /** a row of pixels from rt_av to rt_av+2 (0-319, left to right) at y rt_av+4, whole bytes at a time where it can */
+  hspan: {
+    deps: ['plot'], emit: (a) => {
+      const h = (off: number) => ({ l: 'rt_hs', off });
+      a.bss(AV, 12); a.bss('rt_hs', 8); a.bss('rt_wide', 1); a.bss('rt_pmode', 1); a.bss('rt_gmode', 1);
+      const cp = a.fresh(), hi = a.fresh(), l = a.fresh(), one = a.fresh(), go = a.fresh(), d = a.fresh();
+      a.op('LDX', 'imm', 5);
+      a.label(cp);
+      a.op('LDA', 'abx', AV);
+      a.op('STA', 'abx', 'rt_hs');
+      a.op('DEX');
+      a.op('BPL', 'rel', cp);
+      a.op('LDA', 'imm', 0);
+      a.op('STA', 'abs', 'rt_pmode');
+      a.op('LDX', 'imm', 7);
+      a.op('LDA', 'abs', 'rt_gmode');
+      a.op('CMP', 'imm', 4);
+      a.op('BNE', 'rel', hi);
+      a.op('LDX', 'imm', 3);
+      a.label(hi);
+      a.op('STX', 'abs', h(6));
+      a.label(l);
+      a.op('LDA', 'abs', h(0));
+      a.op('STA', 'abs', av(0));
+      a.op('LDA', 'abs', h(1));
+      a.op('STA', 'abs', av(1));
+      a.op('LDA', 'abs', h(4));
+      a.op('STA', 'abs', av(2));
+      a.op('LDA', 'abs', h(5));
+      a.op('STA', 'abs', av(3));
+      a.op('LDA', 'abs', h(0));
+      a.op('AND', 'abs', h(6));
+      a.op('BNE', 'rel', one);
+      a.op('CLC');
+      a.op('LDA', 'abs', h(0));
+      a.op('ADC', 'abs', h(6));
+      a.op('TAX');
+      a.op('LDA', 'abs', h(1));
+      a.op('ADC', 'imm', 0);
+      a.op('STA', 'zp', T0);
+      a.op('STX', 'zp', T0 + 1);
+      a.op('SEC');
+      a.op('LDA', 'abs', h(2));
+      a.op('SBC', 'zp', T0 + 1);
+      a.op('LDA', 'abs', h(3));
+      a.op('SBC', 'zp', T0);
+      a.op('BCC', 'rel', one);
+      a.op('LDA', 'imm', 0xff);
+      a.op('STA', 'abs', 'rt_wide');
+      a.op('LDX', 'abs', h(6));
+      a.op('INX');
+      a.op('BNE', 'rel', go);
+      a.label(one);
+      a.op('LDA', 'imm', 0);
+      a.op('STA', 'abs', 'rt_wide');
+      a.op('LDX', 'imm', 1);
+      a.label(go);
+      a.op('STX', 'abs', h(7));
+      a.op('JSR', 'abs', 'rt_plot');
+      a.op('CLC');
+      a.op('LDA', 'abs', h(0));
+      a.op('ADC', 'abs', h(7));
+      a.op('STA', 'abs', h(0));
+      a.op('BCC', 'rel', d);
+      a.op('INC', 'abs', h(1));
+      a.label(d);
+      a.op('SEC');
+      a.op('LDA', 'abs', h(2));
+      a.op('SBC', 'abs', h(0));
+      a.op('LDA', 'abs', h(3));
+      a.op('SBC', 'abs', h(1));
+      a.op('BCS', 'rel', l);
+      a.op('LDA', 'imm', 0);
+      a.op('STA', 'abs', 'rt_wide');
+      a.op('RTS');
+    },
+  },
+
+  /** the text at T1 on the bitmap at rt_av, rt_av+2, letters rt_av+4 times their size */
+  dtext: {
+    deps: ['plot'], emit: (a) => {
+      const d = (off: number) => ({ l: 'rt_dt', off });
+      a.bss(AV, 12); a.bss('rt_dt', 24); a.bss('rt_pmode', 1);
+      // rt_dt: 0 x, 2 y, 4 size, 5 text address, 7 length, 8 letter, 9 row, 10 bits, 11 columns left, 12 x now, 14 across, 15 down, 16 the letter's 8 rows
+      const s1 = a.fresh(), next = a.fresh(), more = a.fresh(), row = a.fresh(), sy = a.fresh(), col = a.fresh(), sx = a.fresh(), skip = a.fresh(), n1 = a.fresh(), n2 = a.fresh(), n3 = a.fresh(), n4 = a.fresh(), n5 = a.fresh(), c1 = a.fresh(), c2 = a.fresh(), ro = a.fresh(), copy = a.fresh(), end = a.fresh(), ny = a.fresh();
+      a.op('LDX', 'imm', 4);
+      a.label(c1);
+      a.op('LDA', 'abx', AV);
+      a.op('STA', 'abx', 'rt_dt');
+      a.op('DEX');
+      a.op('BPL', 'rel', c1);
+      a.op('LDA', 'abs', d(4));
+      a.op('BNE', 'rel', s1);
+      a.op('INC', 'abs', d(4));
+      a.label(s1);
+      a.op('LDA', 'zp', T1);
+      a.op('STA', 'abs', d(5));
+      a.op('LDA', 'zp', T1 + 1);
+      a.op('STA', 'abs', d(6));
+      a.op('LDY', 'imm', 0);
+      a.op('LDA', 'izy', T1);
+      a.op('STA', 'abs', d(7));
+      a.op('STY', 'abs', d(8));
+      a.op('STY', 'abs', 'rt_pmode');
+      a.label(next);
+      a.op('LDY', 'abs', d(8));
+      a.op('CPY', 'abs', d(7));
+      a.op('BNE', 'rel', more);
+      a.label(end);
+      a.op('RTS');
+      a.label(more);
+      a.op('INY');
+      a.op('STY', 'abs', d(8));
+      a.op('LDA', 'abs', d(5));
+      a.op('STA', 'zp', T1);
+      a.op('LDA', 'abs', d(6));
+      a.op('STA', 'zp', T1 + 1);
+      a.op('LDA', 'izy', T1);
+      a.op('CMP', 'imm', 0x40);
+      a.op('BCC', 'rel', c2);
+      a.op('CMP', 'imm', 0x60);
+      a.op('BCS', 'rel', n1);
+      a.op('AND', 'imm', 0x1f);
+      a.op('BPL', 'rel', c2);
+      a.label(n1);
+      a.op('CMP', 'imm', 0x80);
+      a.op('BCS', 'rel', n2);
+      a.op('AND', 'imm', 0x5f);
+      a.op('BPL', 'rel', c2);
+      a.label(n2);
+      a.op('CMP', 'imm', 0xc0);
+      a.op('AND', 'imm', 0x7f);
+      a.op('BCC', 'rel', n3);
+      a.op('AND', 'imm', 0x3f);
+      a.label(n3);
+      a.op('ORA', 'imm', 0x40);
+      a.label(c2);
+      a.op('STA', 'zp', T0);
+      a.op('LDA', 'imm', 0);
+      a.op('STA', 'zp', T0 + 1);
+      a.op('LDX', 'imm', 3);
+      a.label(copy);
+      a.op('ASL', 'zp', T0);
+      a.op('ROL', 'zp', T0 + 1);
+      a.op('DEX');
+      a.op('BNE', 'rel', copy);
+      a.op('LDA', 'zp', T0 + 1);
+      a.op('ORA', 'imm', 0xd0);
+      a.op('STA', 'zp', T0 + 1);
+      a.op('PHP');
+      a.op('SEI');
+      a.op('LDA', 'zp', 0x01);
+      a.op('PHA');
+      a.op('AND', 'imm', 0xfb);
+      a.op('STA', 'zp', 0x01);
+      a.op('LDY', 'imm', 7);
+      a.label(ro);
+      a.op('LDA', 'izy', T0);
+      a.op('STA', 'aby', d(16));
+      a.op('DEY');
+      a.op('BPL', 'rel', ro);
+      a.op('PLA');
+      a.op('STA', 'zp', 0x01);
+      a.op('PLP');
+      a.op('LDA', 'abs', d(2));
+      a.op('STA', 'abs', av(2));
+      a.op('PHA');
+      a.op('LDA', 'abs', d(3));
+      a.op('PHA');
+      a.op('LDA', 'imm', 0);
+      a.op('STA', 'abs', d(9));
+      a.label(row);
+      a.op('LDA', 'abs', d(4));
+      a.op('STA', 'abs', d(15));
+      a.label(sy);
+      a.op('LDX', 'abs', d(9));
+      a.op('LDA', 'abx', d(16));
+      a.op('BEQ', 'rel', ny);
+      a.op('STA', 'abs', d(10));
+      a.op('LDA', 'imm', 8);
+      a.op('STA', 'abs', d(11));
+      a.op('LDA', 'abs', d(0));
+      a.op('STA', 'abs', d(12));
+      a.op('LDA', 'abs', d(1));
+      a.op('STA', 'abs', d(13));
+      a.label(col);
+      a.op('LDA', 'abs', d(4));
+      a.op('STA', 'abs', d(14));
+      a.label(sx);
+      a.op('BIT', 'abs', d(10));
+      a.op('BPL', 'rel', skip);
+      a.op('LDA', 'abs', d(12));
+      a.op('STA', 'abs', av(0));
+      a.op('LDA', 'abs', d(13));
+      a.op('STA', 'abs', av(1));
+      a.op('LDA', 'abs', d(2));
+      a.op('STA', 'abs', av(2));
+      a.op('LDA', 'abs', d(3));
+      a.op('STA', 'abs', av(3));
+      a.op('JSR', 'abs', 'rt_plot');
+      a.label(skip);
+      a.op('INC', 'abs', d(12));
+      a.op('BNE', 'rel', n4);
+      a.op('INC', 'abs', d(13));
+      a.label(n4);
+      a.op('DEC', 'abs', d(14));
+      a.op('BNE', 'rel', sx);
+      a.op('ASL', 'abs', d(10));
+      a.op('DEC', 'abs', d(11));
+      a.op('BNE', 'rel', col);
+      a.label(ny);
+      a.op('INC', 'abs', d(2));
+      a.op('BNE', 'rel', n5);
+      a.op('INC', 'abs', d(3));
+      a.label(n5);
+      a.op('DEC', 'abs', d(15));
+      a.op('BNE', 'rel', sy);
+      a.op('INC', 'abs', d(9));
+      a.op('LDA', 'abs', d(9));
+      a.op('CMP', 'imm', 8);
+      a.op('BNE', 'rel', row);
+      a.op('PLA');
+      a.op('STA', 'abs', d(3));
+      a.op('PLA');
+      a.op('STA', 'abs', d(2));
+      a.op('LDX', 'imm', 8);
+      const adv = a.fresh(), nc = a.fresh();
+      a.label(adv); a.op('CLC'); a.op('LDA', 'abs', d(0)); a.op('ADC', 'abs', d(4)); a.op('STA', 'abs', d(0)); a.op('BCC', 'rel', nc); a.op('INC', 'abs', d(1)); a.label(nc);
+      a.op('DEX'); a.op('BNE', 'rel', adv); a.op('JMP', 'abs', next);
+    },
+  },
+
   /** wait until the beam reaches line A/X (0-311; past the last line: no wait) */
   wraster: {
     deps: [], emit: (a) => {
@@ -281,36 +514,79 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
     },
   },
 
+  // destination above the source: from the end down
   /** copy rt_av+4/5 bytes from rt_av to rt_av+2 (overlapping is fine) */
   copy: {
     deps: [], emit: (a) => {
       a.bss(AV, 12);
-      const done = a.fresh(), bwd = a.fresh(), fl = a.fresh(), f1 = a.fresh(), f2 = a.fresh(), f3 = a.fresh(), bl = a.fresh(), b1 = a.fresh(), b2 = a.fresh(), b3 = a.fresh();
-      a.op('LDA', 'abs', av(4)); a.op('ORA', 'abs', av(5)); a.op('BEQ', 'rel', done);
-      // destination above the source: copy from the end down
-      a.op('LDA', 'abs', av(0)); a.op('CMP', 'abs', av(2)); a.op('LDA', 'abs', av(1)); a.op('SBC', 'abs', av(3)); a.op('BCC', 'rel', bwd);
-      a.op('LDA', 'abs', av(0)); a.op('STA', 'zp', PTR); a.op('LDA', 'abs', av(1)); a.op('STA', 'zp', PTR + 1);
-      a.op('LDA', 'abs', av(2)); a.op('STA', 'zp', T2); a.op('LDA', 'abs', av(3)); a.op('STA', 'zp', T2 + 1);
+      const bwd = a.fresh(), fpl = a.fresh(), fr = a.fresh(), frl = a.fresh(), done = a.fresh(), bp = a.fresh(), bpl = a.fresh(), br = a.fresh();
+      a.op('LDA', 'abs', av(0));
+      a.op('STA', 'zp', PTR);
+      a.op('LDA', 'abs', av(2));
+      a.op('STA', 'zp', T2);
+      a.op('LDA', 'abs', av(0));
+      a.op('CMP', 'abs', av(2));
+      a.op('LDA', 'abs', av(1));
+      a.op('SBC', 'abs', av(3));
+      a.op('BCC', 'rel', bwd);
+      a.op('LDA', 'abs', av(1));
+      a.op('STA', 'zp', PTR + 1);
+      a.op('LDA', 'abs', av(3));
+      a.op('STA', 'zp', T2 + 1);
       a.op('LDY', 'imm', 0);
-      a.label(fl);
-      a.op('LDA', 'izy', PTR); a.op('STA', 'izy', T2);
-      a.op('INC', 'zp', PTR); a.op('BNE', 'rel', f1); a.op('INC', 'zp', PTR + 1); a.label(f1);
-      a.op('INC', 'zp', T2); a.op('BNE', 'rel', f2); a.op('INC', 'zp', T2 + 1); a.label(f2);
-      a.op('LDA', 'abs', av(4)); a.op('BNE', 'rel', f3); a.op('DEC', 'abs', av(5)); a.label(f3); a.op('DEC', 'abs', av(4));
-      a.op('LDA', 'abs', av(4)); a.op('ORA', 'abs', av(5)); a.op('BNE', 'rel', fl);
-      a.label(done); a.op('RTS');
-      a.label(bwd);
-      // PTR = source + length - 1, T2 = destination + length - 1
-      a.op('CLC'); a.op('LDA', 'abs', av(0)); a.op('ADC', 'abs', av(4)); a.op('STA', 'zp', PTR); a.op('LDA', 'abs', av(1)); a.op('ADC', 'abs', av(5)); a.op('STA', 'zp', PTR + 1);
-      a.op('CLC'); a.op('LDA', 'abs', av(2)); a.op('ADC', 'abs', av(4)); a.op('STA', 'zp', T2); a.op('LDA', 'abs', av(3)); a.op('ADC', 'abs', av(5)); a.op('STA', 'zp', T2 + 1);
-      a.op('LDY', 'imm', 0);
-      a.label(bl);
-      a.op('LDA', 'zp', PTR); a.op('BNE', 'rel', b1); a.op('DEC', 'zp', PTR + 1); a.label(b1); a.op('DEC', 'zp', PTR);
-      a.op('LDA', 'zp', T2); a.op('BNE', 'rel', b2); a.op('DEC', 'zp', T2 + 1); a.label(b2); a.op('DEC', 'zp', T2);
-      a.op('LDA', 'izy', PTR); a.op('STA', 'izy', T2);
-      a.op('LDA', 'abs', av(4)); a.op('BNE', 'rel', b3); a.op('DEC', 'abs', av(5)); a.label(b3); a.op('DEC', 'abs', av(4));
-      a.op('LDA', 'abs', av(4)); a.op('ORA', 'abs', av(5)); a.op('BNE', 'rel', bl);
+      a.op('LDX', 'abs', av(5));
+      a.op('BEQ', 'rel', fr);
+      a.label(fpl);
+      a.op('LDA', 'izy', PTR);
+      a.op('STA', 'izy', T2);
+      a.op('INY');
+      a.op('BNE', 'rel', fpl);
+      a.op('INC', 'zp', PTR + 1);
+      a.op('INC', 'zp', T2 + 1);
+      a.op('DEX');
+      a.op('BNE', 'rel', fpl);
+      a.label(fr);
+      a.op('LDX', 'abs', av(4));
+      a.op('BEQ', 'rel', done);
+      a.label(frl);
+      a.op('LDA', 'izy', PTR);
+      a.op('STA', 'izy', T2);
+      a.op('INY');
+      a.op('DEX');
+      a.op('BNE', 'rel', frl);
+      a.label(done);
       a.op('RTS');
+      a.label(bwd);
+      a.op('CLC');
+      a.op('LDA', 'abs', av(1));
+      a.op('ADC', 'abs', av(5));
+      a.op('STA', 'zp', PTR + 1);
+      a.op('CLC');
+      a.op('LDA', 'abs', av(3));
+      a.op('ADC', 'abs', av(5));
+      a.op('STA', 'zp', T2 + 1);
+      a.op('LDX', 'abs', av(5));
+      a.op('LDY', 'abs', av(4));
+      a.op('BEQ', 'rel', bp);
+      a.label(br);
+      a.op('DEY');
+      a.op('LDA', 'izy', PTR);
+      a.op('STA', 'izy', T2);
+      a.op('TYA');
+      a.op('BNE', 'rel', br);
+      a.label(bp);
+      a.op('TXA');
+      a.op('BEQ', 'rel', done);
+      a.op('DEC', 'zp', PTR + 1);
+      a.op('DEC', 'zp', T2 + 1);
+      a.op('DEX');
+      a.label(bpl);
+      a.op('DEY');
+      a.op('LDA', 'izy', PTR);
+      a.op('STA', 'izy', T2);
+      a.op('TYA');
+      a.op('BNE', 'rel', bpl);
+      a.op('BEQ', 'rel', bp);
     },
   },
 
@@ -318,16 +594,33 @@ export const GFX_ROUTINES: Record<string, RoutineDef> = {
   fillmem: {
     deps: [], emit: (a) => {
       a.bss(AV, 12);
-      const l = a.fresh(), s1 = a.fresh(), s2 = a.fresh(), done = a.fresh();
-      a.op('LDA', 'abs', av(0)); a.op('STA', 'zp', PTR); a.op('LDA', 'abs', av(1)); a.op('STA', 'zp', PTR + 1);
+      const p = a.fresh(), r = a.fresh(), l = a.fresh(), done = a.fresh();
+      a.op('LDA', 'abs', av(0));
+      a.op('STA', 'zp', PTR);
+      a.op('LDA', 'abs', av(1));
+      a.op('STA', 'zp', PTR + 1);
       a.op('LDY', 'imm', 0);
+      a.op('LDX', 'abs', av(3));
+      a.op('BEQ', 'rel', r);
+      a.op('LDA', 'abs', av(4));
+      a.label(p);
+      a.op('STA', 'izy', PTR);
+      a.op('INY');
+      a.op('BNE', 'rel', p);
+      a.op('INC', 'zp', PTR + 1);
+      a.op('DEX');
+      a.op('BNE', 'rel', p);
+      a.label(r);
+      a.op('LDX', 'abs', av(2));
+      a.op('BEQ', 'rel', done);
+      a.op('LDA', 'abs', av(4));
       a.label(l);
-      a.op('LDA', 'abs', av(2)); a.op('ORA', 'abs', av(3)); a.op('BEQ', 'rel', done);
-      a.op('LDA', 'abs', av(4)); a.op('STA', 'izy', PTR);
-      a.op('INC', 'zp', PTR); a.op('BNE', 'rel', s1); a.op('INC', 'zp', PTR + 1); a.label(s1);
-      a.op('LDA', 'abs', av(2)); a.op('BNE', 'rel', s2); a.op('DEC', 'abs', av(3)); a.label(s2); a.op('DEC', 'abs', av(2));
-      a.op('JMP', 'abs', l);
-      a.label(done); a.op('RTS');
+      a.op('STA', 'izy', PTR);
+      a.op('INY');
+      a.op('DEX');
+      a.op('BNE', 'rel', l);
+      a.label(done);
+      a.op('RTS');
     },
   },
 
@@ -471,5 +764,6 @@ function shiftRows(a: Asm, dir: 'up' | 'down'): void {
 export const GFX_NOTES: Record<string, string> = {
   cellad: 'finds a screen cell', setchar: 'puts a character on the screen', setcolour: 'colours a screen cell', getchar: 'reads a screen cell',
   getcolour: 'reads a cell colour', mode: 'changes the screen mode', blankcol: 'clears a screen column', blankrow: 'clears a screen row', shl: 'shifts the screen left', shr: 'shifts the screen right', shu: 'shifts the screen up', shd: 'shifts the screen down', line: 'draws a line', textreset: 'puts the text screen back', bclear: 'clears the bitmap',
+  hspan: 'draws a row of pixels', dtext: 'writes text on the bitmap',
   plot: 'draws or tests a pixel', wraster: 'waits for a raster line', copy: 'copies memory', fillmem: 'fills memory', sys: 'calls machine code', sysi: 'calls machine code (raster procedures)',
 };

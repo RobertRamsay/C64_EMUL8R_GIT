@@ -83,6 +83,267 @@ const ROUTINES: Record<string, Routine> = {
     },
   },
 
+  /** A/X = the square root of A/X, rounded down (0 for a negative number) */
+  sqr: {
+    deps: ['usqr'], emit: (a) => {
+      const ok = a.fresh();
+      a.op('CPX', 'imm', 0x80);
+      a.op('BCC', 'rel', ok);
+      a.op('LDA', 'imm', 0);
+      a.op('TAX');
+      a.label(ok);
+      a.op('JMP', 'abs', 'rt_usqr');
+    },
+  },
+
+  /** the same for 0-65535 */
+  usqr: {
+    deps: [], emit: (a) => {
+      const l = a.fresh(), t = a.fresh(), no = a.fresh();
+      a.op('STA', 'zp', T1);
+      a.op('STX', 'zp', T1 + 1);
+      a.op('LDA', 'imm', 0);
+      a.op('STA', 'zp', T3);
+      a.op('STA', 'zp', T3 + 1);
+      a.op('STA', 'zp', T0);
+      a.op('LDY', 'imm', 8);
+      a.label(l);
+      a.op('LDX', 'imm', 2);
+      a.label(t);
+      a.op('ASL', 'zp', T1);
+      a.op('ROL', 'zp', T1 + 1);
+      a.op('ROL', 'zp', T3);
+      a.op('ROL', 'zp', T3 + 1);
+      a.op('DEX');
+      a.op('BNE', 'rel', t);
+      a.op('STX', 'zp', T2 + 1);
+      a.op('LDA', 'zp', T0);
+      a.op('ASL', 'acc');
+      a.op('ROL', 'zp', T2 + 1);
+      a.op('ASL', 'acc');
+      a.op('ROL', 'zp', T2 + 1);
+      a.op('ORA', 'imm', 1);
+      a.op('STA', 'zp', T2);
+      a.op('ASL', 'zp', T0);
+      a.op('LDA', 'zp', T3);
+      a.op('SEC');
+      a.op('SBC', 'zp', T2);
+      a.op('TAX');
+      a.op('LDA', 'zp', T3 + 1);
+      a.op('SBC', 'zp', T2 + 1);
+      a.op('BCC', 'rel', no);
+      a.op('STA', 'zp', T3 + 1);
+      a.op('STX', 'zp', T3);
+      a.op('INC', 'zp', T0);
+      a.label(no);
+      a.op('DEY');
+      a.op('BNE', 'rel', l);
+      a.op('LDA', 'zp', T0);
+      a.op('LDX', 'imm', 0);
+      a.op('RTS');
+    },
+  },
+
+  /** A/X = the sine of rt_av (degrees) times rt_av+2 */
+  sin: {
+    deps: ['mod', 'negT1'], emit: (a) => {
+      a.bss('rt_av', 12);
+      const av = (off: number) => ({ l: 'rt_av', off });
+      const pos = a.fresh(), half = a.fresh(), low = a.fresh(), q1 = a.fresh(), top = a.fresh(), sp = a.fresh(), l = a.fresh(), no = a.fresh(), ok = a.fresh(), tab = a.fresh();
+      a.op('LDA', 'abs', av(0));
+      a.op('STA', 'zp', T1);
+      a.op('LDA', 'abs', av(1));
+      a.op('STA', 'zp', T1 + 1);
+      a.op('LDA', 'imm', 360 & 255);
+      a.op('STA', 'zp', T0);
+      a.op('LDA', 'imm', 360 >> 8);
+      a.op('STA', 'zp', T0 + 1);
+      a.op('JSR', 'abs', 'rt_mod');
+      a.op('STA', 'zp', T1);
+      a.op('STX', 'zp', T1 + 1);
+      a.op('CPX', 'imm', 0x80);
+      a.op('BCC', 'rel', pos);
+      a.op('CLC');
+      a.op('ADC', 'imm', 360 & 255);
+      a.op('STA', 'zp', T1);
+      a.op('TXA');
+      a.op('ADC', 'imm', 360 >> 8);
+      a.op('STA', 'zp', T1 + 1);
+      a.label(pos);
+      a.op('LDY', 'imm', 0);
+      a.op('LDA', 'zp', T1 + 1);
+      a.op('BNE', 'rel', half);
+      a.op('LDA', 'zp', T1);
+      a.op('CMP', 'imm', 180);
+      a.op('BCC', 'rel', low);
+      a.label(half);
+      a.op('LDY', 'imm', 0x80);
+      a.op('LDA', 'zp', T1);
+      a.op('SEC');
+      a.op('SBC', 'imm', 180);
+      a.label(low);
+      a.op('CMP', 'imm', 91);
+      a.op('BCC', 'rel', q1);
+      a.op('STA', 'zp', T0);
+      a.op('LDA', 'imm', 180);
+      a.op('SEC');
+      a.op('SBC', 'zp', T0);
+      a.label(q1);
+      a.op('TAX');
+      a.op('TYA');
+      a.op('EOR', 'abs', av(3));
+      a.op('STA', 'zp', T4);
+      a.op('LDA', 'abs', av(2));
+      a.op('STA', 'zp', T1);
+      a.op('LDA', 'abs', av(3));
+      a.op('STA', 'zp', T1 + 1);
+      a.op('BPL', 'rel', sp);
+      a.op('STX', 'zp', T0);
+      a.op('JSR', 'abs', 'rt_negT1');
+      a.op('LDX', 'zp', T0);
+      a.label(sp);
+      // from 87 degrees the table would say 256: that's the size itself
+      a.op('CPX', 'imm', 87);
+      a.op('BCS', 'rel', top);
+      a.op('LDA', 'abx', tab);
+      a.op('STA', 'zp', T0);
+      a.op('LDA', 'imm', 0);
+      a.op('STA', 'zp', T3);
+      a.op('STA', 'zp', T3 + 1);
+      a.op('STA', 'zp', T2);
+      a.op('LDY', 'imm', 8);
+      a.label(l);
+      a.op('ASL', 'zp', T3);
+      a.op('ROL', 'zp', T3 + 1);
+      a.op('ROL', 'zp', T2);
+      a.op('ASL', 'zp', T0);
+      a.op('BCC', 'rel', no);
+      a.op('CLC');
+      a.op('LDA', 'zp', T3);
+      a.op('ADC', 'zp', T1);
+      a.op('STA', 'zp', T3);
+      a.op('LDA', 'zp', T3 + 1);
+      a.op('ADC', 'zp', T1 + 1);
+      a.op('STA', 'zp', T3 + 1);
+      a.op('BCC', 'rel', no);
+      a.op('INC', 'zp', T2);
+      a.label(no);
+      a.op('DEY');
+      a.op('BNE', 'rel', l);
+      a.op('LDA', 'zp', T3);
+      a.op('ASL', 'acc');
+      a.op('LDA', 'zp', T3 + 1);
+      a.op('ADC', 'imm', 0);
+      a.op('STA', 'zp', T1);
+      a.op('LDA', 'zp', T2);
+      a.op('ADC', 'imm', 0);
+      a.op('STA', 'zp', T1 + 1);
+      a.label(top);
+      a.op('LDA', 'zp', T4);
+      a.op('BPL', 'rel', ok);
+      a.op('JSR', 'abs', 'rt_negT1');
+      a.label(ok);
+      a.op('LDA', 'zp', T1);
+      a.op('LDX', 'zp', T1 + 1);
+      a.op('RTS');
+      a.label(tab);
+      a.bytes(...Array.from({ length: 87 }, (_, d) => Math.round(Math.sin(d * Math.PI / 180) * 256)));
+    },
+  },
+
+  /** A/X = the next data value (0 when it is text, or there is no more) */
+  rdnum: {
+    deps: ['dskip'], emit: (a) => {
+      a.bss('rt_dptr', 2);
+      a.bss('rt_dval', 2);
+      const z = a.fresh();
+      a.op('JSR', 'abs', 'rt_dskip');
+      a.op('CMP', 'imm', 0xff);
+      a.op('BNE', 'rel', z);
+      a.op('LDA', 'abs', 'rt_dval');
+      a.op('LDX', 'abs', { l: 'rt_dval', off: 1 });
+      a.op('RTS');
+      a.label(z);
+      a.op('LDA', 'imm', 0);
+      a.op('TAX');
+      a.op('RTS');
+    },
+  },
+
+  /** (T0) = the next data text (empty when it is a number, or there is no more) */
+  rdtext: {
+    deps: ['dskip', 'tcopy'], emit: (a) => {
+      a.bss('rt_dptr', 2);
+      const z = a.fresh();
+      a.op('JSR', 'abs', 'rt_dskip');
+      a.op('CMP', 'imm', 0xfe);
+      a.op('BCS', 'rel', z);
+      a.op('JMP', 'abs', 'rt_tcopy');
+      a.label(z);
+      a.op('LDA', 'imm', 0);
+      a.op('TAY');
+      a.op('STA', 'izy', T0);
+      a.op('RTS');
+    },
+  },
+
+  /** step over the next data item: A = its kind ($FF number, in rt_dval; $FE the end; else text, at T1) */
+  dskip: {
+    deps: [], emit: (a) => {
+      a.bss('rt_dptr', 2);
+      a.bss('rt_dval', 2);
+      const text = a.fresh(), add = a.fresh(), d = a.fresh();
+      a.op('LDA', 'abs', 'rt_dptr');
+      a.op('STA', 'zp', T1);
+      a.op('LDA', 'abs', { l: 'rt_dptr', off: 1 });
+      a.op('STA', 'zp', T1 + 1);
+      a.op('LDY', 'imm', 0);
+      a.op('LDA', 'izy', T1);
+      a.op('CMP', 'imm', 0xfe);
+      a.op('BEQ', 'rel', d);
+      a.op('BCC', 'rel', text);
+      a.op('INY');
+      a.op('LDA', 'izy', T1);
+      a.op('STA', 'abs', 'rt_dval');
+      a.op('INY');
+      a.op('LDA', 'izy', T1);
+      a.op('STA', 'abs', { l: 'rt_dval', off: 1 });
+      a.op('LDA', 'imm', 2);
+      a.label(text);
+      a.op('SEC');
+      a.op('ADC', 'abs', 'rt_dptr');
+      a.op('STA', 'abs', 'rt_dptr');
+      a.op('BCC', 'rel', add);
+      a.op('INC', 'abs', { l: 'rt_dptr', off: 1 });
+      a.label(add);
+      a.op('LDY', 'imm', 0);
+      a.op('LDA', 'izy', T1);
+      a.label(d);
+      a.op('RTS');
+    },
+  },
+
+  /** A/X = true while there is more data to read */
+  dleft: {
+    deps: [], emit: (a) => {
+      a.bss('rt_dptr', 2);
+      const y = a.fresh();
+      a.op('LDA', 'abs', 'rt_dptr');
+      a.op('STA', 'zp', T1);
+      a.op('LDA', 'abs', { l: 'rt_dptr', off: 1 });
+      a.op('STA', 'zp', T1 + 1);
+      a.op('LDY', 'imm', 0);
+      a.op('LDA', 'izy', T1);
+      a.op('LDX', 'imm', 0xff);
+      a.op('CMP', 'imm', 0xfe);
+      a.op('BNE', 'rel', y);
+      a.op('INX');
+      a.label(y);
+      a.op('TXA');
+      a.op('RTS');
+    },
+  },
+
   /** print A/X as a signed number */
   prnum: {
     deps: ['negT1'], emit: (a) => {
@@ -248,6 +509,7 @@ export function emitRuntime(a: Asm, used: Set<string>): void {
 /** What each runtime routine does, for the machine code view. */
 export const RUNTIME_NOTES: Record<string, string> = {
   negT0: 'makes a number negative', negT1: 'makes a number negative', negT3: 'makes a number negative',
+  sqr: 'square root', usqr: 'square root', sin: 'sine (and cosine)', rdnum: 'reads a number from the data', rdtext: 'reads text from the data', dskip: 'steps to the next data item', dleft: 'is there more data?',
   mul: 'multiplies two numbers', udiv: 'divides (no signs)', div: 'divides two numbers', mod: 'remainder after dividing',
   prnum: 'prints a number', prstr: 'prints text', wf: 'waits for the next frame', wfn: 'waits a number of frames',
   wsec: 'waits a number of seconds', wkey: 'waits for a key', rng: 'next random number', rnd: 'random number below a limit',

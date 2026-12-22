@@ -13,10 +13,11 @@ import { keyMatrix } from './sprites-rt';
 import { EFFECT_NAMES, noteFreq } from './sound-rt';
 import { readSpriteFile } from '../sprites';
 import { parseSid } from '../loaders';
-import { foldConst, parse, UBError, type CmdOp, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
-import { LIB_FOR, LIB_NAMES, libRoutines } from './lib';
+import { foldConst, LATER_FUNCS, parse, UBError, type CmdOp, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
+import { LIB_FOR, LIB_FUNCS, LIB_NAMES, libRoutines } from './lib';
 import { TEXT_MAX, TEXT_SIZE } from './text-rt';
-import { TEXT_BUILTINS, type Target } from './parser';
+import { TEXT_BUILTINS, type PrintItem, type Target } from './parser';
+import { opcodeFor, type Mode } from '../disasm';
 import { FRAME_LINE, RASTER_MAX } from './input-rt';
 import type { SrcItem } from './asm';
 import { decodeSample, sampleDivider, SAMPLE_MAX } from './ultimate-rt';
@@ -134,12 +135,28 @@ export function compileProgram(prog: Program, opts: CompileOptions = {}): Compil
 function withLibrary(prog: Program): Program {
   const lib = libRoutines();
   const need = new Set<string>();
-  const look = (body: Stmt[]) => walk(body, (s) => {
-    const name = s.k === 'cmd' ? LIB_FOR[s.op] : s.k === 'call' && s.name.startsWith('ub_') ? s.name : undefined;
+  // sqr, distance... give way to the program's own function, list or included file of that name
+  const own = new Set(prog.routines.map((r) => r.name));
+  const names = (body: Stmt[]) => walk(body, (s) => { if (s.k === 'dim' || s.k === 'includeFile') own.add(s.name); });
+  names(prog.main);
+  prog.routines.forEach((r) => names(r.body));
+  const later = (e: Expr) => {
+    if (e.k !== 'call' || own.has(e.name) || !LATER_FUNCS[e.name]) return;
+    const [lo, hi] = LATER_FUNCS[e.name];
+    if (e.args.length < lo || e.args.length > hi) throw new UBError(`"${e.name}" takes ${lo === hi ? lo : `${lo} or ${hi}`} value${hi > 1 ? 's' : ''}`, e.line, e.col);
+    // limit(v, lo, hi) = min(max(v, lo), hi); the others are machine code or library functions
+    if (e.name === 'limit') { const [v, a, b] = e.args; e.args = [{ line: e.line, col: e.col, k: 'call', name: 'max', args: [v, a] }, b]; e.name = 'min'; }
+    else e.name = LIB_FUNCS[e.name] ?? '$' + e.name;
+  };
+  const add1 = (name: string | undefined) => {
     if (!name || need.has(name)) return;
     need.add(name);
     const r = lib.find((x) => x.name === name);
     if (r) look(r.body);
+  };
+  const look = (body: Stmt[]): void => walk(body, (s) => {
+    walkExprs(s, (e) => { later(e); if (e.k === 'call' && e.name.startsWith('ub_')) add1(e.name); });
+    add1(s.k === 'cmd' ? LIB_FOR[s.op] : s.k === 'call' && s.name.startsWith('ub_') ? s.name : s.k === 'printCentre' ? 'ub_centre' : undefined);
   });
   look(prog.main);
   prog.routines.forEach((r) => look(r.body));
@@ -167,6 +184,10 @@ interface Include {
 
 interface RInfo { r: Routine; label: string; params: string[]; locals: Set<string>; shared: Set<string>; calls: { name: string; at: Pos }[] }
 
+/** instructions that change what they point at (an asm block setting a variable) */
+const WRITES = new Set(['STA', 'STX', 'STY', 'INC', 'DEC', 'ASL', 'LSR', 'ROL', 'ROR']);
+const BRANCHES = new Set(['BCC', 'BCS', 'BEQ', 'BMI', 'BNE', 'BPL', 'BVC', 'BVS']);
+
 const COMPARES = new Set(['=', '<>', '<', '>', '<=', '>=']);
 /** zero page the compiled code works in: kept safe around a tune's player and raster procedures */
 const WORK_ZP = [T0, T0 + 1, T1, T1 + 1, T2, T2 + 1, 0x24, 0x25, T4, T4 + 1, PTR, PTR + 1];
@@ -180,6 +201,8 @@ class Gen {
   private routines = new Map<string, RInfo>();
   private arrays = new Map<string, { dims: number[]; label: string; at: Pos }>();
   private userLabels = new Map<string, Pos>();
+  /** which procedure a label is in (null: the main program) */
+  private labelIn = new Map<string, RInfo | null>();
   private cur: RInfo | null = null;
   private loops: { brk: string; cont: string }[] = [];
   private strings = new Map<string, string>();
@@ -223,6 +246,14 @@ class Gen {
   private irqAll = false;
   private usesRaster = false;
   private usesDisk = false;
+  /** data lines: their bytes in program order, and where each label's data starts */
+  private data: number[] = [];
+  private dataAt = new Map<string, number>();
+  private usesData = false;
+  /** the program switches to small letters (charset lower) */
+  private lower = false;
+  /** branches in asm blocks, checked for reach once everything has an address */
+  private asmBranches: { from: number; to: string; at: Pos }[] = [];
   private usesMouse = false;
   /** note tables for play, emitted with the text */
   private tunes: { label: string; bytes: number[] }[] = [];
@@ -264,6 +295,10 @@ class Gen {
     }
     a.section('main program');
     this.startup();
+    // a "return" with no gosub (a missing "end" before a subroutine) ends the program properly
+    let returns = false;
+    walk(this.prog.main, (s) => { if (s.k === 'return') returns = true; });
+    if (returns) for (const part of ['hi', 'lo'] as const) { a.op('LDA', 'imm', { l: '__end', off: -1, part }); a.op('PHA'); }
     this.block(this.prog.main);
     a.op('JMP', 'abs', '__end');
     for (const info of this.routines.values()) {
@@ -316,13 +351,22 @@ class Gen {
     a.section('runtime');
     emitRuntime(a, this.used);
     a.section('text and data');
-    for (const [text, label] of this.strings) { a.label(label); a.bytes(...petscii(text), 0); }
-    for (const [text, label] of this.lstrings) { a.label(label); a.bytes(text.length, ...petscii(text)); }
+    for (const [text, label] of this.strings) { a.label(label); a.bytes(...this.chars(text), 0); }
+    for (const [text, label] of this.lstrings) { a.label(label); a.bytes(text.length, ...this.chars(text)); }
+    if (this.usesData) {
+      a.label('rt_data');
+      this.names.set('rt_data', 'data');
+      a.bytes(...this.data, 0xfe);
+    }
     for (const tune of this.tunes) { a.label(tune.label); a.bytes(...tune.bytes); }
     // included data, maps and pictures sit with the program
     for (const inc of this.includes.values()) if (inc.fixed === undefined && inc.bytes) { a.label(inc.label); a.bytes(...inc.bytes); }
     const codeEnd = a.pc;
     const spr = this.usesSprites ? this.placeFrames() : undefined;
+    for (const b of this.asmBranches) {
+      const d = a.labels.get(b.to)! - (b.from + 2);
+      if (d < -128 || d > 127) this.err(`This branch is too far from its label (${Math.abs(d)} bytes; up to 127). Branch the other way round a JMP`, b.at);
+    }
     const end = a.link();
     const at: Pos = this.prog.codeAt ?? { line: 1, col: 1 };
     // the code mustn't sit on a tune or character set at a fixed place
@@ -639,12 +683,10 @@ class Gen {
       } else if (s.k === 'label') {
         if (this.userLabels.has(s.name)) this.err(`There are two labels called "${s.name}"`, s);
         this.userLabels.set(s.name, s);
+        this.labelIn.set(s.name, info);
         this.names.set('u_' + s.name, 'label ' + s.name);
       } else if (info && s.k === 'shared') s.names.forEach((n) => info.shared.add(n));
-      else if (info && ((s.k === 'assign' || s.k === 'input') && !s.target.idx || s.k === 'for')) {
-        const n = s.k === 'for' ? s.v.name : s.target.name;
-        if (!info.params.includes(n)) info.locals.add(n);
-      }
+      else if (info) for (const t of this.setBy(s)) if (!t.idx && !info.params.includes(t.name)) info.locals.add(t.name);
       if (info) {
         if (s.k === 'call' && this.routines.has(s.name)) info.calls.push({ name: s.name, at: s });
         walkExprs(s, (e) => { if (e.k === 'call' && this.routines.has(e.name)) info.calls.push({ name: e.name, at: e }); });
@@ -657,8 +699,11 @@ class Gen {
     };
     const spriteKinds = new Set(['spriteOnOff', 'spriteSet', 'spriteDefine', 'includeSprites', 'move', 'stopSprite', 'waitSprite', 'animate']);
     const soundKinds = new Set(['volume', 'voiceGate', 'voiceSet', 'play', 'stopMusic', 'waitMusic', 'sound', 'filter']);
-    const bitmapOps = new Set<CmdOp>(['plot', 'unplot', 'line', 'box', 'fbox', 'circle', 'bclear']);
+    const bitmapOps = new Set<CmdOp>(['plot', 'unplot', 'line', 'box', 'fbox', 'circle', 'fcircle', 'bclear']);
     const displayOps = new Set<CmdOp>(['mode', 'scrollx', 'scrolly', 'columns', 'rows', 'screen']);
+    const cases = (body: Stmt[]) => walk(body, (s) => { if (s.k === 'cmd' && s.op === 'charset' && foldConst(s.args[0])) this.lower = true; });
+    cases(this.prog.main);
+    this.prog.routines.forEach((r) => cases(r.body));
     const look = (body: Stmt[]) => walk(body, (s) => {
       if (s.k === 'cmd') {
         if (bitmapOps.has(s.op)) this.usesBitmap = true;
@@ -666,7 +711,11 @@ class Gen {
         if (displayOps.has(s.op)) this.usesDisplay = true;
       }
       walkExprs(s, (e) => { if (e.k === 'call' && e.name === 'point') this.usesBitmap = true; });
-      if (s.k === 'showPicture') this.usesBitmap = true;
+      if (s.k === 'showPicture' || s.k === 'drawText') this.usesBitmap = true;
+      if (s.k === 'label') this.dataAt.set(s.name, this.data.length);
+      if (s.k === 'data') this.addData(s.items);
+      if (s.k === 'data' || s.k === 'read' || s.k === 'restore') this.usesData = true;
+      walkExprs(s, (e) => { if (e.k === 'call' && e.name === '$dleft') this.usesData = true; });
       if (s.k === 'playTune') this.usesTune = true;
       if (s.k === 'charsetUse') this.usesDisplay = true;
       if (spriteKinds.has(s.k)) this.usesSprites = true;
@@ -723,6 +772,29 @@ class Gen {
     this.checkRaster();
   }
 
+  /** the variables (and list elements) a statement puts something in */
+  private setBy(s: Stmt): Target[] {
+    switch (s.k) {
+      case 'assign': case 'input': case 'increase': return [s.target];
+      case 'for': return [s.v];
+      case 'read': return s.targets;
+      case 'swap': return [s.a, s.b];
+      case 'call': {
+        const params = this.routines.get(s.name)?.r.params ?? [];
+        return s.args.flatMap((e, i) => (params[i]?.byref && e.k === 'var' ? [{ line: e.line, col: e.col, name: e.name }] : []));
+      }
+    }
+    return [];
+  }
+
+  /** a data line: $FF and two bytes for a number, or a text's length and characters */
+  private addData(items: (number | string)[]): void {
+    for (const v of items) {
+      if (typeof v === 'number') this.data.push(0xff, v & 0xff, (v >> 8) & 0xff);
+      else this.data.push(v.length, ...this.chars(v));
+    }
+  }
+
   /**
    * Raster procedures run in the middle of whatever the program is doing, so they must be quick
    * and leave the rest alone: no printing, waiting, text or sound, and nothing they call may also
@@ -772,7 +844,7 @@ class Gen {
         const info = this.routines.get(n)!;
         this.err(this.rasterProcs.has(n)
           ? `"${n}" runs on a raster line, so the rest of the program can't call it too (both could be in it at once). Put what they share in another procedure for each`
-          : `"${n}" is called from a raster procedure and from the rest of the program: both could be in it at once. Give the raster procedure its own copy`, info.r);
+          : `"${n.replace(/^ub_/, '')}" is called from a raster procedure and from the rest of the program: both could be in it at once. Give the raster procedure its own copy`, info.r);
       }
     }
     // what a raster procedure may do
@@ -794,7 +866,13 @@ class Gen {
           : s.op === 'fill' ? 'use fill (it shares its work space with the program: use fillmem, or char() and charcolour())'
           : 'draw on the bitmap';
         case 'spriteSet': return s.prop === 'speedx' || s.prop === 'speedy' ? 'set a sprite\'s speed' : null;
-        case 'assign': return s.target.name.endsWith('$') ? 'use text' : null;
+        case 'assign': case 'increase': return s.target.name.endsWith('$') ? 'use text' : null;
+        case 'swap': return s.a.name.endsWith('$') ? 'use text' : null;
+        case 'waitFrac': return 'wait';
+        case 'printCentre': return 'print';
+        case 'drawText': return 'draw on the bitmap';
+        case 'data': case 'read': case 'restore': return 'read data (the program may be in the middle of it)';
+        case 'shuffle': return 'shuffle (it takes too long)';
         case 'disk': return 'use the disk';
         case 'playSample': case 'stopSample': return 'play samples';
         case 'ultimate': return 'send Ultimate commands';
@@ -812,6 +890,7 @@ class Gen {
             : e.k === 'key' ? 'read the keyboard (key)'
             : e.k === 'call' && (TEXT_BUILTINS.has(e.name) || ['len', 'val', 'asc', 'instr'].includes(e.name)) ? 'use text'
             : e.k === 'call' && e.name === 'point' ? 'read the bitmap'
+            : e.k === 'call' && e.name === '$dleft' ? 'read data'
             : e.k === 'call' && ['$exists', '$derr', '$dmsg$'].includes(e.name) ? 'use the disk'
             : e.k === 'call' && e.name === '$utime$' ? 'send Ultimate commands' : null;
           if (bad) this.err(`"${n}" runs on a raster line, so it can't ${bad}`, e);
@@ -877,6 +956,7 @@ class Gen {
       a.op('LDA', 'imm', 160); a.op('STA', 'abs', 'rt_mx'); a.op('LDA', 'imm', 100); a.op('STA', 'abs', 'rt_my');
       a.op('LDA', 'imm', 0x40); a.op('STA', 'abs', 'rt_msel');
     }
+    if (this.usesData) this.restore();
     if (this.usesDisk) { a.bss('rt_dev', 1); a.op('LDA', 'imm', 8); a.op('STA', 'abs', 'rt_dev'); }
     // samples go into REU bank 0, where the Ultimate's sample player reads them
     for (const inc of this.includes.values()) {
@@ -888,6 +968,13 @@ class Gen {
       a.op('LDA', 'imm', 0x90); this.jsr('reudma');
     }
     if (this.usesIrq) a.op('JSR', 'abs', this.use('irqon'));
+  }
+
+  /** the next "read" takes the data from here (byte `at` of it) */
+  private restore(at = 0): void {
+    this.a.bss('rt_dptr', 2);
+    this.a.op('LDA', 'imm', { l: 'rt_data', off: at, part: 'lo' }); this.a.op('STA', 'abs', 'rt_dptr');
+    this.a.op('LDA', 'imm', { l: 'rt_data', off: at, part: 'hi' }); this.a.op('STA', 'abs', { l: 'rt_dptr', off: 1 });
   }
 
   private get usesIrq(): boolean { return this.usesSprites || this.usesSound || this.usesTune || this.usesRaster || this.usesMouse; }
@@ -1035,6 +1122,7 @@ class Gen {
 
   /** the buffer of a text variable (name ends in $) */
   private textLabel(name: string, at: Pos, writing: boolean): string {
+    if (name.startsWith('#')) return name.slice(1, -1);
     if (this.arrays.has(name)) this.err(`"${name}" is a list: use ${name}(number)`, at);
     const base = name.slice(0, -1);
     const r = this.cur;
@@ -1050,6 +1138,12 @@ class Gen {
   /** a text work buffer (give it back with release(), last taken first) */
   private tempText(): string { return this.tslot(`tt_${this.cur ? this.cur.r.name.replace('$', '_s') : 'main'}_${this.tdepth++}`, '(text work space)'); }
   private release(n = 1): void { this.tdepth -= n; }
+
+  /** Text as the C64 has it. With "charset lower" in the program, capitals and small letters are kept as typed. */
+  private chars(text: string): number[] {
+    const b = petscii(text);
+    return this.lower ? b.map((c, i) => (/[A-Z]/.test(text[i]) ? c + 0x80 : c)) : b;
+  }
 
   private lstr(text: string, at: Pos): string {
     if (text.length > TEXT_MAX) this.err(`Text holds at most ${TEXT_MAX} characters; this has ${text.length}`, at);
@@ -1459,6 +1553,14 @@ class Gen {
         if (src.temp) this.release();
         return;
       }
+      case '$sqr': this.ev(args[0]); this.jsr('sqr'); return;
+      case 'ub_usqr': this.ev(args[0]); this.jsr('usqr'); return;
+      case 'ub_screen': this.ev(num(a.screen)); return;
+      case '$sin': case '$cos':
+        this.toArgs([e.name === '$cos' ? bin('+', args[0], num(90)) : args[0], args[1] ?? num(100)]);
+        this.jsr('sin');
+        return;
+      case '$dleft': this.jsr('dleft'); return;
       case '$derr': this.jsr('dstatus'); a.op('LDA', 'abs', 'rt_dcode'); a.op('LDX', 'imm', 0); return;
       case '$reusize': this.jsr('reusize'); return;
       case '$isult': this.jsr('isult'); return;
@@ -1536,8 +1638,12 @@ class Gen {
       case 'raster': a.op('LDA', 'abs', 0xd011); a.op('ROL', 'acc'); a.op('LDA', 'imm', 0); a.op('ROL', 'acc'); a.op('TAX'); a.op('LDA', 'abs', 0xd012); return;
       case 'timer': a.op('PHP'); a.op('SEI'); a.op('LDA', 'zp', 0xa2); a.op('LDX', 'zp', 0xa1); a.op('PLP'); return;
       case 'random': // a + rnd(b - a + 1)
-        this.ev(bin('+', rnd(bin('+', bin('-', args[1], args[0]), num(1))), args[0]));
-        return;
+        {
+          // the lower end is used twice: work it out once (it may be random itself)
+          const from = this.pin(args[0]);
+          this.ev(bin('+', rnd(bin('+', bin('-', args[1], from), num(1))), from));
+          return;
+        }
       case 'chance': this.ev(bin('<', rnd(num(100)), args[0])); return;
       case 'choose': {
         if (args.length === 1) { this.ev(args[0]); return; }
@@ -1612,8 +1718,23 @@ class Gen {
       if (p.name.endsWith('$') && !isText(all[i])) this.err(`"${p.name}" of "${r.r.name}" is text: give it text, like "HELLO" or str$(n)`, all[i]);
       if (!p.name.endsWith('$') && isText(all[i])) this.err(`"${p.name}" of "${r.r.name}" is a number, but this is text. val(…) reads a number from text`, all[i]);
     });
-    // text values go straight into the routine's own buffers
-    params.forEach((p, i) => { if (p.name.endsWith('$')) this.evalText(all[i], this.tslot(`tp_${r.r.name}_${p.name.slice(0, -1)}`, `${r.r.name}.${p.name}`)); });
+    // byref: the caller's variables, their list positions worked out once
+    const refs = params.map((p, i) => {
+      if (!p.byref) return null;
+      const v = all[i];
+      const isList = v.k === 'call' && this.arrays.has(v.name);
+      if (v.k !== 'var' && !isList) this.err(`"${p.name}" of "${r.r.name}" is byref, so it needs a variable to change, not a value`, v);
+      const t = this.pinTarget({ line: v.line, col: v.col, name: v.name, idx: v.k === 'call' ? v.args : undefined });
+      all[i] = t.idx ? { line: v.line, col: v.col, k: 'call', name: t.name, args: t.idx } : v;
+      return t;
+    });
+    // text values go straight into the routine's own buffers, unless working out another value
+    // calls a function too (it may be this one): then they wait in work buffers
+    const texts = params.flatMap((p, i) => (p.name.endsWith('$') ? [{ e: all[i], to: this.tslot(`tp_${r.r.name}_${p.name.slice(0, -1)}`, `${r.r.name}.${p.name}`) }] : []));
+    let calls = 0;
+    for (const x of all) { let c = false; walkExpr(x, (e) => { if (e.k === 'call' && this.routines.has(e.name)) c = true; }); if (c) calls++; }
+    const aside = texts.length && params.length > 1 && calls ? texts.map((t) => { const tmp = this.tempText(); this.evalText(t.e, tmp); return { tmp, to: t.to }; }) : [];
+    if (!aside.length) for (const t of texts) this.evalText(t.e, t.to);
     const nums = params.map((p, i) => [p, all[i]] as const).filter(([p]) => !p.name.endsWith('$'));
     const values = nums.map(([, v]) => v);
     const slots = nums.map(([p]) => this.slot(`p_${r.r.name}_${p.name}`, `${r.r.name}.${p.name}`));
@@ -1625,7 +1746,50 @@ class Gen {
         a.op('PLA'); a.op('STA', 'abs', { l: slots[i], off: 1 }); a.op('PLA'); a.op('STA', 'abs', slots[i]);
       }
     }
+    for (const t of aside) this.copyText(t.tmp, t.to);
+    this.release(aside.length);
     a.op('JSR', 'abs', r.label);
+    refs.forEach((t, i) => {
+      if (!t) return;
+      const p = params[i].name;
+      const from = p.endsWith('$') ? `#tp_${r.r.name}_${p.slice(0, -1)}$` : `#p_${r.r.name}_${p}`;
+      this.assign(t, { line: at.line, col: at.col, k: 'var', name: from });
+    });
+  }
+
+  /** The same value again and again: a fixed number as it is, anything else worked out once into a hidden variable. */
+  private pin(e: Expr): Expr {
+    if (foldConst(e) !== undefined || (e.k === 'var' && e.name.startsWith('#'))) return e;
+    const t = this.hiddenVar();
+    this.ev(e); this.store(t);
+    return { line: e.line, col: e.col, k: 'var', name: '#' + t };
+  }
+  private pinTarget(t: Target): Target { return t.idx ? { ...t, idx: t.idx.map((x) => this.pin(x)) } : t; }
+  /** what a variable or list element holds */
+  private valueOf(t: Target): Expr { return t.idx ? { line: t.line, col: t.col, k: 'call', name: t.name, args: t.idx } : { line: t.line, col: t.col, k: 'var', name: t.name }; }
+
+  /** variable or list element = value */
+  private assign(target: Target, e: Expr): void {
+    const a = this.a;
+    if (target.name.endsWith('$')) { this.assignText(target, e); return; }
+    if (isText(e)) this.err(`"${target.name}" holds numbers. Text goes in names ending in $, like ${target.name}$`, e);
+    if (target.idx) {
+      if (!this.arrays.has(target.name)) this.err(`There's no array called "${target.name}". Make one first with dim ${target.name}(size)`, target);
+      this.ev(e); a.op('PHA'); a.op('TXA'); a.op('PHA');
+      this.elementAddr(target.name, target.idx, target);
+      a.op('LDY', 'imm', 1); a.op('PLA'); a.op('STA', 'izy', PTR); a.op('DEY'); a.op('PLA'); a.op('STA', 'izy', PTR);
+      return;
+    }
+    const v = this.varLabel(target.name, target, true);
+    this.ev(e); this.store(v);
+  }
+
+  /** Things to print joined into one text: numbers as str$, "," as a space. */
+  private joined(items: PrintItem[], at: Pos): Expr {
+    const p = { line: at.line, col: at.col };
+    const parts: Expr[] = items.flatMap((i): Expr[] => ('sep' in i ? (i.sep === ',' ? [{ ...p, k: 'str', v: ' ' }] : [])
+      : [isText(i.e) ? i.e : { line: i.e.line, col: i.e.col, k: 'call', name: 'str$', args: [i.e] }]));
+    return parts.length ? parts.reduce((l, x) => ({ ...p, k: 'bin', op: '+', l, r: x })) : { ...p, k: 'str', v: '' };
   }
 
   // ------------------------------------------------------------ statements
@@ -1640,17 +1804,7 @@ class Gen {
     if (!this.cur?.r.lib) this.lineMap.push({ line: s.line, addr: a.pc });
     switch (s.k) {
       case 'assign': {
-        if (s.target.name.endsWith('$')) { this.assignText(s.target, s.e); return; }
-        if (isText(s.e)) this.err(`"${s.target.name}" holds numbers. Text goes in names ending in $, like ${s.target.name}$`, s.e);
-        if (s.target.idx) {
-          if (!this.arrays.has(s.target.name)) this.err(`There's no array called "${s.target.name}". Make one first with dim ${s.target.name}(size)`, s.target);
-          this.ev(s.e); a.op('PHA'); a.op('TXA'); a.op('PHA');
-          this.elementAddr(s.target.name, s.target.idx, s.target);
-          a.op('LDY', 'imm', 1); a.op('PLA'); a.op('STA', 'izy', PTR); a.op('DEY'); a.op('PLA'); a.op('STA', 'izy', PTR);
-          return;
-        }
-        const v = this.varLabel(s.target.name, s.target, true);
-        this.ev(s.e); this.store(v);
+        this.assign(s.target, s.e);
         return;
       }
       case 'print': {
@@ -1734,6 +1888,8 @@ class Gen {
         a.label(cont);
         a.op('CLC'); a.op('LDA', 'abs', v); this.opS('ADC', stepS, false); a.op('STA', 'abs', v);
         a.op('LDA', 'abs', { l: v, off: 1 }); this.opS('ADC', stepS, true); a.op('STA', 'abs', { l: v, off: 1 });
+        // past 32767 (or -32768) the count would go round for ever: that's the end too
+        a.op('BVS', 'rel', brk);
         a.op('JMP', 'abs', top);
         a.label(brk);
         return;
@@ -1798,13 +1954,24 @@ class Gen {
         return;
       }
       case 'select': {
-        const t = this.hiddenVar();
         const done = a.fresh();
-        this.ev(s.e); this.store(t);
-        const hid: Expr = { line: s.line, col: s.col, k: 'var', name: '#' + t };
+        const txt = isText(s.e);
+        const t = txt ? this.tempText() : this.hiddenVar();
+        if (txt) this.evalText(s.e, t); else { this.ev(s.e); this.store(t); }
+        const hid: Expr = { line: s.line, col: s.col, k: 'var', name: txt ? `#${t}$` : '#' + t };
         for (const c of s.cases) {
           const body = a.fresh(), next = a.fresh();
-          for (const v of c.values) this.jumpIfTrue({ line: v.line, col: v.col, k: 'bin', op: '=', l: hid, r: v }, body);
+          for (const v of c.values) {
+            const test = (op: string, r: Expr): Expr => ({ line: v.line, col: v.col, k: 'bin', op, l: hid, r });
+            if (v.k === 'bin' && v.op === 'to') {
+              // case 1 to 5
+              const lo = foldConst(v.l), hi = foldConst(v.r);
+              if (lo !== undefined && hi !== undefined && lo > hi) this.err(`This never happens: put the lower number first (case ${hi} to ${lo})`, v);
+              const no = a.fresh();
+              this.jumpIfFalse(test('>=', v.l), no); this.jumpIfTrue(test('<=', v.r), body);
+              a.label(no);
+            } else this.jumpIfTrue(test('=', v), body);
+          }
           a.op('JMP', 'abs', next);
           a.label(body);
           this.block(c.body);
@@ -1813,11 +1980,15 @@ class Gen {
         }
         if (s.else) this.block(s.else);
         a.label(done);
+        if (txt) this.release();
         return;
       }
       case 'label': a.label('u_' + s.name); return;
       case 'goto': case 'gosub':
         if (!this.userLabels.has(s.name)) this.err(`There's no label called "${s.name}". Make one with: label ${s.name}`, s);
+        if (this.cur && s.k === 'goto' && this.labelIn.get(s.name) !== this.cur) {
+          this.warnings.push(new UBError(`This jumps out of "${this.cur.r.name}" without finishing it: done many times, the C64 runs out of stack. Use "return", and let the program decide what's next`, s.line, s.col));
+        }
         a.op(s.k === 'goto' ? 'JMP' : 'JSR', 'abs', 'u_' + s.name);
         return;
       case 'return': {
@@ -1834,6 +2005,7 @@ class Gen {
         return;
       }
       case 'call': {
+        if (s.name === 'ub_span' && this.cur?.r.lib) { this.toArgs(s.args); this.jsr('hspan'); return; }
         const r = this.routines.get(s.name);
         if (!r) {
           if (this.arrays.has(s.name)) this.err(`"${s.name}" is an array: to set a value write ${s.name}(number) = value`, s);
@@ -1849,6 +2021,101 @@ class Gen {
         this.ev(s.e); a.op('PHA');
         this.ev(s.addr); a.op('STA', 'zp', PTR); a.op('STX', 'zp', PTR + 1);
         a.op('PLA'); a.op('LDY', 'imm', 0); a.op('STA', 'izy', PTR);
+        return;
+      }
+      case 'pokew': {
+        const at = foldConst(s.addr);
+        if (at !== undefined) { this.ev(s.e); this.store(at & 0xffff); return; }
+        this.ev(s.e); a.op('PHA'); a.op('TXA'); a.op('PHA');
+        this.ev(s.addr); a.op('STA', 'zp', PTR); a.op('STX', 'zp', PTR + 1);
+        a.op('LDY', 'imm', 1); a.op('PLA'); a.op('STA', 'izy', PTR); a.op('DEY'); a.op('PLA'); a.op('STA', 'izy', PTR);
+        return;
+      }
+      case 'group': this.block(s.body); return;
+      case 'data': return;
+      case 'restore': {
+        const at = s.name === undefined ? 0 : this.dataAt.get(s.name);
+        if (at === undefined) this.err(`There's no label called "${s.name}". Put one before the data: label ${s.name}`, s);
+        if (!this.data.length) this.err('There\'s no data in this program: data 1, 2, 3', s);
+        this.restore(at);
+        return;
+      }
+      case 'read':
+        if (!this.data.length) this.err('There\'s no data in this program to read. Add some: data 1, 2, 3', s);
+        for (const t of s.targets) {
+          if (t.name.endsWith('$')) {
+            const tmp = this.tempText();
+            this.setPtr(T0, tmp); this.jsr('rdtext');
+            this.assignText(t, { line: t.line, col: t.col, k: 'var', name: `#${tmp}$` });
+            this.release();
+          } else {
+            const v = this.hiddenVar();
+            this.jsr('rdnum'); this.store(v);
+            this.assign(t, { line: t.line, col: t.col, k: 'var', name: '#' + v });
+          }
+        }
+        return;
+      case 'swap': {
+        const txt = s.a.name.endsWith('$');
+        if (txt !== s.b.name.endsWith('$')) this.err('Only two numbers or two texts can be swapped', s);
+        const x = this.pinTarget(s.a), y = this.pinTarget(s.b);
+        if (txt) {
+          const tmp = this.tempText();
+          this.evalText(this.valueOf(x), tmp);
+          this.assign(x, this.valueOf(y));
+          this.assign(y, { line: s.line, col: s.col, k: 'var', name: `#${tmp}$` });
+          this.release();
+        } else {
+          const keep = this.hiddenVar();
+          this.ev(this.valueOf(x)); this.store(keep);
+          this.assign(x, this.valueOf(y));
+          this.assign(y, { line: s.line, col: s.col, k: 'var', name: '#' + keep });
+        }
+        return;
+      }
+      case 'increase': {
+        if (s.target.name.endsWith('$')) this.err(`"${s.target.name}" holds text: only numbers can be increased or decreased`, s.target);
+        const t = this.pinTarget(s.target);
+        this.assign(t, { line: s.line, col: s.col, k: 'bin', op: s.down ? '-' : '+', l: this.valueOf(t), r: s.by ?? { line: s.line, col: s.col, k: 'num', v: 1 } });
+        return;
+      }
+      case 'shuffle': {
+        // Fisher-Yates: from the last place down, swap with a random one at or below it
+        const arr = this.arrays.get(s.name);
+        if (!arr) this.err(`There's no list called "${s.name}". Make one first with dim ${s.name}(size)`, s);
+        if (arr.dims.length > 1) this.err(`"${s.name}" is a table with two sizes; shuffle works on a list with one`, s);
+        const p = { line: s.line, col: s.col };
+        const num = (v: number): Expr => ({ ...p, k: 'num', v });
+        const bin = (op: string, l: Expr, r: Expr): Expr => ({ ...p, k: 'bin', op, l, r });
+        const lo = this.pin(s.from ?? num(0)), hi = this.pin(s.to ?? num(arr.dims[0]));
+        for (const x of [lo, hi]) { const c = foldConst(x); if (c !== undefined && (c < 0 || c > arr.dims[0])) this.err(`${c} is outside "${s.name}", which goes from 0 to ${arr.dims[0]}`, x); }
+        const i: Target = { ...p, name: '#' + this.hiddenVar() }, j: Target = { ...p, name: '#' + this.hiddenVar() };
+        const at = (t: Target): Target => ({ ...p, name: s.name, idx: [this.valueOf(t)] });
+        this.stmt({ ...p, k: 'for', v: i, from: hi, to: bin('+', lo, num(1)), step: num(-1), body: [
+          { ...p, k: 'assign', target: j, e: bin('+', lo, { ...p, k: 'call', name: 'rnd', args: [bin('+', bin('-', this.valueOf(i), lo), num(1))] }) },
+          { ...p, k: 'swap', a: at(i), b: at(j) },
+        ] });
+        return;
+      }
+      case 'printCentre': this.callRoutine(this.routines.get('ub_centre')!, [s.row, this.joined(s.items, s)], s); return;
+      case 'drawText': {
+        const size = s.size && foldConst(s.size);
+        if (size !== undefined && (size < 1 || size > 25)) this.err('The size is 1 (normal) to 25 times', s.size!);
+        // the text first, kept while the numbers are worked out
+        const t = this.tempText();
+        this.evalText(this.joined(s.items, s), t);
+        this.toArgs([s.x, s.y, s.size ?? { line: s.line, col: s.col, k: 'num', v: 1 }]);
+        this.setPtr(T1, t); this.jsr('dtext');
+        this.release();
+        return;
+      }
+      case 'asm': return this.asmBlock(s);
+      case 'waitFrac': {
+        const pal = a.fresh(), go = a.fresh();
+        a.op('LDA', 'abs', 0x02a6); a.op('BNE', 'rel', pal);
+        a.op('LDA', 'imm', s.ntsc & 0xff); a.op('LDX', 'imm', s.ntsc >> 8); a.op('JMP', 'abs', go);
+        a.label(pal); a.op('LDA', 'imm', s.pal & 0xff); a.op('LDX', 'imm', s.pal >> 8);
+        a.label(go); this.jsr('wfn');
         return;
       }
       case 'waitFrames':
@@ -2059,6 +2326,95 @@ class Gen {
         this.release();
         return;
       }
+    }
+  }
+
+  // ------------------------------------------------------------ asm blocks
+  /**
+   * asm ... end asm: one instruction or label to a line. Names are the block's own labels, then the
+   * program's constants, variables, lists, included files, labels and procedures.
+   */
+  private asmBlock(s: Stmt & { k: 'asm' }): void {
+    const a = this.a;
+    const id = this.hidden++;
+    const lines: { text: string; at: Pos }[] = [];
+    const own = new Map<string, string>();
+    for (const l of s.lines) {
+      // comments: ; or // (not inside quotes)
+      let text = l.text.replace(/("[^"]*"|'.')|;.*$|\/\/.*$/g, (_, q) => q ?? '').trim();
+      const at: Pos = { line: l.line, col: l.text.length - l.text.trimStart().length + 1 };
+      const m = /^([a-z_][a-z0-9_]*)\s*:\s*(.*)$/i.exec(text);
+      if (m) {
+        const n = m[1].toLowerCase();
+        if (own.has(n)) this.err(`The label "${n}" is in this asm block twice`, at);
+        own.set(n, `asm${id}_${n}`);
+        this.names.set(`asm${id}_${n}`, `asm label ${n}`);
+        lines.push({ text: m[1] + ':', at });
+        text = m[2];
+      }
+      if (text) lines.push({ text, at });
+    }
+    const literal = (t: string): number | undefined => (/^\$[0-9a-f]+$/i.test(t) ? parseInt(t.slice(1), 16) : /^%[01]+$/.test(t) ? parseInt(t.slice(1), 2)
+      : /^\d+$/.test(t) ? parseInt(t, 10) : /^'.'$/.test(t) ? petscii(t[1])[0] : s.consts.get(t.toLowerCase()));
+    const value = (text: string, at: Pos, writes = false): Operand => {
+      const part = text[0] === '<' ? 'lo' : text[0] === '>' ? 'hi' : undefined;
+      const m = /^('.'|[$%]?[a-z0-9_]+\$?)\s*(?:([+-])\s*(\$[0-9a-f]+|\d+))?$/i.exec((part ? text.slice(1) : text).trim().replace(/^\((.*)\)$/, '$1').trim());
+      if (!m) this.err(`I can't read "${text}". Values are numbers ($D020, 53280, %1010), names, name+1, <name or >name`, at);
+      const off = m[3] ? (m[2] === '-' ? -1 : 1) * literal(m[3])! : 0;
+      const n = literal(m[1]);
+      if (n !== undefined) { const v = (n + off) & 0xffff; return part === 'lo' ? v & 0xff : part === 'hi' ? v >> 8 : v; }
+      const name = m[1].toLowerCase();
+      const inc = this.includes.get(name);
+      if (inc?.fixed !== undefined) { const v = inc.fixed + off; return part === 'lo' ? v & 0xff : part === 'hi' ? v >> 8 : v; }
+      const l = own.get(name) ?? inc?.label ?? this.arrays.get(name)?.label ?? (this.userLabels.has(name) ? 'u_' + name : undefined) ?? this.routines.get(name)?.label
+        ?? (name.endsWith('$') ? this.textLabel(name, at, writes) : this.varLabel(name, at, writes));
+      return { l, off, part };
+    };
+    for (const { text, at } of lines) {
+      this.lineMap.push({ line: at.line, addr: a.pc });
+      if (text.endsWith(':')) { a.label(own.get(text.slice(0, -1).toLowerCase())!); continue; }
+      const d = /^[.!](byte|word|text)\s+(.+)$/i.exec(text);
+      if (d) {
+        const kind = d[1].toLowerCase();
+        for (const m of d[2].matchAll(/\s*(?:"([^"]*)"|'.'|[^,]+)/g)) {
+          if (m[1] !== undefined) { a.bytes(...petscii(m[1])); continue; }
+          if (!m[0].trim()) continue;
+          const v = value(m[0].trim(), at);
+          if (kind === 'word') a.word(v);
+          else if (typeof v === 'number') { if (v > 255) this.err(`${v} doesn't fit in a byte (0-255): use .word, <${m[0].trim()} or >${m[0].trim()}`, at); a.bytes(v); }
+          else this.err('.byte takes numbers and text; .word takes addresses', at);
+        }
+        continue;
+      }
+      const m = /^([a-z]{3})(?:\s+(.+))?$/i.exec(text);
+      const name = m?.[1].toUpperCase() ?? '';
+      const arg = m?.[2]?.trim();
+      const known = (['imp', 'acc', 'imm', 'zp', 'abs', 'rel', 'ind'] as const).some((x) => opcodeFor(name, x) !== undefined);
+      if (!m || !known) this.err(`"${text.split(/\s/)[0]}" isn't a 6502 instruction. A label ends in a colon, like loop:`, at);
+      if (!arg || arg.toUpperCase() === 'A') {
+        const mode = opcodeFor(name, 'acc') !== undefined ? 'acc' : 'imp';
+        if (opcodeFor(name, mode) === undefined) this.err(`${name} needs something to work on, like ${name} ${BRANCHES.has(name) ? 'loop' : name.startsWith('J') ? '$FFD2' : '$D020'}`, at);
+        a.op(name, mode);
+        continue;
+      }
+      if (BRANCHES.has(name)) {
+        const to = own.get(arg.toLowerCase());
+        if (!to) this.err(`There's no label "${arg}" in this asm block to branch to`, at);
+        this.asmBranches.push({ from: a.pc, to, at });
+        a.op(name, 'rel', to);
+        continue;
+      }
+      const shapes: [RegExp, Mode, Mode?][] = [[/^#\s*(.+)$/, 'imm'], [/^\((.+),\s*x\s*\)$/i, 'izx'], [/^\((.+)\)\s*,\s*y$/i, 'izy'], [/^\(([^()]+)\)$/, 'ind'],
+        [/^(.+?)\s*,\s*x$/i, 'zpx', 'abx'], [/^(.+?)\s*,\s*y$/i, 'zpy', 'aby'], [/^(.+)$/, 'zp', 'abs']];
+      const [re, short, long] = shapes.find(([re]) => re.test(arg))!;
+      const v = value(re.exec(arg)![1].trim(), at, WRITES.has(name));
+      const isByte = typeof v === 'number' ? v < 256 : !!v && typeof v === 'object' && !!v.part;
+      const mode = long && !(isByte && opcodeFor(name, short) !== undefined) ? long : short;
+      if (opcodeFor(name, mode) === undefined) this.err(`${name} can't be used like this: ${text}`, at);
+      if ((mode === 'imm' || mode === 'izx' || mode === 'izy') && !isByte) {
+        this.err(mode === 'imm' ? `${arg} doesn't fit in a byte: use #<name for the low half or #>name for the high half` : 'The address in brackets must be in zero page: $FB to $FE are free to use', at);
+      }
+      a.op(name, mode, v);
     }
   }
 
@@ -2573,7 +2929,7 @@ class Gen {
 function children(s: Stmt): Stmt[][] {
   switch (s.k) {
     case 'if': return [s.then, ...s.elifs.map((e) => e.body), ...(s.else ? [s.else] : [])];
-    case 'for': case 'repeatN': case 'repeatUntil': case 'while': case 'forever': return [s.body];
+    case 'for': case 'repeatN': case 'repeatUntil': case 'while': case 'forever': case 'group': return [s.body];
     case 'select': return [...s.cases.map((c) => c.body), ...(s.else ? [s.else] : [])];
   }
   return [];
@@ -2595,7 +2951,13 @@ function exprsOf(s: Stmt): Expr[] {
     case 'select': return [s.e, ...s.cases.flatMap((c) => c.values)];
     case 'return': return s.e ? [s.e] : [];
     case 'call': return s.args;
-    case 'poke': return [s.addr, s.e];
+    case 'poke': case 'pokew': return [s.addr, s.e];
+    case 'read': return s.targets.flatMap((t) => t.idx ?? []);
+    case 'swap': return [...(s.a.idx ?? []), ...(s.b.idx ?? [])];
+    case 'increase': return [...(s.target.idx ?? []), ...(s.by ? [s.by] : [])];
+    case 'shuffle': return [s.from, s.to].filter((x): x is Expr => !!x);
+    case 'printCentre': return [s.row, ...s.items.flatMap((i) => ('e' in i ? [i.e] : []))];
+    case 'drawText': return [s.x, s.y, ...s.items.flatMap((i) => ('e' in i ? [i.e] : [])), ...(s.size ? [s.size] : [])];
     case 'waitFrames': return s.n ? [s.n] : [];
     case 'waitSeconds': case 'seed': return [s.k === 'seed' ? s.e : s.n];
     case 'spriteOnOff': case 'stopSprite': case 'waitSprite': return [s.n];
@@ -2655,7 +3017,7 @@ function textCompare(e: Expr & { k: 'bin' }): Expr & { k: 'bin' } {
 function usesRandom(p: Program): boolean {
   let yes = false;
   const look = (body: Stmt[]) => walk(body, (s) => {
-    if (s.k === 'seed' || s.k === 'randomize') yes = true;
+    if (s.k === 'seed' || s.k === 'randomize' || s.k === 'shuffle') yes = true;
     walkExprs(s, (e) => { if (e.k === 'seed' || (e.k === 'call' && ['rnd', 'random', 'chance', 'choose'].includes(e.name))) yes = true; });
   });
   look(p.main);

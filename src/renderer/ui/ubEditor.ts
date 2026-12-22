@@ -5,7 +5,7 @@
 import type { App } from '../app';
 import { compile } from '../../core/ubasic/codegen';
 import { badScriptName, compileProject, readProject, writeProject, PROJECT_EXT, type Project, type ProjectResult } from '../../core/ubasic/project';
-import { BUILTINS, COLOURS, COMMAND_WORDS, NAMED, RESERVED, UBError, includedFiles } from '../../core/ubasic/parser';
+import { BUILTINS, COLOURS, COMMAND_WORDS, LATER_FUNCS, LATER_WORDS, NAMED, RESERVED, UBError, includedFiles } from '../../core/ubasic/parser';
 import { KERNAL_NAMES, RUNTIME_NOTES } from '../../core/ubasic/runtime';
 import { disassemble } from '../../core/disasm';
 import { btn, dropdown, h, menuItem, toast } from './dom';
@@ -49,6 +49,10 @@ import ex32 from '../../../examples/ultimate-basic/32-samples.ub';
 import ex33 from '../../../examples/ultimate-basic/33-ultimate-commands.ub';
 import ex34 from '../../../examples/ultimate-basic/34-two-sids.ub';
 import ex35 from '../../../examples/ultimate-basic/35-screen-shift.ub';
+import ex36 from '../../../examples/ultimate-basic/36-curves.ub';
+import ex37 from '../../../examples/ultimate-basic/37-cards.ub';
+import ex38 from '../../../examples/ultimate-basic/38-asm.ub';
+import ex39 from '../../../examples/ultimate-basic/39-demo.ub';
 import boomWav from '../../../examples/ultimate-basic/boom.wav';
 import laserWav from '../../../examples/ultimate-basic/laser.wav';
 import humWav from '../../../examples/ultimate-basic/hum.wav';
@@ -157,6 +161,10 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '33 Ultimate commands: the clock, the palette', text: ex33 },
   { name: '34 Two SIDs: six voices', text: ex34 },
   { name: '35 Screen at and shift screen', text: ex35 },
+  { name: '36 Curves: sin, cos, filled circle, draw text', text: ex36 },
+  { name: '37 Cards: data, shuffle, print centre', text: ex37 },
+  { name: '38 Machine code and byref', text: ex38 },
+  { name: '39 A little demo', text: ex39 },
 ];
 
 /** what well-known addresses are, for the machine code view */
@@ -181,14 +189,14 @@ const SWATCH = ['#3a3a3a', '#ffffff', '#68372b', '#70a4b2', '#6f3d86', '#588d43'
 const KEYWORDS = new Set([...RESERVED, 'at', 'times', 'frame', 'frames', 'key', 'seconds', 'second', 'seed', 'stop', 'byref', 'recursive', 'include', 'asm', 'endif', 'wend', 'elseif',
   'speed', 'define', 'sprites', 'sid2', 'shift', 'music', 'fire', 'edge', 'hit', 'hits', 'moving', 'on', 'off', 'wave', 'envelope', 'pulse', 'note', 'frequency', 'cutoff', 'resonance', 'type',
   'colour1', 'colour2', 'shape', 'multicolour', 'wide', 'tall', 'behind', 'up', 'down', 'left', 'right', 'code',
-  'beep', 'zap', 'explosion', 'pickup', 'jump', ...COMMAND_WORDS, 'clear', 'memory', 'length', 'with', 'upper', 'lower', 'raster', 'timer']);
+  'beep', 'zap', 'explosion', 'pickup', 'jump', ...COMMAND_WORDS, ...LATER_WORDS, 'text', 'size', 'by', 'from', 'centre', 'center', 'clear', 'memory', 'length', 'with', 'upper', 'lower', 'raster', 'timer']);
 
 /** Does this line open a block (so the next line is indented one step further)? One-line forms with ":" don't. */
 function opensBlock(line: string): boolean {
   const code = line.replace(/'.*$/, '').trim().toLowerCase();
   if (code.includes(':')) return false;
   if (/^if\b/.test(code)) return /\bthen$/.test(code) || !/\bthen\b/.test(code);
-  return /^(else|elseif|for|while|forever|function|procedure|select|case|repeat)\b/.test(code);
+  return /^(else|elseif|for|while|forever|function|procedure|select|case|repeat|asm)\b/.test(code);
 }
 
 interface Problem { script: number; line: number; col: number; msg: string; kind: 'err' | 'warn' }
@@ -207,7 +215,7 @@ function summary(r: ProjectResult) {
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** Colour one line of source as HTML. `errCol` (1-based) marks the word with the mistake. */
-function highlightLine(line: string, errCol?: number): string {
+function highlightLine(line: string, errCol?: number, asm = false): string {
   let out = '';
   let i = 0;
   const mark = (start: number, end: number, cls: string, extra = '') => {
@@ -217,6 +225,13 @@ function highlightLine(line: string, errCol?: number): string {
   };
   while (i < line.length) {
     const c = line[i];
+    if (asm) {
+      // machine code: ; comments, 'A' characters, instructions as commands
+      if (c === ';') { out += mark(i, line.length, 'com'); break; }
+      if (c === "'" && line[i + 2] === "'") { out += mark(i, i + 3, 'str'); i += 3; continue; }
+      const op = /^[a-z]{3}(?![a-z0-9_:])/i.exec(line.slice(i));
+      if (op && /(^|:)\s*$/.test(line.slice(0, i))) { out += mark(i, i + 3, 'kw'); i += 3; continue; }
+    }
     if (c === "'" || (c === '/' && line[i + 1] === '/') || (c === ';' && !line.slice(0, i).trim())) { out += mark(i, line.length, 'com'); break; }
     if (c === '"') {
       let j = line.indexOf('"', i + 1);
@@ -235,7 +250,7 @@ function highlightLine(line: string, errCol?: number): string {
       if (w === 'rem') { out += mark(i, line.length, 'com'); break; }
       if (w.startsWith('c_') && COLOURS[w.slice(2).replace('gray', 'grey')] !== undefined) {
         out += mark(i, j, 'col', ` style="--sw:${SWATCH[COLOURS[w.slice(2).replace('gray', 'grey')]]}"`);
-      } else out += mark(i, j, BUILTINS[w] ? 'fn' : KEYWORDS.has(w) ? 'kw' : NAMED[w] !== undefined ? 'named' : '');
+      } else out += mark(i, j, BUILTINS[w] || LATER_FUNCS[w] ? 'fn' : KEYWORDS.has(w) ? 'kw' : NAMED[w] !== undefined ? 'named' : '');
       i = j; continue;
     }
     out += mark(i, i + 1, '');
@@ -745,8 +760,11 @@ export class UBEditor {
     const lines = this.ta.value.split('\n');
     const mine = this.problems.filter((p) => p.script === this.cur);
     const err = mine.find((p) => p.kind === 'err');
+    let asm = false;
     this.pre.innerHTML = lines.map((l, i) => {
-      const html = highlightLine(l, err && err.line === i + 1 ? err.col : undefined);
+      if (/^\s*end\s+asm\b/i.test(l)) asm = false;
+      const html = highlightLine(l, err && err.line === i + 1 ? err.col : undefined, asm);
+      if (/^\s*asm\s*(('|\/\/|;).*)?$/i.test(l)) asm = true;
       return err && err.line === i + 1 ? `<span class="errline">${html || ' '}</span>` : html;
     }).join('\n') + '\n ';
     const marks = new Map(mine.map((p) => [p.line, p.kind] as const));

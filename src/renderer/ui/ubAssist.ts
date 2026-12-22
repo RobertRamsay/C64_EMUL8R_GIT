@@ -147,9 +147,19 @@ export class UBAssist {
     return { line, prefix: m[0].toLowerCase(), start: pos - m[0].length, before: words, inText };
   }
 
+  /** is the cursor in an asm block? (its lines aren't BASIC) */
+  private inAsm(): boolean {
+    const lines = this.ta.value.slice(0, this.ta.selectionStart).split('\n');
+    for (let i = lines.length - 2; i >= 0; i--) {
+      if (/^\s*end\s+asm\b/i.test(lines[i])) return false;
+      if (/^\s*asm\s*(('|\/\/|;).*)?$/i.test(lines[i])) return true;
+    }
+    return false;
+  }
+
   private suggest(forced: boolean, afterSpace = false): void {
     const c = this.context();
-    if (c.inText) { this.close(); return; }
+    if (c.inText || this.inAsm()) { this.close(); return; }
     const p = c.prefix;
     // numbers and $addresses: nothing to suggest
     if (/^[0-9$]/.test(p)) { this.close(); return; }

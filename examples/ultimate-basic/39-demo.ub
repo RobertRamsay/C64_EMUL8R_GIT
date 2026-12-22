@@ -1,0 +1,103 @@
+// 39 A LITTLE DEMO: eight sprites on a wave, colour bars and a scroller
+//
+// Everything here is in the examples before it: sprites (13), raster procedures (27),
+// smooth scrolling (24), text (25) and sin (36). The sine curve is worked out once,
+// into a list, because reading a list is quicker than doing the sum every time.
+
+sprite define 1
+  ...1111.....
+  ..112222....
+  .11222222...
+  .12222222...
+  1122222223..
+  1222222233..
+  1222222233..
+  1222222233..
+  1222222333..
+  .22222333...
+  .22223333...
+  ..333333....
+  ...3333.....
+end define
+
+dim wave(255), high(255)
+
+border C_BLACK
+background C_BLACK
+ink C_WHITE
+cls
+print centre 3, "ULTIMATE BASIC"
+print centre 5, "PLAIN ENGLISH, REAL MACHINE CODE"
+print centre 12, "GETTING READY"
+
+for i = 0 to 255
+  wave(i) = 148 + sin(i * 45 / 32, 130)
+  high(i) = 90 + sin(i * 45 / 16, 32)
+next
+fill 0, 12, 40, 1, 32, 0
+
+sprite colour1 = C_WHITE
+sprite colour2 = C_DARK_GREY
+for s = 0 to 7
+  sprite shape(s) = 1
+  sprite multicolour(s) on
+  sprite colour(s) = 2 + s
+  sprite on(s)
+next
+
+message$ = "HELLO FROM THE C64!   THIS IS COMPILED BASIC ...   PRESS A KEY TO STOP      "
+place = 1
+fine = 7
+turn = 0
+columns 38
+for i = 0 to 39
+  charcolour(i, 22) = C_LIGHT_BLUE
+next
+
+on raster 88 call bar1
+on raster 91 call bar2
+on raster 100 call bar3
+on raster 103 call bar4
+on raster 222 call slide
+on raster 238 call still
+
+repeat
+  wait frame
+  // the scroller: 2 pixels at a time, then the row moves one letter
+  fine = fine - 2
+  if fine < 0 then
+    fine = fine + 8
+    copy 1024 + 22 * 40 + 1 to 1024 + 22 * 40 length 39
+    c = asc(mid$(message$, place, 1))
+    if c >= 64 then c = c - 64
+    char(39, 22) = c
+    increase place
+    if place > len(message$) then place = 1
+  end if
+  increase turn by 2
+  for s = 0 to 7
+    p = (turn + s * 14) and 255
+    sprite x(s) = wave(p)
+    sprite y(s) = high(p)
+  next
+until key
+
+procedure bar1
+  background C_BLUE
+end procedure
+procedure bar2
+  background C_LIGHT_BLUE
+end procedure
+procedure bar3
+  background C_BLUE
+end procedure
+procedure bar4
+  background C_BLACK
+end procedure
+procedure slide
+  shared fine
+  scroll x fine
+end procedure
+procedure still
+  scroll x 0
+end procedure

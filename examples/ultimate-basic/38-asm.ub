@@ -1,0 +1,51 @@
+// 38 MACHINE CODE AND BYREF: asm ... end asm, pokew, byref
+//
+//   asm ... end asm   6502 instructions, one to a line, right in the program
+//     names:   your variables, lists, constants, labels and procedures work as addresses
+//              (a variable is two bytes: count is the low one, count+1 the high one)
+//     labels:  loop: with a colon; they belong to their own block
+//     numbers: $D020, 53280, %1010, 'A'; #<name and #>name are the halves of an address
+//     data:    .byte 1, 2, "TEXT"  and  .word $1234
+//     A, X, Y and $FB-$FE are free to use; leave the stack as you found it
+//   byref             a procedure's parameter that changes the caller's own variable
+//   pokew a, n        a number of two bytes into memory (peekw reads it)
+
+const top = 1024 + 40 * 8
+
+cls
+border C_BLACK
+background C_BLACK
+ink C_CYAN
+print "THE MIDDLE OF THE SCREEN IS FILLED BY"
+print "A FEW LINES OF MACHINE CODE."
+
+count = 0
+repeat 200
+  asm
+      ldx #0
+    loop:
+      txa
+      clc
+      adc count          ; the BASIC variable
+      sta top,x
+      lsr                ; a colour from the same number
+      sta top+$d400,x
+      inx
+      bne loop
+      inc count
+  end asm
+  wait frame
+end repeat
+
+// byref: one procedure, two answers
+x = 7
+y = 3
+bigger_first x, y
+print at 0, 18, "SMALLEST "; x; "  BIGGEST "; y
+
+pokew 49152, 12345
+print at 0, 20, "A BIG NUMBER IN MEMORY: "; peekw(49152)
+
+procedure bigger_first(byref a, byref b)
+  if a > b then swap a, b
+end procedure

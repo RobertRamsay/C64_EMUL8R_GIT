@@ -134,6 +134,24 @@ export type Stmt = Pos & (
   | { k: 'seed'; e: Expr }
   | { k: 'randomize' }
   | { k: 'dim'; name: string; dims: number[] }
+  /** several statements from one line (dim a(5), b(5)) */
+  | { k: 'group'; body: Stmt[] }
+  /** wait 0.5 seconds: the number of frames on PAL and on NTSC */
+  | { k: 'waitFrac'; pal: number; ntsc: number }
+  | { k: 'pokew'; addr: Expr; e: Expr }
+  /** data 1, 2, "text" / read a, b$ / restore [label] */
+  | { k: 'data'; items: (number | string)[] }
+  | { k: 'read'; targets: Target[] }
+  | { k: 'restore'; name?: string }
+  | { k: 'swap'; a: Target; b: Target }
+  /** shuffle list [from a to b] */
+  | { k: 'shuffle'; name: string; from?: Expr; to?: Expr }
+  /** increase x [by n] / decrease x [by n] */
+  | { k: 'increase'; target: Target; by?: Expr; down: boolean }
+  | { k: 'printCentre'; row: Expr; items: PrintItem[] }
+  | { k: 'drawText'; x: Expr; y: Expr; items: PrintItem[]; size?: Expr }
+  /** asm ... end asm: the lines as written, and the program's constants */
+  | { k: 'asm'; lines: { text: string; line: number }[]; consts: ReadonlyMap<string, number> }
   | { k: 'shared'; names: string[] }
   | { k: 'spriteOnOff'; on: boolean; n: Expr }
   /** fixed: e is already 8.8 fixed point (a speed written with a fraction) */
@@ -186,10 +204,10 @@ export type Stmt = Pos & (
 export type IncludeKind = 'data' | 'map' | 'charset' | 'picture' | 'music' | 'sample';
 
 export type CmdOp = 'setchar' | 'setcolour' | 'fill' | 'reverse' | 'screen' | 'shift' | 'charset' | 'mode' | 'pen' | 'plot' | 'unplot'
-  | 'line' | 'box' | 'fbox' | 'circle' | 'bclear' | 'waitRaster' | 'scrollx' | 'scrolly' | 'columns' | 'rows' | 'resetTimer'
+  | 'line' | 'box' | 'fbox' | 'circle' | 'fcircle' | 'bclear' | 'waitRaster' | 'scrollx' | 'scrolly' | 'columns' | 'rows' | 'resetTimer'
   | 'copy' | 'fillmem' | 'sys' | 'mousePort' | 'speed' | 'badlines';
 
-export interface Param { name: string; def?: Expr }
+export interface Param { name: string; def?: Expr; /** changes go back to the caller's variable */ byref?: boolean }
 /** lib: part of the built-in library (written in Ultimate BASIC), not the user's program */
 export interface Routine extends Pos { name: string; isFunction: boolean; params: Param[]; body: Stmt[]; lib?: boolean }
 export interface Program { main: Stmt[]; routines: Routine[]; /** where the machine code goes (code at $C000) */ codeAt?: { addr: number } & Pos;
@@ -216,6 +234,12 @@ export const BUILTINS: Record<string, [number, number]> = {
 
 /** Built-in functions that give text. */
 export const TEXT_BUILTINS = new Set(['left$', 'right$', 'mid$', 'str$', 'chr$']);
+
+/** Functions that give way to a program's own function or list of the same name (they came later). */
+export const LATER_FUNCS: Record<string, [number, number]> = { sqr: [1, 1], sin: [1, 2], cos: [1, 2], distance: [4, 4], limit: [3, 3], 'digits$': [2, 2], 'repeat$': [2, 2] };
+
+/** Commands that give way to a program's own procedure of the same name. */
+export const LATER_WORDS = new Set(['data', 'read', 'restore', 'swap', 'shuffle', 'increase', 'decrease', 'draw']);
 
 /** Values read without brackets. */
 export const READINGS = ['raster', 'timer'];
@@ -267,6 +291,16 @@ export function parse(src: string): Program {
       if (row && !row.startsWith(';')) rows.push({ text: row, line: j + 1 });
       lines[j] = '';
     }
+    defs.set(i + 1, rows);
+    i = j;
+  }
+  // asm blocks: the same
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*asm\s*(('|\/\/|;).*)?$/i.test(lines[i])) continue;
+    const rows: { text: string; line: number }[] = [];
+    let j = i + 1;
+    for (; j < lines.length && !/^\s*end\s+asm\b/i.test(lines[j]) && !lines[j].includes(SCRIPT_BREAK); j++) { rows.push({ text: lines[j], line: j + 1 }); lines[j] = ''; }
+    lines[i] = 'asm';
     defs.set(i + 1, rows);
     i = j;
   }
@@ -334,8 +368,12 @@ class Parser {
   private screenAt?: { addr: number } & Pos;
   private statements = 0;
   private inRoutine: Routine | null = null;
+  /** the program's own procedures and functions, wherever they are */
+  private own = new Set<string>();
 
-  constructor(private toks: Tok[], private defs = new Map<number, { text: string; line: number }[]>(), private consts = new Map<string, number>()) {}
+  constructor(private toks: Tok[], private defs = new Map<number, { text: string; line: number }[]>(), private consts = new Map<string, number>()) {
+    toks.forEach((t, i) => { if (t.t === 'id' && (t.v === 'procedure' || t.v === 'function')) { const n = toks[i + 1]; if (n?.t === 'id') this.own.add(n.v); } });
+  }
 
   /** read just the "const" statement at token i (for the first pass) */
   constAt(i: number): void { this.p = i; this.statement(); }
@@ -547,8 +585,12 @@ class Parser {
         while (this.isId('case')) {
           this.p++;
           if (this.acceptId('else')) { els = this.block(['end select']); break; }
-          const values = [this.expr()];
-          while (this.acceptOp(',')) values.push(this.expr());
+          const one = (): Expr => {
+            const l = this.expr(), t = this.tok;
+            return this.acceptId('to') ? { ...this.pos(t), k: 'bin', op: 'to', l, r: this.expr() } : l;
+          };
+          const values = [one()];
+          while (this.acceptOp(',')) values.push(one());
           cases.push({ values, body: this.block(['case', 'end select']) });
         }
         if (!this.atEnder(['end select'])) this.err('Expected "case" or "end select"');
@@ -604,7 +646,9 @@ class Parser {
           if (this.atEol()) return { ...at, k: 'stopRaster' };
           return { ...at, k: 'stopRaster', name: this.name('the raster procedure to stop').v };
         }
-        this.err('"stop" on its own comes in a later version; use "end" to finish the program');
+        // on its own it ends the program, as "end" does
+        if (['nl', 'eof'].includes(this.peek().t) || this.isOp(':', this.peek()) || this.isId('else', this.peek())) { this.p++; return { ...at, k: 'end' }; }
+        this.err('What to stop: stop sprite n, stop music, stop sample n, stop samples, stop raster; or just "stop" to end the program', this.peek());
       // eslint-disable-next-line no-fallthrough
       case 'sprite': this.p++; return { ...at, ...this.spriteStmt(t) };
       case 'move': {
@@ -710,10 +754,10 @@ class Parser {
         return { ...at, k: 'animate', n, first, last, speed };
       }
       // eslint-disable-next-line no-fallthrough
-      case 'poke': {
+      case 'poke': case 'pokew': {
         this.p++;
         const addr = this.expr(); this.expectOp(',');
-        return { ...at, k: 'poke', addr, e: this.expr() };
+        return { ...at, k: w, addr, e: this.expr() };
       }
       case 'wait': {
         this.p++;
@@ -724,6 +768,12 @@ class Parser {
         if (this.acceptId('sprite')) return { ...at, k: 'waitSprite', n: this.expr() };
         if (this.acceptId('music')) return { ...at, k: 'waitMusic' };
         if (this.acceptId('raster')) return { ...at, k: 'cmd', op: 'waitRaster', args: [this.expr()] };
+        const ft = this.tok;
+        if (ft.t === 'num' && ft.fx !== undefined && (this.isId('seconds', this.peek()) || this.isId('second', this.peek()))) {
+          this.p += 2;
+          if (ft.fx / 256 > 500) this.err('A wait with a fraction is up to 500 seconds', ft);
+          return { ...at, k: 'waitFrac', pal: Math.max(1, Math.round(ft.fx * 50 / 256)), ntsc: Math.max(1, Math.round(ft.fx * 60 / 256)) };
+        }
         const n = this.expr();
         if (this.acceptId('seconds') || this.acceptId('second')) return { ...at, k: 'waitSeconds', n };
         if (this.acceptId('frames') || this.acceptId('frame')) return { ...at, k: 'waitFrames', n };
@@ -741,14 +791,20 @@ class Parser {
       case 'randomize': this.p++; return { ...at, k: 'randomize' };
       case 'dim': {
         this.p++;
-        const n = this.name('an array name');
-        this.expectOp('(');
-        const dims = [this.constExpr('an array size')];
-        if (this.acceptOp(',')) dims.push(this.constExpr('an array size'));
-        if (this.isOp(',')) this.err('Arrays can have one or two sizes, like dim map(40, 25)');
-        this.expectOp(')');
-        if (dims.some((d) => d < 0 || d > 8000)) this.err('An array size must be between 0 and 8000');
-        return { ...at, k: 'dim', name: n.v, dims };
+        const one = (): Stmt => {
+          const p = this.pos();
+          const n = this.name('an array name');
+          this.expectOp('(');
+          const dims = [this.constExpr('an array size')];
+          if (this.acceptOp(',')) dims.push(this.constExpr('an array size'));
+          if (this.isOp(',')) this.err('Arrays can have one or two sizes, like dim map(40, 25)');
+          this.expectOp(')');
+          if (dims.some((d) => d < 0 || d > 8000)) this.err('An array size must be between 0 and 8000');
+          return { ...p, k: 'dim', name: n.v, dims };
+        };
+        const body = [one()];
+        while (this.acceptOp(',')) body.push(one());
+        return body.length === 1 ? { ...body[0], ...at } : { ...at, k: 'group', body };
       }
       case 'const': {
         this.p++;
@@ -771,11 +827,16 @@ class Parser {
         const params: Param[] = [];
         if (this.acceptOp('(') && !this.acceptOp(')')) {
           do {
-            if (this.isId('byref')) this.err('"byref" comes in a later version');
+            const byref = this.isId('byref') && this.peek().t === 'id';
+            if (byref) {
+              if (w === 'function') this.err('"byref" is for procedures: a function gives its answer with "return"');
+              this.p++;
+            }
             const pn = this.name('a parameter name').v;
             const def = this.acceptOp('=') ? this.expr() : undefined;
+            if (def && byref) this.err('A "byref" parameter changes a variable of the caller, so it can\'t have a default value');
             if (!def && params.some((q) => q.def)) this.err('Parameters with a default value must come last');
-            params.push({ name: pn, def });
+            params.push({ name: pn, def, ...(byref ? { byref } : {}) });
           } while (this.acceptOp(','));
           this.expectOp(')');
         }
@@ -839,7 +900,19 @@ class Parser {
         return { ...at, k: 'includeFile', kind, path: f.v, name, width, rate };
       }
       // eslint-disable-next-line no-fallthrough
-      case 'asm': this.err('"asm" blocks come in a later version');
+      case 'asm': {
+        const lines = this.defs.get(t.line);
+        if (!lines || this.peek().t !== 'nl') break;
+        this.p++;
+        this.skipNewlines();
+        if (!(this.isId('end') && this.isId('asm', this.peek()))) this.err('This asm block is missing its "end asm"', t);
+        this.p += 2;
+        return { ...at, k: 'asm', lines, consts: this.consts };
+      }
+    }
+    if (LATER_WORDS.has(w) && !this.own.has(w) && !this.isOp('=', this.peek()) && !this.isOp('(', this.peek())) {
+      const c = this.later(w);
+      if (c) return { ...at, ...c } as Stmt;
     }
     if (w === 'charset' && this.peek().t === 'id' && !['upper', 'lower'].includes(String(this.peek().v))) { this.p++; return { ...at, k: 'charsetUse', name: this.name('a character set name').v }; }
     if (COMMAND_WORDS.has(w) && !this.isOp('=', this.peek()) && !this.isOp('(', this.peek())) {
@@ -875,6 +948,69 @@ class Parser {
   private target(): Target {
     const t = this.name('a variable name');
     return { line: t.line, col: t.col, name: t.v };
+  }
+
+  /** a variable or list element to put something in */
+  private place(): Target {
+    const t = this.target();
+    if (this.isOp('(')) t.idx = this.argList();
+    return t;
+  }
+
+  /** Commands a program's own procedure of the same name goes before (null: not one of them). */
+  private later(w: string): Stmt | null {
+    const at = this.pos();
+    switch (w) {
+      case 'data': {
+        this.p++;
+        const items: (number | string)[] = [];
+        do {
+          const t = this.tok;
+          if (t.t === 'str') {
+            if (t.v.length > 80) this.err('Text holds at most 80 characters', t);
+            this.p++; items.push(t.v);
+          } else items.push(this.constExpr('a data value'));
+        } while (this.acceptOp(','));
+        return { ...at, k: 'data', items };
+      }
+      case 'read': {
+        this.p++;
+        const targets = [this.place()];
+        while (this.acceptOp(',')) targets.push(this.place());
+        return { ...at, k: 'read', targets };
+      }
+      case 'restore': this.p++; return { ...at, k: 'restore', name: this.atEol() || this.isId('else') ? undefined : this.name('a label name').v };
+      case 'swap': {
+        this.p++;
+        const a = this.place();
+        this.expectOp(',', '"," and what to swap it with: swap a, b');
+        return { ...at, k: 'swap', a, b: this.place() };
+      }
+      case 'shuffle': {
+        this.p++;
+        const name = this.name('the list to shuffle').v;
+        if (this.isOp('(')) this.err(`Just the list's name: shuffle ${name}, or shuffle ${name} from 1 to 10 for part of it`);
+        if (!this.acceptId('from')) return { ...at, k: 'shuffle', name };
+        const from = this.expr();
+        this.expectId('to');
+        return { ...at, k: 'shuffle', name, from, to: this.expr() };
+      }
+      case 'increase': case 'decrease': {
+        this.p++;
+        const target = this.place();
+        return { ...at, k: 'increase', target, by: this.acceptId('by') ? this.expr() : undefined, down: w === 'decrease' };
+      }
+      case 'draw': {
+        if (!this.isId('text', this.peek())) return null;
+        this.p += 2;
+        const x = this.expr(); this.expectOp(',', '"," between x and y');
+        const y = this.expr(); this.expectOp(',', '"," and the text: draw text x, y, "HELLO"');
+        const items = this.printItems('size');
+        if (!items.length) this.err('What to write: draw text x, y, "HELLO"');
+        return { ...at, k: 'drawText', x, y, items, size: this.acceptId('size') ? this.expr() : undefined };
+      }
+    }
+    return null;
   }
 
   /** Disk, Ultimate and debugging commands (null: not one of them). */
@@ -951,14 +1087,24 @@ class Parser {
       case 'debug': {
         if (!this.isId('print', this.peek())) return this.err('Expected debug print and what to show, like: debug print "x = "; x');
         this.p += 2;
-        return { ...at, k: 'debugPrint', items: this.print().items };
+        return { ...at, k: 'debugPrint', items: this.printItems() };
       }
     }
     return null;
   }
 
-  private print(): { k: 'print'; at?: [Expr, Expr]; items: PrintItem[] } {
+  private print(): { k: 'print'; at?: [Expr, Expr]; items: PrintItem[] } | { k: 'printCentre'; row: Expr; items: PrintItem[] } {
     let at: [Expr, Expr] | undefined;
+    // print centre row, ... ("centre" on its own is still a variable: print centre; "X")
+    const nx = this.peek();
+    if ((this.isId('centre') || this.isId('center')) && (nx.t === 'num' || (nx.t === 'id' && !['and', 'or', 'xor', 'mod', 'else'].includes(nx.v)))) {
+      this.p++;
+      const row = this.expr();
+      this.expectOp(',', '"," and the text: print centre 12, "GAME OVER"');
+      const items = this.printItems();
+      if (!items.length) this.err('What to print: print centre 12, "GAME OVER"');
+      return { k: 'printCentre', row, items };
+    }
     if (this.acceptId('at')) {
       const x = this.expr(); this.expectOp(',', '"," between the column and the row');
       const y = this.expr();
@@ -966,13 +1112,18 @@ class Parser {
       if (!this.atEol()) { if (!this.acceptOp(',')) this.expectOp(';', '"," after the row'); }
       else return { k: 'print', at, items: [{ sep: ';' }] };
     }
+    return { k: 'print', at, items: this.printItems() };
+  }
+
+  /** things to print, joined with ; or , (up to the end, or the word `stop`) */
+  private printItems(stop?: string): PrintItem[] {
     const items: PrintItem[] = [];
-    while (!this.atEol() && !this.isId('else')) {
+    while (!this.atEol() && !this.isId('else') && !(stop && items.length && this.isId(stop) && !this.isId('of', this.peek()))) {
       if (this.isOp(';') || this.isOp(',')) { items.push({ sep: this.next().v as ';' | ',' }); continue; }
       if (items.length && !('sep' in items[items.length - 1])) this.err('Put ";" or "," between the things to print');
       items.push({ e: this.expr(true) });
     }
-    return { k: 'print', at, items };
+    return items;
   }
 
   private ifStmt(): Stmt & { k: 'if' } {
@@ -1066,7 +1217,9 @@ class Parser {
       case 'plot': return cmd('plot', pair());
       case 'unplot': return cmd('unplot', pair());
       case 'line': case 'box': { const a = pair(); this.expectId('to'); return cmd(w, [...a, ...pair()]); }
-      case 'filled': { this.expectId('box'); const a = pair(); this.expectId('to'); return cmd('fbox', [...a, ...pair()]); }
+      case 'filled': {
+        if (this.acceptId('circle')) { const a = pair(); this.expectOp(',', '"," and the radius'); return cmd('fcircle', [...a, this.expr()]); }
+        this.expectId('box', '"filled box" or "filled circle"'); const a = pair(); this.expectId('to'); return cmd('fbox', [...a, ...pair()]); }
       case 'circle': { const a = pair(); this.expectOp(',', '"," and the radius'); return cmd('circle', [...a, this.expr()]); }
       case 'bitmap': this.expectId('clear'); return cmd('bclear', []);
       case 'scroll': {
@@ -1227,7 +1380,7 @@ class Parser {
     const at = this.pos(t);
     if (t.t === 'num') {
       this.p++;
-      if (t.fx !== undefined) this.err('Numbers with a fraction, like 0.5, only work as speeds: move sprite 0 to 100, 50 speed 0.5 or sprite speed x(0) = 1.5');
+      if (t.fx !== undefined) this.err('Numbers with a fraction, like 0.5, only work as speeds and waits: move sprite 0 to 100, 50 speed 0.5, sprite speed x(0) = 1.5 or wait 0.5 seconds');
       if (t.v > 65535) this.err('Numbers go up to 65535');
       return { ...at, k: 'num', v: t.v };
     }
@@ -1282,10 +1435,18 @@ class Parser {
       this.p += 2;
       return { ...at, k: 'call', name: '$pfire', args: [this.bracketed('a paddle number (1-4)')] };
     }
+    if (w === 'data' && this.isId('left', this.peek())) { this.p += 2; return { ...at, k: 'call', name: '$dleft', args: [] }; }
     if (w === 'joy') {
       this.p++;
       const d = this.tok.t === 'id' ? this.tok.v : '';
-      if (!['up', 'down', 'left', 'right', 'fire'].includes(d)) this.err('Expected joy up(p), joy down(p), joy left(p), joy right(p) or joy fire(p), with p the port (1 or 2)');
+      if (d === 'x' || d === 'y') {
+        this.p++;
+        const port = this.bracketed('a joystick port (1 or 2)');
+        const dir = (dir: 'up' | 'down' | 'left' | 'right'): Expr => ({ ...at, k: 'joy', dir, port });
+        // true is -1, so left - right is -1, 0 or 1
+        return { ...at, k: 'bin', op: '-', l: dir(d === 'x' ? 'left' : 'up'), r: dir(d === 'x' ? 'right' : 'down') };
+      }
+      if (!['up', 'down', 'left', 'right', 'fire'].includes(d)) this.err('Expected joy up(p), joy down(p), joy left(p), joy right(p), joy fire(p), joy x(p) or joy y(p), with p the port (1 or 2)');
       this.p++;
       return { ...at, k: 'joy', dir: d as 'up', port: this.bracketed('a joystick port (1 or 2)') };
     }
@@ -1344,8 +1505,8 @@ export function foldConst(e: Expr): number | undefined {
         case 'and': return w(a & b);
         case 'or': return w(a | b);
         case 'xor': return w(a ^ b);
-        case '<<': return w(a << (b & 15));
-        case '>>': return w(a >> (b & 15));
+        case '<<': return (b & 0xffff) > 15 ? 0 : w(a << b);
+        case '>>': return (b & 0xffff) > 15 ? (a < 0 ? -1 : 0) : w(a >> b);
         case '=': return a === b ? -1 : 0;
         case '<>': return a !== b ? -1 : 0;
         case '<': return a < b ? -1 : 0;
