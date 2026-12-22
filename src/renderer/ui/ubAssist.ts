@@ -102,6 +102,8 @@ export class UBAssist {
         this.render();
         return true;
       }
+      // Enter after a word that is already whole (a variable of yours, a number, a full command) is a new line
+      if (e.key === 'Enter' && this.wholeWord()) { this.close(); return false; }
       if ((e.key === 'Tab' && !e.shiftKey) || e.key === 'Enter') { e.preventDefault(); this.accept(this.items[this.sel]); return true; }
       if (e.key === 'Escape') { e.preventDefault(); this.close(); return true; }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') this.close();
@@ -211,6 +213,19 @@ export class UBAssist {
     this.open = true;
     this.render();
     this.place();
+  }
+
+  /** Is the word at the cursor complete as it is? */
+  private wholeWord(): boolean {
+    const { prefix: p, start } = this.context();
+    if (!p) return false;
+    if (this.items.some((it) => it.label.toLowerCase() === p)) return true;
+    // one of the program's own names, made somewhere else than right here
+    const v = this.ta.value;
+    const rest = v.slice(0, start) + ' ' + v.slice(start + p.length);
+    const name = p.replace(/\$/g, '\\$');
+    return new RegExp(`(^|[\\n:])\\s*(?:(?:function|procedure|label|dim|const|for)\\s+)?${name}\\s*(=|\\(|$)`, 'im').test(rest)
+      || new RegExp(`\\b(?:procedure|function)\\s+\\w+\\$?\\s*\\([^)\\n]*[(,\\s]${name}(?![\\w$])`, 'i').test(rest);
   }
 
   /** Variables, functions, procedures, labels, arrays and constants the program makes. */

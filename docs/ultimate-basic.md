@@ -650,7 +650,7 @@ A program whose code or variables run past $9FFF switches BASIC off by itself
   - New: `data/read/restore/data left`, `shuffle`, `swap`, `increase/decrease`, `sqr`, `sin`, `cos`,
     `distance`, `limit`, `digits$`, `repeat$`, `pokew`, `byref`, `asm … end asm`, `stop`,
     `wait 0.5 seconds`, `print centre`, `case 5 to 9`, `select` with text, several lists in one
-    `dim`, `filled circle`, `draw text`, `joy x/y`. Examples 36-39.
+    `dim`, `filled circle`, `draw text`, `joy x/y`. Examples 36-42 (40 is a complete shooter).
   - The new words give way to a program's own names: a program with its own `distance` function,
     `swap` procedure or `data` variable compiles as before (`LATER_FUNCS`, `LATER_WORDS`).
   - Fixed: a text function used inside its own values (`join$("A", join$("B", "C"))`) lost the
@@ -660,4 +660,6 @@ A program whose code or variables run past $9FFF switches BASIC off by itself
     letters with `charset lower`.
   - Faster: `fill` about 5 times, `filled box` about 5 times (whole bitmap bytes at once, `rt_hspan`),
     `copy` and `fill memory` a page at a time.
+  - Editor: with suggestions open, Enter after a whole word (a variable of yours, a full command)
+    starts a new line instead of putting a suggestion in.
   - `node dist/tests/ubasic.js` runs its parts side by side (`--part "name"` runs one).

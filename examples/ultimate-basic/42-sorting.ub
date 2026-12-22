@@ -1,0 +1,40 @@
+// 42 SORTING: watch a list being mixed up and put in order
+//
+// shuffle mixes the bars. Then bars far apart are compared and swapped, then closer
+// and closer ones (a "comb sort": much quicker than only ever comparing neighbours).
+
+dim bar(39)
+border C_BLACK
+background C_BLACK
+cls
+for i = 0 to 39
+  bar(i) = 1 + i * 22 / 39
+next
+print centre 24, "SHUFFLE, THEN SWAP UNTIL SORTED"
+
+repeat 3
+  shuffle bar
+  for i = 0 to 39
+    show i
+  next
+  gap = 39
+  repeat
+    gap = max(1, gap * 10 / 13)
+    swaps = 0
+    for i = 0 to 39 - gap
+      if bar(i) > bar(i + gap) then
+        swap bar(i), bar(i + gap)
+        increase swaps
+        show i
+        show i + gap
+      end if
+    next
+  until gap = 1 and swaps = 0
+  wait 0.5 seconds
+end repeat
+
+procedure show(x)
+  h = bar(x)
+  fill x, 0, 1, 23 - h, 32, 0
+  fill x, 23 - h, 1, h, 160, 2 + h mod 13
+end procedure

@@ -53,6 +53,9 @@ import ex36 from '../../../examples/ultimate-basic/36-curves.ub';
 import ex37 from '../../../examples/ultimate-basic/37-cards.ub';
 import ex38 from '../../../examples/ultimate-basic/38-asm.ub';
 import ex39 from '../../../examples/ultimate-basic/39-demo.ub';
+import ex40 from '../../../examples/ultimate-basic/40-game-shooter.ub';
+import ex41 from '../../../examples/ultimate-basic/41-plasma.ub';
+import ex42 from '../../../examples/ultimate-basic/42-sorting.ub';
 import boomWav from '../../../examples/ultimate-basic/boom.wav';
 import laserWav from '../../../examples/ultimate-basic/laser.wav';
 import humWav from '../../../examples/ultimate-basic/hum.wav';
@@ -165,6 +168,9 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '37 Cards: data, shuffle, print centre', text: ex37 },
   { name: '38 Machine code and byref', text: ex38 },
   { name: '39 A little demo', text: ex39 },
+  { name: '40 Game: Star patrol', text: ex40 },
+  { name: '41 Plasma: BASIC and machine code', text: ex41 },
+  { name: '42 Sorting', text: ex42 },
 ];
 
 /** what well-known addresses are, for the machine code view */

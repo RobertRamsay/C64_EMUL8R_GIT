@@ -1,0 +1,51 @@
+// 41 PLASMA: BASIC works out a map, machine code colours it in
+//
+// Each place on the screen gets a number from its distance to a point and two waves.
+// Then an asm block (38) adds the time to every number and looks up a colour,
+// a thousand places at a time. "tint" is the list of colours.
+
+const cells = $C000
+border C_BLACK
+cls
+fill 0, 0, 40, 25, 160, 0
+
+for y = 0 to 24
+  for x = 0 to 39
+    d = distance(x, y * 2, 12, 14) * 3
+    d = d + sin(x * 14, 24) + cos(y * 18, 20)
+    poke cells + y * 40 + x, d
+  next
+next
+
+time = 0
+repeat
+  asm
+      ldx #0
+    loop:
+    page: lda cells,x
+      clc
+      adc time
+      lsr
+      lsr
+      and #15
+      tay
+      lda tint,y
+    put: sta $d800,x
+      inx
+      bne loop
+      inc page+2
+      inc put+2
+      lda put+2
+      cmp #$dc
+      bne loop
+      lda #>cells
+      sta page+2
+      lda #$d8
+      sta put+2
+      jmp done
+    tint: .byte 0,6,11,4,14,3,13,1
+          .byte 1,7,10,8,2,9,11,0
+    done:
+  end asm
+  increase time by 3
+until key
