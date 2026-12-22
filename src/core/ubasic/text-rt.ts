@@ -1,4 +1,4 @@
-// Ultimate BASIC runtime: text. A text value lives in a fixed buffer of 81
+// EMUL8R BASIC runtime: text. A text value lives in a fixed buffer of 81
 // bytes: its length (0-80), then the characters (PETSCII). Nothing is ever
 // allocated or tidied up while the program runs, so text never pauses it.
 //

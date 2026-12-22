@@ -57,8 +57,8 @@ export interface Settings {
   /** device: address of a real C64 Ultimate for "Send to C64 Ultimate" (blank = not set), password: its network password */
   /** needPrompt: what happens when a program touches Ultimate hardware that is off (ask = pop-up, auto = switch on, badge = status bar only) */
   ultimate: { browseDir: string; device: string; password: string; needPrompt: 'ask' | 'auto' | 'badge' };
-  /** Ultimate BASIC editor: open, pane width, the text being edited (kept between runs) and its file */
-  /** ub: the Ultimate BASIC editor. scripts/start/cur: what's being edited (one script for a .ub program); project: its name when it's a project (.ubp), else ''; saved: the file as last saved; text: before projects (read once) */
+  /** EMUL8R BASIC editor: open, pane width, the text being edited (kept between runs) and its file */
+  /** ub: the EMUL8R BASIC editor. scripts/start/cur: what's being edited (one script for a .ub program); project: its name when it's a project (.ubp), else ''; saved: the file as last saved; text: before projects (read once) */
   ub: { open: boolean; width: number; text: string; path: string; saved: string; mc: boolean; scripts: { name: string; text: string; folder?: string }[]; start: number; cur: number; project: string; recent: string[] };
   /** dbgBottom: height of the debugger's bottom panel in px (0 = default) */
   ui: { debugger: boolean; lastDir: string; recent: string[]; heatmap: boolean; spriteBounds: boolean; autoSymbols: boolean; symbolPath: string; panelSizes: string; notesWidth: number; history: boolean; binaryMonitor: boolean; mcpLink: boolean; dbgBottom: number; frameDir: string; frameSkipMoved: boolean; frameAutoCrop: boolean; frameIsolate: number; engineNotice: string; joyKeys: boolean; debugStart: boolean; startAddr: string };

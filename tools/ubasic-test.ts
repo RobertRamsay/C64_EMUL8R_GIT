@@ -1,4 +1,4 @@
-// Ultimate BASIC tests: compile programs, run them on the emulator core and
+// EMUL8R BASIC tests: compile programs, run them on the emulator core and
 // check the screen, registers and memory. Usage: npm test (runs after headless).
 
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
@@ -133,7 +133,7 @@ async function runParts(): Promise<never> {
   results.forEach((r) => process.stdout.write(r.out));
   console.log(`seconds: ${jobs.map((j, i) => `${j} ${results[i].secs}`).join(', ')}`);
   const bad = jobs.filter((_, i) => results[i].code !== 0);
-  console.log(bad.length ? `Ultimate BASIC tests failed in: ${bad.join(', ')}` : 'all Ultimate BASIC tests passed');
+  console.log(bad.length ? `EMUL8R BASIC tests failed in: ${bad.join(', ')}` : 'all EMUL8R BASIC tests passed');
   process.exit(bad.length ? 1 : 0);
 }
 if (arg && EX_PART < 0 && !PARTS.includes(arg)) throw new Error(`No part "${arg}". The parts: ${PARTS.join(', ')}`);
@@ -547,7 +547,7 @@ if (part('examples as source')) {
 // written out as assembly source (the C64 Dev Machine export), every example assembles back to the same bytes
 {
   const { readdirSync } = require('node:fs') as typeof import('node:fs');
-  const dir = 'examples/ultimate-basic';
+  const dir = 'examples/emul8r-basic';
   const bad: string[] = [];
   const one = (name: string, text: string, files: Map<string, Uint8Array>) => {
     for (const devMachine of [false, true]) {
@@ -606,7 +606,7 @@ if (part('examples')) {
 // every example compiles without warnings, runs (keys pressed now and then) and ends at READY or keeps running cleanly
 {
   const { readdirSync } = require('node:fs') as typeof import('node:fs');
-  const dir = 'examples/ultimate-basic';
+  const dir = 'examples/emul8r-basic';
   const list = readdirSync(dir).filter((n) => n.endsWith('.ub')).sort();
   for (const f of list.filter((_, i) => EX_PART < 0 || i % EX_PARTS === EX_PART)) {
     try {
@@ -902,7 +902,7 @@ if (part('stage 4: the command catalogue')) {
   const bad: string[] = [];
   for (const en of CATALOGUE) {
     if (!en.example) continue;
-    const exFiles = new Map(includedFiles(en.example).map((p) => [p, new Uint8Array(readFileSync(join('examples/ultimate-basic', p)))] as [string, Uint8Array]));
+    const exFiles = new Map(includedFiles(en.example).map((p) => [p, new Uint8Array(readFileSync(join('examples/emul8r-basic', p)))] as [string, Uint8Array]));
     try { compile(en.example, { files: exFiles }); } catch (e) { bad.push(`${en.name}: ${e instanceof UBError ? e.message : String(e)}`); }
   }
   check(`every example in the command catalogue compiles (${CATALOGUE.filter((x) => x.example).length} examples)`, bad.length === 0, bad.join('\n'));
@@ -986,7 +986,7 @@ if (part('projects (several scripts)')) {
   screenHas('a constant can be used before the line that makes it', 'print SIZE * 2\nconst SIZE = HALF * 2\nconst HALF = 4', ['16']);
 
   // the example project
-  const ex = readProject(readFileSync('examples/ultimate-basic/21-project-catch.ubp', 'utf8'));
+  const ex = readProject(readFileSync('examples/emul8r-basic/21-project-catch.ubp', 'utf8'));
   try {
     const r = compileProject(ex);
     const c = runPrg(r.prg, 100);

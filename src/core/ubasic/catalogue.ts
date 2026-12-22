@@ -1,4 +1,4 @@
-// Ultimate BASIC command catalogue: one list that feeds autocomplete, hover
+// EMUL8R BASIC command catalogue: one list that feeds autocomplete, hover
 // help, parameter hints and the command reference, so they never disagree.
 // A test compiles every example in here.
 //

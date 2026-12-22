@@ -408,7 +408,7 @@ export class McpLink {
 
   cmd_changes() { return { changes: this.changes.map((ch) => ({ change: ch.id, label: ch.label, at: new Date(ch.at).toISOString() })), overrides: this.overrideList() }; }
 
-  // ------------------------------------------------------------- commands: Ultimate BASIC
+  // ------------------------------------------------------------- commands: EMUL8R BASIC
   /** Source given to a tool: one program, or a whole project file (.ubp text). */
   private ubSource(a: { source?: unknown; project?: unknown }): { proj: Project; project: boolean } {
     if (typeof a.source !== 'string') throw new Error('source: the program text');
@@ -448,7 +448,7 @@ export class McpLink {
     }
     const before = ed.mcpSnapshot();
     await ed.mcpWrite(given.proj, given.project);
-    const change = this.record(given.project ? `Ultimate BASIC project ${given.proj.name} put in the editor` : 'Ultimate BASIC program put in the editor', () => void ed.mcpRestore(before));
+    const change = this.record(given.project ? `EMUL8R BASIC project ${given.proj.name} put in the editor` : 'EMUL8R BASIC program put in the editor', () => void ed.mcpRestore(before));
     return { change, ...ed.mcpState() };
   }
 

@@ -1,4 +1,4 @@
-// Ultimate BASIC: lexer and parser. Source text -> program tree.
+// EMUL8R BASIC: lexer and parser. Source text -> program tree.
 // Capitals don't matter; statements end at a new line or ':'; comments start
 // with ' or rem. Errors are thrown as UBError with a line and column.
 
@@ -208,7 +208,7 @@ export type CmdOp = 'setchar' | 'setcolour' | 'fill' | 'reverse' | 'screen' | 's
   | 'copy' | 'fillmem' | 'sys' | 'mousePort' | 'speed' | 'badlines';
 
 export interface Param { name: string; def?: Expr; /** changes go back to the caller's variable */ byref?: boolean }
-/** lib: part of the built-in library (written in Ultimate BASIC), not the user's program */
+/** lib: part of the built-in library (written in EMUL8R BASIC), not the user's program */
 export interface Routine extends Pos { name: string; isFunction: boolean; params: Param[]; body: Stmt[]; lib?: boolean }
 export interface Program { main: Stmt[]; routines: Routine[]; /** where the machine code goes (code at $C000) */ codeAt?: { addr: number } & Pos;
   /** where the second SID is (sid2 at $D420): voices 4-6 */ sid2?: { addr: number } & Pos;

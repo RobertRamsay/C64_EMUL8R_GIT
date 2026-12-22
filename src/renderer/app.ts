@@ -86,7 +86,7 @@ export class App {
   private dbgBtn!: HTMLButtonElement;
   private speedBtn!: HTMLButtonElement;
   private ultimateBtn!: HTMLButtonElement;
-  /** the Ultimate BASIC editor pane */
+  /** the EMUL8R BASIC editor pane */
   ubEditor!: UBEditor;
   private sidBar!: HTMLElement;
   private sidPrevBtn!: HTMLButtonElement;
@@ -427,7 +427,7 @@ export class App {
     // registers), the file browser, and sending to a real Ultimate
     this.ultimateBtn = btn('Ultimate', { icon: 'ultimate', title: 'C64 Ultimate: Ultimate 64 mode, REU, file browser (Ctrl+U), send to a real Ultimate' });
     main.append(this.ultimateBtn);
-    // Ultimate BASIC: the editor pane beside the screen
+    // EMUL8R BASIC: the editor pane beside the screen
     main.append(this.ubEditor.button);
     dropdown(this.ultimateBtn, () => {
       const m = this.settings.machine;
@@ -952,7 +952,7 @@ export class App {
       toast(`${name} is an Ultimate support file — open or drop the .prg or .zip instead`, true, 4500);
       return;
     }
-    // a program starting (or a snapshot): the last Ultimate BASIC program's breakpoints and debug print go
+    // a program starting (or a snapshot): the last EMUL8R BASIC program's breakpoints and debug print go
     if (autostart || detectMedia(name, data) === 'snapshot') this.ubEditor?.dropDebug();
     try {
       if (path) {
@@ -2046,7 +2046,7 @@ export class App {
     void this.loadMediaSymbols(this.symbolMediaPath);
   }
 
-  /** Names from a program just compiled (Ultimate BASIC): variables, procedures, runtime routines. They go with the next program loaded. */
+  /** Names from a program just compiled (EMUL8R BASIC): variables, procedures, runtime routines. They go with the next program loaded. */
   addProgramSymbols(list: { addr: number; name: string }[]): void {
     const labels = this.c64.labels;
     for (const { addr, name } of list) {

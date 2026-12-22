@@ -26,7 +26,7 @@ border C_BLACK
 background C_BLACK
 ink C_WHITE
 cls
-print centre 3, "ULTIMATE BASIC"
+print centre 3, "EMUL8R BASIC"
 print centre 5, "PLAIN ENGLISH, REAL MACHINE CODE"
 print centre 12, "GETTING READY"
 

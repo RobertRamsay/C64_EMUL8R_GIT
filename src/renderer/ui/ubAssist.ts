@@ -1,4 +1,4 @@
-// Ultimate BASIC editor help, as in modern code editors: suggestions while
+// EMUL8R BASIC editor help, as in modern code editors: suggestions while
 // typing (with descriptions; Tab or Enter accepts), Tab stops in templates,
 // a hint line with the syntax of the command at the cursor, and help when
 // the mouse rests on a word. Everything comes from the command catalogue.

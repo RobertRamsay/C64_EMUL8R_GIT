@@ -1,4 +1,4 @@
-// Ultimate BASIC runtime, sprites: a raster interrupt once per frame moves
+// EMUL8R BASIC runtime, sprites: a raster interrupt once per frame moves
 // sprites (glides and drifting), applies the screen-edge rules, animates them,
 // collects collisions and writes the VIC-II registers. Positions are screen
 // pixels (0,0 = top-left of the text area), kept with a 1/256 fraction.

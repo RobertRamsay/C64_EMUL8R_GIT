@@ -1,4 +1,4 @@
-// Ultimate BASIC runtime: disk (through the KERNAL, so any drive works: a
+// EMUL8R BASIC runtime: disk (through the KERNAL, so any drive works: a
 // 1541, an SD2IEC, the Ultimate's own drives) and the Ultimate 64 hardware
 // (turbo registers $D030/$D031, the REU at $DF00, the command interface's
 // identification byte at $DF1D). Plus rt_dbg, the spot "debug print" calls.

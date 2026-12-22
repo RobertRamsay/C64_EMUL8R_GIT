@@ -1,4 +1,4 @@
-// Ultimate BASIC: a small 6502 emitter with labels, used by the code
+// EMUL8R BASIC: a small 6502 emitter with labels, used by the code
 // generator and the runtime library. Variables live in "bss" (reserved after
 // the code, not stored in the .prg, cleared when the program starts).
 

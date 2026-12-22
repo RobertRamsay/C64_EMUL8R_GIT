@@ -1,6 +1,6 @@
-# Ultimate BASIC — design proposal
+# EMUL8R BASIC — design proposal
 
-Working name. Status (2026-12-20): stages 1-6f built (compiler, editor, sprites/input/sound, suggestions and reference, projects, graphics/text/includes/raster/mouse/disk/Ultimate/samples/debugging); see section 13.
+Named EMUL8R BASIC on 2026-12-22 (called "Ultimate BASIC" up to 0.4.41). Status (2026-12-20): stages 1-6f built (compiler, editor, sprites/input/sound, suggestions and reference, projects, graphics/text/includes/raster/mouse/disk/Ultimate/samples/debugging); see section 13.
 
 A BASIC for the C64 that reads as close to plain English as possible and
 turns the hardware registers into simple words: `border C_WHITE`,
@@ -10,7 +10,7 @@ sell them, no credit needed (welcome, though).
 
 ## 1. How it works
 
-- A **Ultimate BASIC** button to the right of the Ultimate button opens the
+- An **EMUL8R BASIC** button to the right of the Ultimate button opens the
   editor beside the C64 screen.
 - **Run** (Ctrl+Enter) compiles the program to 6510 machine code and starts it.
   With the program already running, Ctrl+Enter recompiles and restarts it.
@@ -295,7 +295,7 @@ script list).
   send or attach, nothing to get out of step. Each script is a section:
 
   ```
-  ' Ultimate BASIC project: open it in C64EMUL8R (Ultimate BASIC, Open)
+  ' EMUL8R BASIC project: open it in C64EMUL8R (EMUL8R BASIC, Open)
   @project Catch the stars
   @start main
   @script main
@@ -323,7 +323,7 @@ script list).
 - **Ctrl+P** jumps to a script, procedure, function or label by name.
 - **Undo history per script** (each has its own text box); the whole project
   is kept between sessions; **recent files** on the Open menu.
-- Example: `examples/ultimate-basic/21-project-catch.ubp` (the catch game
+- Example: `examples/emul8r-basic/21-project-catch.ubp` (the catch game
   as five scripts, Examples menu).
 - **Folders** (built): a script's ⋯ menu moves it to a folder (`@folder name` lines in the .ubp,
   before the scripts in it); folder headings fold up. **Drag a script** to reorder it, or onto
@@ -355,7 +355,7 @@ in the debugger with variables by name in the Watch tab.
 
 ## 8. Built-in reference
 
-- On the Ultimate BASIC menu: **Command reference**, a searchable document of
+- On the EMUL8R BASIC menu: **Command reference**, a searchable document of
   every command — an expanded form of what autocomplete shows.
 - Each entry: syntax, description, parameters with ranges, the hardware
   register it touches, an example with a **Try it** button (runs it in the
@@ -380,7 +380,7 @@ in the debugger with variables by name in the Watch tab.
   I/O, your code and your variables, plus bytes used and free.
 - **Examples**: 01 Hello … 12 Code at, and a dice game, each fully commented,
   covering every command built so far (Examples menu; files in
-  `examples/ultimate-basic`). New commands get an example as they are added.
+  `examples/emul8r-basic`). New commands get an example as they are added.
 
 ## 9b. Extras
 
@@ -417,7 +417,7 @@ build and may update its recent files.
 ## 11. Open questions
 
 1. Compile (recommended) or interpret.
-2. Final name (the itch page says the emulator isn't affiliated with the C64
+2. Final name: settled, EMUL8R BASIC (the itch page says the emulator isn't affiliated with the C64
    Ultimate makers).
 
 ## 12. First version
@@ -481,7 +481,7 @@ interrupts, disk, Ultimate commands, source-level debugging.
     cell. Multicolour: a pen the cell already has keeps its bit pair, otherwise a free one
     (still the background colour), otherwise the colour RAM one is replaced.
     Plot and the screen cells are machine code (`gfx-rt.ts`); line, box, filled box, circle and
-    fill are a small library written in Ultimate BASIC (`lib.ts`), compiled in only when used
+    fill are a small library written in EMUL8R BASIC (`lib.ts`), compiled in only when used
     (`ub_` names, kept out of the line map). Speed: plot about 300 cycles; `line` is
     machine code now (rt_line, Bresenham with 16-bit values calling plot): about 440 cycles a
     pixel, against 670 for the BASIC library version (box uses it too). A hires fast path that steps

@@ -492,7 +492,7 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 #screen-wrap.ultimate { box-shadow: 0 0 0 1px #000, 0 0 0 2px rgba(255, 140, 40, .75), 0 16px 50px rgba(0, 0, 0, .6), 0 0 46px rgba(255, 140, 40, .28); }
 #app.pure #screen-wrap.ultimate { box-shadow: none !important; }
 
-/* ------------------------------------------------------------ Ultimate BASIC editor */
+/* ------------------------------------------------------------ EMUL8R BASIC editor */
 #work-row { display: flex; min-height: 0; }
 #work-row > #workspace { flex: 1; min-width: 0; }
 #app.pure #ub-pane { display: none; }
@@ -558,7 +558,7 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-code textarea::-webkit-scrollbar-corner, .ub-mc::-webkit-scrollbar-corner { background: transparent; }
 .ub-code .named { color: #ffcb6b; }
 .ub-mem-bar .spr { background: #e0a040; }
-/* Ultimate BASIC: suggestions, hint line, hover help, reference */
+/* EMUL8R BASIC: suggestions, hint line, hover help, reference */
 .ub-ac { position: absolute; z-index: 20; display: flex; width: min(560px, 92%); max-height: 230px; background: #1b1d27; border: 1px solid var(--line2); border-radius: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, .55); font-size: 12px; overflow: hidden; }
 .ub-ac[hidden] { display: none; }
 .ub-ac-list { flex: 1 1 55%; min-width: 0; overflow: auto; padding: 3px 0; }
@@ -611,7 +611,7 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-ref-related { display: flex; flex-wrap: wrap; gap: 4px; }
 .ub-ref-related button { background: var(--bg2); border: 1px solid var(--line); border-radius: 4px; padding: 2px 7px; color: var(--text); font-family: var(--mono); font-size: 11px; cursor: pointer; }
 .ub-ref-related button:hover { border-color: var(--accent); }
-/* Ultimate BASIC projects: the script list and Ctrl+P */
+/* EMUL8R BASIC projects: the script list and Ctrl+P */
 .ub-scripts { flex: none; width: 128px; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--bg1); overflow-y: auto; font-size: 12px; }
 .ub-scripts[hidden] { display: none; }
 .ub-scripts-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 4px 3px 8px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; border-bottom: 1px solid var(--line); }
@@ -638,7 +638,7 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-mem-bar .bmp { background: #3f8fbf; }
 .ub-mem-bar .inc { background: #c060a0; }
 
-/* ------------------------------------------------------------ Ultimate BASIC picture editors (ubPixels.ts) */
+/* ------------------------------------------------------------ EMUL8R BASIC picture editors (ubPixels.ts) */
 .ubpx-modal { width: auto; max-width: 96vw; }
 .ubpx-body { display: flex; gap: 18px; align-items: flex-start; }
 .ubpx-side { display: flex; flex-direction: column; gap: 10px; width: 300px; }
@@ -657,7 +657,7 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ubpx-info { font-size: 12px; opacity: .85; }
 .ubpx-status { font-size: 12px; opacity: .7; align-self: center; }
 
-/* Ultimate BASIC script list: folders and drag to reorder */
+/* EMUL8R BASIC script list: folders and drag to reorder */
 .ub-folder { display: flex; align-items: center; gap: 4px; padding: 3px 6px; margin-top: 4px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; opacity: .75; cursor: pointer; user-select: none; }
 .ub-folder:hover { opacity: 1; }
 .ub-folder .tw { width: 10px; display: inline-block; }

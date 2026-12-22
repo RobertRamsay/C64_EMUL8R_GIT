@@ -86,7 +86,7 @@ export interface Breakpoint {
   condition?: string;
   temporary?: boolean;
   hits: number;
-  /** a log point: called when reached, and the machine keeps running (Ultimate BASIC's debug print) */
+  /** a log point: called when reached, and the machine keeps running (EMUL8R BASIC's debug print) */
   log?: () => void;
 }
 
@@ -602,7 +602,7 @@ export class C64 implements CpuBus, VicMemory {
       return this.uci.read(addr);
     }
     if (this.isSid2(addr)) { this.syncSid(); return this.sid2!.read(addr); }
-    // looking for Ultimate Audio: its version byte (Ultimate BASIC checks these two before it plays a sample)
+    // looking for Ultimate Audio: its version byte (EMUL8R BASIC checks these two before it plays a sample)
     if ((addr === 0xdf2b || addr === 0xdf3f) && !this.cart) this.ultimateUse.audio = true;
     if (this.isSampler(addr)) { this.syncSid(); return this.sampler.read(addr); }
     if (this.reu) return this.reu.read(addr);

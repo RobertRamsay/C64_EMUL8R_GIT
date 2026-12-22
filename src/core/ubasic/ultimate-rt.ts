@@ -1,4 +1,4 @@
-// Ultimate BASIC runtime: the Ultimate's sample player ("Ultimate Audio", $DF20-$DFFF)
+// EMUL8R BASIC runtime: the Ultimate's sample player ("Ultimate Audio", $DF20-$DFFF)
 // and its command interface ($DF1C-$DF1F).
 //
 // Samples: 7 channels, channel c's registers at $DF20 + (c - 1) * 32. A channel plays

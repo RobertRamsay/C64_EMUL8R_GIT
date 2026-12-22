@@ -1,4 +1,4 @@
-// Ultimate BASIC command-line compiler: npm run ub -- game.ub [game.prg]
+// EMUL8R BASIC command-line compiler: npm run ub -- game.ub [game.prg]
 // (or a project: npm run ub -- game.ubp). Writes a .prg that runs on any C64
 // (or drag it onto C64EMUL8R). Included files are found next to the source.
 

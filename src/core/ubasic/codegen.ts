@@ -1,4 +1,4 @@
-// Ultimate BASIC code generator: program tree -> 6510 machine code (.prg).
+// EMUL8R BASIC code generator: program tree -> 6510 machine code (.prg).
 //
 // Layout: BASIC line "10 SYS2061" at $0801, code from $080D, then the used
 // runtime routines, then text. With "code at $C000" the code is built for that
@@ -100,7 +100,7 @@ const stubFor = (addr: number) => [0x0b, 0x08, 0x0a, 0x00, 0x9e, ...String(addr)
 const EARLY_FRAMES = 0x0840;
 const hex4 = (v: number) => '$' + v.toString(16).toUpperCase().padStart(4, '0');
 
-/** Compile Ultimate BASIC source. Throws UBError (with line and column) for mistakes. */
+/** Compile EMUL8R BASIC source. Throws UBError (with line and column) for mistakes. */
 export interface CompileOptions {
   /** the contents of included files, by the path written in the program */
   files?: ReadonlyMap<string, Uint8Array>;

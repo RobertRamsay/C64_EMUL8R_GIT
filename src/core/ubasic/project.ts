@@ -1,10 +1,10 @@
-// Ultimate BASIC projects: a program made of several scripts, like Game Maker.
+// EMUL8R BASIC projects: a program made of several scripts, like Game Maker.
 // The start script runs; the others hold functions, procedures, constants,
 // arrays and sprites that every script can use. They're compiled together.
 //
 // A project is one text file (.ubp), so it's easy to keep and to pass around:
 //
-//   ' Ultimate BASIC project
+//   ' EMUL8R BASIC project
 //   @project Catch the stars
 //   @start main
 //   @script main
@@ -21,7 +21,7 @@ export interface Script { name: string; text: string; /** a folder in the script
 export interface Project { name: string; /** index of the script that runs */ start: number; scripts: Script[] }
 
 export const PROJECT_EXT = 'ubp';
-const HEAD = "' Ultimate BASIC project: open it in C64EMUL8R (Ultimate BASIC, Open)";
+const HEAD = "' EMUL8R BASIC project: open it in C64EMUL8R (EMUL8R BASIC, Open)";
 
 export function writeProject(p: Project): string {
   const out = [HEAD, `@project ${p.name}`, `@start ${p.scripts[p.start]?.name ?? ''}`];
@@ -53,7 +53,7 @@ export function readProject(text: string): Project {
       return;
     }
     if (cur) cur.push(l.startsWith('@@') ? l.slice(1) : l);
-    else if (l.trim() && !l.startsWith("'")) throw new Error(`This isn't an Ultimate BASIC project (line ${i + 1})`);
+    else if (l.trim() && !l.startsWith("'")) throw new Error(`This isn't an EMUL8R BASIC project (line ${i + 1})`);
   });
   close();
   if (!scripts.length) throw new Error('This project has no scripts');

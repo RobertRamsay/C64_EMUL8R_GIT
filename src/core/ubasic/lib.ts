@@ -1,4 +1,4 @@
-// Ultimate BASIC's built-in library, written in Ultimate BASIC: commands that
+// EMUL8R BASIC's built-in library, written in EMUL8R BASIC: commands that
 // are easy to say in BASIC on top of a machine-code one (plot, char). Only the
 // procedures a program uses are compiled in. Their names start with ub_.
 

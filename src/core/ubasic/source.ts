@@ -1,4 +1,4 @@
-// Ultimate BASIC: write a compiled program out as 6502 assembly source, with the
+// EMUL8R BASIC: write a compiled program out as 6502 assembly source, with the
 // compiler's own names for routines, variables and text, so it can be opened
 // and changed in an assembler-based tool (the C64 Dev Machine export).
 //
@@ -153,7 +153,7 @@ export function toSource(src: ProgramSource, title: string, opt: SourceOptions =
     } else emit(`    ${ins}`);
     pc += len;
   }
-  const head = [`; ${plain(title)}`, '; made by Ultimate BASIC in C64EMUL8R: the compiled program, as assembly source', ''];
+  const head = [`; ${plain(title)}`, '; made by EMUL8R BASIC in C64EMUL8R: the compiled program, as assembly source', ''];
   const text = [...head, ...eq, '', `* = ${h4(from)}`, '', ...blocks.map((b) => `; ---- ${plain(b.title)}\n${b.text}`)].join('\n');
   const out = new Map<string, number>();
   for (const [l, a] of src.labels) out.set(nm(l), a);

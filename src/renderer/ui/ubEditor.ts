@@ -1,4 +1,4 @@
-// Ultimate BASIC editor: a pane beside the C64 screen. Type a program,
+// EMUL8R BASIC editor: a pane beside the C64 screen. Type a program,
 // Ctrl+Enter (or F5) compiles it to machine code and runs it. Mistakes are
 // checked while typing and shown in plain English under the code.
 
@@ -13,62 +13,62 @@ import { UBAssist } from './ubAssist';
 import { openReference } from './ubReference';
 import { editCharset, editSpriteFrame, readCharset, type CharsetFile } from './ubPixels';
 import { devMachineProject } from '../../core/ubasic/devmachine';
-import ex01 from '../../../examples/ultimate-basic/01-hello.ub';
-import ex02 from '../../../examples/ultimate-basic/02-colours.ub';
-import ex03 from '../../../examples/ultimate-basic/03-numbers.ub';
-import ex04 from '../../../examples/ultimate-basic/04-decisions.ub';
-import ex05 from '../../../examples/ultimate-basic/05-loops.ub';
-import ex06 from '../../../examples/ultimate-basic/06-functions.ub';
-import ex07 from '../../../examples/ultimate-basic/07-arrays.ub';
-import ex08 from '../../../examples/ultimate-basic/08-random.ub';
-import ex09 from '../../../examples/ultimate-basic/09-timing-and-keys.ub';
-import ex10 from '../../../examples/ultimate-basic/10-jumps.ub';
-import ex11 from '../../../examples/ultimate-basic/11-memory.ub';
-import ex12 from '../../../examples/ultimate-basic/12-code-at.ub';
-import ex13 from '../../../examples/ultimate-basic/13-sprites.ub';
-import ex14 from '../../../examples/ultimate-basic/14-joystick.ub';
-import ex15 from '../../../examples/ultimate-basic/15-sprite-motion.ub';
-import ex16 from '../../../examples/ultimate-basic/16-collisions.ub';
-import ex17 from '../../../examples/ultimate-basic/17-keys.ub';
-import ex18 from '../../../examples/ultimate-basic/18-sound.ub';
-import ex19 from '../../../examples/ultimate-basic/19-music.ub';
-import ex20 from '../../../examples/ultimate-basic/20-game-catch.ub';
-import diceExample from '../../../examples/ultimate-basic/dice.ub';
-import ex21 from '../../../examples/ultimate-basic/21-project-catch.ubp';
-import ex22 from '../../../examples/ultimate-basic/22-screen.ub';
-import ex23 from '../../../examples/ultimate-basic/23-bitmap.ub';
-import ex24 from '../../../examples/ultimate-basic/24-raster-scrolling.ub';
-import ex25 from '../../../examples/ultimate-basic/25-text-guess-the-word.ub';
-import ex26 from '../../../examples/ultimate-basic/26-include-maze.ub';
-import ex27 from '../../../examples/ultimate-basic/27-raster-procedures.ub';
-import ex28 from '../../../examples/ultimate-basic/28-mouse-paint.ub';
-import ex29 from '../../../examples/ultimate-basic/29-disk-high-scores.ub';
-import ex30 from '../../../examples/ultimate-basic/30-ultimate-64.ub';
-import ex31 from '../../../examples/ultimate-basic/31-debugging.ub';
-import ex32 from '../../../examples/ultimate-basic/32-samples.ub';
-import ex33 from '../../../examples/ultimate-basic/33-ultimate-commands.ub';
-import ex34 from '../../../examples/ultimate-basic/34-two-sids.ub';
-import ex35 from '../../../examples/ultimate-basic/35-screen-shift.ub';
-import ex36 from '../../../examples/ultimate-basic/36-curves.ub';
-import ex37 from '../../../examples/ultimate-basic/37-cards.ub';
-import ex38 from '../../../examples/ultimate-basic/38-asm.ub';
-import ex39 from '../../../examples/ultimate-basic/39-demo.ub';
-import ex40 from '../../../examples/ultimate-basic/40-game-shooter.ub';
-import ex41 from '../../../examples/ultimate-basic/41-plasma.ub';
-import ex42 from '../../../examples/ultimate-basic/42-sorting.ub';
-import boomWav from '../../../examples/ultimate-basic/boom.wav';
-import laserWav from '../../../examples/ultimate-basic/laser.wav';
-import humWav from '../../../examples/ultimate-basic/hum.wav';
-import mazeBin from '../../../examples/ultimate-basic/maze.bin';
-import coloursBin from '../../../examples/ultimate-basic/colours.bin';
-import rocketBin from '../../../examples/ultimate-basic/rocket.bin';
+import ex01 from '../../../examples/emul8r-basic/01-hello.ub';
+import ex02 from '../../../examples/emul8r-basic/02-colours.ub';
+import ex03 from '../../../examples/emul8r-basic/03-numbers.ub';
+import ex04 from '../../../examples/emul8r-basic/04-decisions.ub';
+import ex05 from '../../../examples/emul8r-basic/05-loops.ub';
+import ex06 from '../../../examples/emul8r-basic/06-functions.ub';
+import ex07 from '../../../examples/emul8r-basic/07-arrays.ub';
+import ex08 from '../../../examples/emul8r-basic/08-random.ub';
+import ex09 from '../../../examples/emul8r-basic/09-timing-and-keys.ub';
+import ex10 from '../../../examples/emul8r-basic/10-jumps.ub';
+import ex11 from '../../../examples/emul8r-basic/11-memory.ub';
+import ex12 from '../../../examples/emul8r-basic/12-code-at.ub';
+import ex13 from '../../../examples/emul8r-basic/13-sprites.ub';
+import ex14 from '../../../examples/emul8r-basic/14-joystick.ub';
+import ex15 from '../../../examples/emul8r-basic/15-sprite-motion.ub';
+import ex16 from '../../../examples/emul8r-basic/16-collisions.ub';
+import ex17 from '../../../examples/emul8r-basic/17-keys.ub';
+import ex18 from '../../../examples/emul8r-basic/18-sound.ub';
+import ex19 from '../../../examples/emul8r-basic/19-music.ub';
+import ex20 from '../../../examples/emul8r-basic/20-game-catch.ub';
+import diceExample from '../../../examples/emul8r-basic/dice.ub';
+import ex21 from '../../../examples/emul8r-basic/21-project-catch.ubp';
+import ex22 from '../../../examples/emul8r-basic/22-screen.ub';
+import ex23 from '../../../examples/emul8r-basic/23-bitmap.ub';
+import ex24 from '../../../examples/emul8r-basic/24-raster-scrolling.ub';
+import ex25 from '../../../examples/emul8r-basic/25-text-guess-the-word.ub';
+import ex26 from '../../../examples/emul8r-basic/26-include-maze.ub';
+import ex27 from '../../../examples/emul8r-basic/27-raster-procedures.ub';
+import ex28 from '../../../examples/emul8r-basic/28-mouse-paint.ub';
+import ex29 from '../../../examples/emul8r-basic/29-disk-high-scores.ub';
+import ex30 from '../../../examples/emul8r-basic/30-ultimate-64.ub';
+import ex31 from '../../../examples/emul8r-basic/31-debugging.ub';
+import ex32 from '../../../examples/emul8r-basic/32-samples.ub';
+import ex33 from '../../../examples/emul8r-basic/33-ultimate-commands.ub';
+import ex34 from '../../../examples/emul8r-basic/34-two-sids.ub';
+import ex35 from '../../../examples/emul8r-basic/35-screen-shift.ub';
+import ex36 from '../../../examples/emul8r-basic/36-curves.ub';
+import ex37 from '../../../examples/emul8r-basic/37-cards.ub';
+import ex38 from '../../../examples/emul8r-basic/38-asm.ub';
+import ex39 from '../../../examples/emul8r-basic/39-demo.ub';
+import ex40 from '../../../examples/emul8r-basic/40-game-shooter.ub';
+import ex41 from '../../../examples/emul8r-basic/41-plasma.ub';
+import ex42 from '../../../examples/emul8r-basic/42-sorting.ub';
+import boomWav from '../../../examples/emul8r-basic/boom.wav';
+import laserWav from '../../../examples/emul8r-basic/laser.wav';
+import humWav from '../../../examples/emul8r-basic/hum.wav';
+import mazeBin from '../../../examples/emul8r-basic/maze.bin';
+import coloursBin from '../../../examples/emul8r-basic/colours.bin';
+import rocketBin from '../../../examples/emul8r-basic/rocket.bin';
 
 /** files the bundled examples include (found by name while the program isn't saved) */
 const EXAMPLE_FILES: Record<string, Uint8Array> = { 'rocket.bin': rocketBin, 'maze.bin': mazeBin, 'colours.bin': coloursBin, 'boom.wav': boomWav, 'laser.wav': laserWav, 'hum.wav': humWav };
 
-const UB_FILTERS = [{ name: 'Ultimate BASIC program or project', extensions: ['ub', PROJECT_EXT, 'txt'] }];
-const PROGRAM_FILTERS = [{ name: 'Ultimate BASIC program', extensions: ['ub'] }];
-const PROJECT_FILTERS = [{ name: 'Ultimate BASIC project', extensions: [PROJECT_EXT] }];
+const UB_FILTERS = [{ name: 'EMUL8R BASIC program or project', extensions: ['ub', PROJECT_EXT, 'txt'] }];
+const PROGRAM_FILTERS = [{ name: 'EMUL8R BASIC program', extensions: ['ub'] }];
+const PROJECT_FILTERS = [{ name: 'EMUL8R BASIC project', extensions: [PROJECT_EXT] }];
 const PRG_FILTERS = [{ name: 'C64 program', extensions: ['prg'] }];
 const CHARSET_FILTERS = [{ name: 'Character set', extensions: ['64c', 'bin', 'chr'] }];
 
@@ -98,14 +98,14 @@ export function drawTargetAt(lines: string[], at: number): DrawTarget | null {
   return null;
 }
 
-const STARTER = `' Welcome to Ultimate BASIC!
+const STARTER = `' Welcome to EMUL8R BASIC!
 ' Press Ctrl+Enter (or F5) to run. Esc goes back to the C64.
 
 border C_LIGHT_BLUE
 background C_BLUE
 ink C_WHITE
 cls
-print "HELLO FROM ULTIMATE BASIC"
+print "HELLO FROM EMUL8R BASIC"
 for i = 1 to 5
   print "LINE "; i
 next
@@ -304,7 +304,7 @@ export class UBEditor {
   constructor(private app: App) {
     this.pane = document.getElementById('ub-pane')!;
     const s = app.settings.ub;
-    this.button = btn('Ultimate BASIC', { icon: 'code', title: 'Ultimate BASIC: write a program in plain English and run it (Ctrl+E)', onClick: () => this.toggle() });
+    this.button = btn('EMUL8R BASIC', { icon: 'code', title: 'EMUL8R BASIC: write a program in plain English and run it (Ctrl+E)', onClick: () => this.toggle() });
 
     this.pre = h('pre', { 'aria-hidden': 'true' });
     this.gutter = h('div', { class: 'ub-gutter', 'aria-hidden': 'true' });
@@ -346,7 +346,7 @@ export class UBEditor {
 
     this.pane.append(
       h('div', { class: 'ub-bar' },
-        h('span', { class: 'ub-title' }, 'Ultimate BASIC'),
+        h('span', { class: 'ub-title' }, 'EMUL8R BASIC'),
         btn('Run', { icon: 'play', cls: 'small primary', title: 'Compile and run (Ctrl+Enter or F5)', onClick: () => void this.run() }),
         newMenu, openMenu, saveMenu, examplesMenu,
         btn('Reference', { icon: 'help', cls: 'small', title: 'Every command, with examples (F1 on a word opens its page)', onClick: () => this.reference() }),
@@ -392,7 +392,7 @@ export class UBEditor {
   private get ta(): HTMLTextAreaElement { return this.tas[this.cur]; }
 
   private makeTextarea(text: string): HTMLTextAreaElement {
-    const ta = h('textarea', { spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', wrap: 'off', 'aria-label': 'Ultimate BASIC program' }) as HTMLTextAreaElement;
+    const ta = h('textarea', { spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', wrap: 'off', 'aria-label': 'EMUL8R BASIC program' }) as HTMLTextAreaElement;
     ta.value = text;
     ta.hidden = true;
     ta.setSelectionRange(0, 0);
@@ -1078,7 +1078,7 @@ export class UBEditor {
     if (b.script !== undefined && b.script !== this.cur) this.show(b.script, false);
     this.goTo(b.line, 1);
     const where = this.isProject && b.script !== undefined ? `${this.proj.scripts[b.script]?.name}, line ${b.line}` : `line ${b.line}`;
-    return `Ultimate BASIC breakpoint: ${where} (F9 carries on)`;
+    return `EMUL8R BASIC breakpoint: ${where} (F9 carries on)`;
   }
 
   /** The command reference, at a command's page if named. */

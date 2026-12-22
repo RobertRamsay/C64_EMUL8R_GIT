@@ -1,4 +1,4 @@
-// Picture editors linked from the Ultimate BASIC editor:
+// Picture editors linked from the EMUL8R BASIC editor:
 //  - a sprite frame drawn in a "sprite define" block (the . / # / 1 2 3 rows), written back as rows
 //  - a character set file named by "include charset", saved back to the file
 // Both keep the bytes as the C64 does and only decode them for the view, so switching

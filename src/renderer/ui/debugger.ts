@@ -602,7 +602,7 @@ export class DebuggerUI {
     return this.programReady;
   }
 
-  /** Watches a program asks for (Ultimate BASIC "watch"); they're not saved with the notes. */
+  /** Watches a program asks for (EMUL8R BASIC "watch"); they're not saved with the notes. */
   async addProgramWatches(list: { addr: number; size: 1 | 2; name: string }[]): Promise<void> {
     await this.programReady;
     for (const w of list) {

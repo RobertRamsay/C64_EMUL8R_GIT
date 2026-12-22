@@ -1,4 +1,4 @@
-// Ultimate BASIC runtime: machine-code routines the compiled program calls.
+// EMUL8R BASIC runtime: machine-code routines the compiled program calls.
 // Only the routines a program uses are included. Numbers are 16-bit signed,
 // passed in A (low byte) and X (high byte).
 

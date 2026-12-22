@@ -1,4 +1,4 @@
-// The Ultimate BASIC command reference: every command, function and named
+// The EMUL8R BASIC command reference: every command, function and named
 // value with what it does, its range, the chip register behind it and an
 // example you can put in your program or try straight away. Searchable,
 // by category. The same catalogue feeds the suggestions while typing.
@@ -110,7 +110,7 @@ export function openReference(actions: ReferenceActions, name?: string): void {
   search.addEventListener('input', () => { lastSearch = search.value; drawList(true); });
   const back = h('div', { class: 'modal-back ub-ref-back', onMousedown: (ev: MouseEvent) => { if (ev.target === back) close(); } },
     h('div', { class: 'modal ub-ref' },
-      h('div', { class: 'modal-head' }, h('h2', {}, 'Ultimate BASIC reference'), count, btn('', { icon: 'close', cls: 'icon small', title: 'Close (Esc)', onClick: close })),
+      h('div', { class: 'modal-head' }, h('h2', {}, 'EMUL8R BASIC reference'), count, btn('', { icon: 'close', cls: 'icon small', title: 'Close (Esc)', onClick: close })),
       h('div', { class: 'ub-ref-top' }, search),
       h('div', { class: 'modal-body' }, nav, list, detail)));
   document.addEventListener('keydown', keys, true);

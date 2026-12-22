@@ -1,4 +1,4 @@
-// Ultimate BASIC runtime: raster interrupts, the 1351 mouse and paddles.
+// EMUL8R BASIC runtime: raster interrupts, the 1351 mouse and paddles.
 //
 // Raster table: up to 9 entries (8 of the program's procedures and the frame
 // entry, the once-a-frame work at line 251), sorted by line. rt_rll = line,

@@ -1,4 +1,4 @@
-// Ultimate BASIC runtime: screen cells, screen modes, bitmap drawing, raster
+// EMUL8R BASIC runtime: screen cells, screen modes, bitmap drawing, raster
 // waits and memory copies. Values come in the argument slots rt_av (2 bytes
 // each: rt_av+0/1 the first value, +2/3 the second, ...).
 //
@@ -9,7 +9,7 @@
 //   multicolour  160 x 200 (wide pixels), each 4x8 cell can show the
 //                background and three other colours: two from its screen
 //                byte and one from the colour RAM
-// Lines, boxes and circles are written in Ultimate BASIC (lib.ts) on top of plot.
+// Lines, boxes and circles are written in EMUL8R BASIC (lib.ts) on top of plot.
 
 import type { Asm, Operand } from './asm';
 

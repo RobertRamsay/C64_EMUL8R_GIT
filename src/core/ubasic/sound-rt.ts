@@ -1,4 +1,4 @@
-// Ultimate BASIC runtime, sound: the SID's write-only registers are kept in
+// EMUL8R BASIC runtime, sound: the SID's write-only registers are kept in
 // shadows so programs can change one setting at a time. Background music
 // (play "C4 E4 G4") runs on voice 1 and sound effects (sound zap) on voice 3,
 // both from the once-a-frame interrupt.

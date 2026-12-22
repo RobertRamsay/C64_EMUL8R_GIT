@@ -1,4 +1,4 @@
-// Ultimate BASIC -> C64 Dev Machine project (the "step up": the same program as
+// EMUL8R BASIC -> C64 Dev Machine project (the "step up": the same program as
 // assembly code blocks, to carry on in the Dev Machine's node editor).
 //
 // The program is compiled with devMachine: true, so its code starts at $080E, where
@@ -119,7 +119,7 @@ export function devMachineProject(r: CompileResult, title: string): DevMachineEx
   for (const f of fixed) orgColumn(f.from, [{ title: f.what, text: `; ${f.what.replace(/[{}!@]/g, '')}, at its fixed address\n${dataLines(f.bytes)}` }]);
 
   const readme = [
-    `${title}: made by Ultimate BASIC in C64EMUL8R.`,
+    `${title}: made by EMUL8R BASIC in C64EMUL8R.`,
     'This is the compiled program as assembly: the main program, each procedure and function, the runtime library, then the text and data. Names come from your program.',
     'SYSTEM INIT is left empty on purpose: the program wants the C64 as BASIC leaves it (ROMs on, interrupts on).',
     'VARIABLES holds the variables\' addresses: they sit after the code, so keep room there if the code grows.',

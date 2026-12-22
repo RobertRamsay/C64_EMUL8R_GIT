@@ -1,5 +1,5 @@
-' Dice roller: a small Ultimate BASIC example
-' Build it: npm run ub -- examples/ultimate-basic/dice.ub
+' Dice roller: a small EMUL8R BASIC example
+' Build it: npm run ub -- examples/emul8r-basic/dice.ub
 
 function roll()
   return random(1, 6)
