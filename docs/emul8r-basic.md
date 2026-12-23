@@ -375,6 +375,53 @@ script list).
   and starts the program on a real Ultimate (its address from Settings > Ultimate).
 - Later: templates (text adventure, shooter).
 
+### Project folders (0.4.48)
+
+A project can also be a **folder of ordinary files**, for bigger programs and for assembler
+(New > New project, or Open > Open a project folder):
+
+```
+mygame/
+  emul8r-project.json   name, main file, assembler options, the C64 it wants, to-do list
+  main.ub / main.asm    the main file: it runs (★ in the list)
+  player.ub
+  music.asm
+  gfx/ship.spd
+  build/                what an assembler makes
+```
+
+- **New project** starts from a template (EMUL8R BASIC or KickAssembler) in an empty folder. **Open a
+  project folder** on a folder of sources asks which file is the main one, and adds only the `.json`.
+  A project in one file (`.ubp`, or a `.ub`) still works as before; Save > Convert to a project folder
+  copies it into a folder and leaves the original alone.
+- **The list** has every file and folder. Right-click (or ⋯) makes, renames, moves and deletes them (to the
+  Recycle Bin), makes one the main file, includes one in the program, runs a .prg or .d64, or shows it in
+  Explorer. Include lines follow a file that's renamed.
+- **Tabs** for scripts, assembler and text files. Run, Save and closing a tab save; what isn't saved yet is
+  kept if the app closes. Files changed by another program are read again, and if both changed it asks.
+- With an `.ub` main file, every `.ub` in the folder is part of the program, as the scripts of a `.ubp`
+  are. `include` lines name files from the project's folder.
+- **Project settings** (click `emul8r-project.json`): PAL or NTSC, SIDs, REU and speed, used while the
+  project's program runs. The user's own settings don't change.
+- The last project opens again with its tabs; Open lists recent projects with where they are.
+
+**KickAssembler.** With an `.asm` main file, F5 builds it with the real KickAssembler and runs it. It isn't
+part of C64EMUL8R: the first time, a window asks for its `KickAss.jar` (from theweb.dk/KickAssembler) and
+needs Java. Those are the user's settings, not the project's.
+
+- Mistakes are listed; a click goes to the line, also in imported files.
+- **Click beside a line number** for a breakpoint. When the C64 stops there (or at a `.break`, or with F9),
+  the line is marked in the source, and F10 / F11 step along it. Labels show in the debugger. In a macro or
+  a loop the breakpoint is at every copy. Breakpoints move with their lines.
+- A program that isn't at `$0801` starts at a label called `start`, `main`, `init`, `entry` or `begin`, else
+  where it loads.
+- Extra options are a short list on purpose (`-define`, `-libdir`, `:name=value`, `-showmem`, `-bytedump`,
+  `-symbolfile`, `-warningsoff`): KickAssembler has others that run programs or write files anywhere, and a
+  project can come from anyone.
+- Core code: `src/core/devproject.ts`, `devtemplates.ts`; test: `tools/devprojecttest.ts` (with
+  `KICKASS=<KickAss.jar>` it builds the templates with the real assembler). Window code: `ubFolder.ts`.
+  Next: ACME, 64tass, DASM, ca65.
+
 ## 7. Editor
 
 ### Autocomplete (as in VS Code)

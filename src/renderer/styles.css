@@ -774,3 +774,50 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-add-mode small { display: block; }
 .ub-add-why { min-height: 18px; margin-top: 8px; color: var(--err); font-size: 12px; }
 .ub-script.drop, .ub-folder.drop { box-shadow: inset 0 2px 0 var(--accent); }
+
+/* a project folder in the editor: its files, tabs, breakpoints and windows */
+.ub-side.with-tree { width: 200px; }
+.ub-side.with-tree.with-todo { width: 230px; }
+.ub-scripts-head .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ub-tree { flex: 1 0 auto; padding: 3px 0 24px; }
+.ub-file-row .name.dirty::after, .ub-tab.dirty .name::after { content: ' ●'; color: #ffb454; font-size: 9px; }
+.ub-file-row.quiet { color: var(--muted); }
+.ub-file-row .ub-thumb { flex: none; width: 22px; height: 18px; font-size: 10px; }
+.ub-file-row .ub-thumb img { max-width: 22px; max-height: 18px; }
+.ub-dir .star { color: var(--muted); }
+.ub-popup { position: fixed; top: 0; left: 0; z-index: 90; max-height: 90vh; overflow-y: auto; font-size: 13px; }
+.menu .ub-recent { min-width: 0; width: 225px; }
+.menu .ub-recent b, .menu .ub-recent small { display: block; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu .ub-recent small { color: var(--muted); font-size: 11px; }
+.ub-tabs { flex: none; display: flex; overflow-x: auto; scrollbar-width: none; background: var(--bg1); border-bottom: 1px solid var(--line); font-size: 12px; }
+.ub-tabs::-webkit-scrollbar { display: none; }
+.ub-tabs[hidden] { display: none; }
+.ub-tab { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 5px 5px 11px; border-right: 1px solid var(--line); color: var(--muted); cursor: pointer; white-space: nowrap; }
+.ub-tab:hover { background: var(--bg3); }
+.ub-tab.on { background: var(--bg0); color: var(--silver-hi); box-shadow: inset 0 2px 0 var(--accent); }
+.ub-tab.bad .name { color: var(--err); }
+.ub-tab .x { width: 16px; line-height: 16px; text-align: center; border-radius: 4px; opacity: .55; }
+.ub-tab .x:hover { opacity: 1; background: var(--line2); }
+.ub-none { display: none; flex: 1; align-items: center; justify-content: center; color: var(--muted); }
+#ub-pane.no-file .ub-body > .ub-gutter, #ub-pane.no-file .ub-body > .ub-code { display: none; }
+#ub-pane.no-file .ub-none { display: flex; }
+#ub-pane.no-file .ub-asm { display: none; }
+#ub-pane.assembled .ub-hint, #ub-pane.assembled .ub-mc, #ub-pane.assembled .ub-mem { display: none; }
+.ub-gutter.breaks { cursor: pointer; padding-left: 16px; }
+.ub-gutter.breaks:hover { color: var(--muted); }
+.ub-gutter .bp { position: relative; color: var(--silver-hi); }
+.ub-gutter .bp::before { content: ''; position: absolute; right: calc(100% + 3px); top: 4px; width: 9px; height: 9px; border-radius: 50%; background: var(--err); }
+.ub-gutter .now { color: #ffcb6b; font-weight: 700; }
+.ub-code .nowline { background: rgba(255, 203, 107, .20); box-shadow: -10px 0 0 rgba(255, 203, 107, .20); }
+.notice.ub-wide { width: min(640px, 94vw); }
+.ub-set-row { display: flex; align-items: center; gap: 12px; margin: 5px 0; }
+.ub-set-row > span:first-child { flex: none; width: 150px; color: var(--muted); }
+.ub-set-in { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.ub-set-in .inp { flex: 1; min-width: 0; }
+.ub-set-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ub-set-links { display: flex; gap: 6px; margin: 8px 0 8px 162px; }
+.modal-page .menu-title { margin: 12px 0 4px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.notice .modal-page p.ub-set-why { color: var(--warn); min-height: 1.5em; margin: 8px 0 0; }
+.ub-template { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.ub-template:hover { background: var(--bg3); }
+.ub-template small { display: block; color: var(--muted); }

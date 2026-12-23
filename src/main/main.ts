@@ -1,10 +1,11 @@
 // Electron main process: window, file access, settings and ROM discovery.
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import { execFile } from 'node:child_process';
 import { promises as fs, existsSync, readdirSync, statSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { c64uFtpClean, c64uFtpPut, c64uRequest, c64uScan, type C64uFtpClean, type C64uFtpPut, type C64uRequest } from './c64u';
-import { join, basename, dirname, delimiter } from 'node:path';
+import { join, basename, dirname, delimiter, resolve } from 'node:path';
 
 let win: BrowserWindow | null = null;
 const settingsFile = () => join(app.getPath('userData'), 'settings.json');
@@ -248,6 +249,34 @@ ipcMain.handle('dir:list', async (_e, p: string) => {
   }
   return out;
 });
+
+// ---------------------------------------------------------------- project folders
+ipcMain.handle('dir:make', async (_e, p: string) => { await fs.mkdir(p, { recursive: true }); });
+/** Rename or move, never over another file (a change of capitals only is fine: it's the same file). */
+ipcMain.handle('file:rename', async (_e, from: string, to: string) => {
+  const there = await fs.stat(to).catch(() => null);
+  if (there) {
+    const self = await fs.stat(from);
+    if (resolve(from).toLowerCase() !== resolve(to).toLowerCase() || self.ino !== there.ino || self.dev !== there.dev) throw new Error(`${basename(to)} is there already`);
+  }
+  await fs.mkdir(dirname(to), { recursive: true });
+  await fs.rename(from, to);
+});
+/** To the Recycle Bin / Trash, never gone for good. */
+ipcMain.handle('file:trash', (_e, p: string) => shell.trashItem(resolve(p)));
+ipcMain.handle('file:reveal', (_e, p: string) => shell.showItemInFolder(resolve(p)));
+ipcMain.handle('app:openUrl', async (_e, url: string) => { if (!/^https?:\/\//i.test(url)) throw new Error('not a web address'); await shell.openExternal(url); });
+/** Run a program (an assembler) without a window and give back what it printed. The words go to it as they are: no shell. */
+ipcMain.handle('tool:run', (_e, program: string, args: string[], cwd: string, timeout: number) => new Promise((ok, fail) => {
+  const t = Date.now();
+  const child = execFile(program, args, { cwd, timeout, maxBuffer: 8 << 20, windowsHide: true, encoding: 'buffer' }, (err, stdout, stderr) => {
+    const e = err as (Error & { code?: unknown; killed?: boolean }) | null;
+    if (e?.code === 'ENOENT') { fail(new Error(`${program} wasn't found`)); return; }
+    if (e && typeof e.code !== 'number') { fail(new Error(e.killed ? 'it took too long and was stopped' : e.message)); return; }
+    ok({ code: e ? e.code : 0, output: new Uint8Array(Buffer.concat([stdout, stderr])), ms: Date.now() - t });
+  });
+  child.stdin?.end();
+}));
 
 ipcMain.handle('path:join', (_e, ...parts: string[]) => join(...parts));
 ipcMain.handle('path:dirname', (_e, p: string) => dirname(p));

@@ -30,12 +30,16 @@ import { openUltimateSetup } from './ui/ultimateSetup';
 import { DebuggerUI } from './ui/debugger';
 import { UltimateMenu } from './ui/ultimate';
 import { UBEditor } from './ui/ubEditor';
+import type { ProjectMachine } from '../core/devproject';
 import { DEMOS } from './demos';
 
 type SpriteView = 'all' | 'background' | 'sprites';
 const SPRITE_VIEW_NEXT: Record<SpriteView, SpriteView> = { all: 'background', background: 'sprites', sprites: 'all' };
 const SPRITE_VIEW_LABEL: Record<SpriteView, string> = { all: 'Show everything', background: 'Hide sprites (background only)', sprites: 'Sprites only (hide the background)' };
 const SPRITE_VIEW_ICON: Record<SpriteView, string> = { all: 'sprite', background: 'spriteoff', sprites: 'spriteonly' };
+
+/** How a project's program runs: the C64 it wants, where it starts (BASIC's RUN, if not said), and what to do once it has. */
+export interface ProgramRun { machine?: ProjectMachine; direct?: number; started?: () => void }
 
 export class App {
   c64 = new C64();
@@ -94,7 +98,7 @@ export class App {
   private sidNextBtn!: HTMLButtonElement;
   private sidSongBtn!: HTMLButtonElement;
   /** the file last autostarted: REBOOT loads it again */
-  private lastStart: { name: string; data: Uint8Array; path?: string; ubSid2?: number } | null = null;
+  private lastStart: { name: string; data: Uint8Array; path?: string; ubSid2?: number; run?: ProgramRun } | null = null;
   /** the program last started (SID tunes too): "Send to C64 Ultimate" sends it */
   private sendable: { name: string; data: Uint8Array; path?: string } | null = null;
   private c64uBusy = false;
@@ -895,6 +899,22 @@ export class App {
 
   private cliOverrides: Partial<Settings['machine']> = {};
 
+  /** What the running program's project changes about the C64 (null: nothing). The next program gets the user's own C64 back. */
+  private projectMachine: ProjectMachine | null = null;
+  private programMachine(m?: ProjectMachine): void {
+    const next = m && Object.keys(m).length ? m : null;
+    if (!next && !this.projectMachine) return;
+    this.projectMachine = next;
+    const prevVideo = this.c64.config.video;
+    this.c64.applyConfig({ ...this.settings.machine, ...this.cliOverrides, ...(this.sessionCfg?.machine ?? {}), ...(next ?? {}) });
+    if (this.c64.config.video !== prevVideo) {
+      const v = this.c64.vic.model;
+      this.video.setGeometry(this.settings.video.border, v.visibleLines, v.firstVisibleLine);
+    }
+    if (this.c64.sid2) this.c64.sid2.quality = this.settings.audio.sidQuality;
+    this.c64.updateTraps();
+  }
+
   /** The editor's SID belongs to the running program, not the saved machine or CLI settings. */
   private programSid2(addr?: number): void {
     if (!addr && !this.lastStart?.ubSid2) return;
@@ -959,7 +979,7 @@ export class App {
     this.c64.uci.setFs(this.createHostUciFs(f.dir, f.sep));
   }
 
-  async attach(name: string, data: Uint8Array, autostart: boolean, path?: string, fromArchive?: ArchiveSource, ubSid2?: number): Promise<void> {
+  async attach(name: string, data: Uint8Array, autostart: boolean, path?: string, fromArchive?: ArchiveSource, ubSid2?: number, run?: ProgramRun): Promise<void> {
     if (!this.c64.hasRoms) { toast('Load ROMs first', true); return; }
     if (isArchive(data)) { await this.attachArchive(name, data, autostart, path); return; }
     if (!fromArchive && /\.(u64|cfg)$/i.test(name)) {
@@ -981,7 +1001,7 @@ export class App {
       }
       const kind = detectMedia(name, data);
       if (kind === 'snapshot') { this.loadStateObj(deserializeState(data)); void this.loadMediaSymbols(path); toast('Snapshot loaded'); return; }
-      if (kind === 'sid') { this.programSid2(); this.playSid(data, name); void this.loadMediaSymbols(path); if (autostart) this.sendable = { name, data, path }; return; }
+      if (kind === 'sid') { this.programMachine(); this.programSid2(); this.playSid(data, name); void this.loadMediaSymbols(path); if (autostart) this.sendable = { name, data, path }; return; }
       // an REU image fills the REU (a session override, like -reuimage); opened to start,
       // it also starts the program next to it (same name, or the only one in the folder)
       if (kind === 'reu') {
@@ -992,7 +1012,7 @@ export class App {
         return;
       }
       if (!fromArchive) await this.prepareFolderSession(name, path);
-      if (autostart) this.programSid2(ubSid2);
+      if (autostart) { this.programMachine(run?.machine); this.programSid2(ubSid2 ?? (run?.machine?.sid2Address || undefined)); }
       // autostarting other media removes a cartridge that would take over on reset
       if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) this.c64.attachCartridge(null);
       this.sidInfo = null;
@@ -1002,14 +1022,14 @@ export class App {
       if (fromArchive) this.skipSiblingReu = true; // the archive's own REU image (if any) is already in
       // save the outgoing disk's changes before it is replaced
       if (isDisk) void this.flushDisk();
-      const direct = autostart ? this.directStartFor(path) : undefined;
+      const direct = autostart ? run?.direct ?? this.directStartFor(path) : undefined;
       const desc = attachMedia(this.c64, name, data, autostart, direct);
       // a program started with an REU image of the same name next to it gets that image loaded
       if (autostart && path && kind !== 'bin' && !this.skipSiblingReu) void this.loadSiblingReu(name, path);
       this.skipSiblingReu = false;
       void this.loadMediaSymbols(path);
       if (autostart) {
-        this.lastStart = { name, data, path, ubSid2 };
+        this.lastStart = { name, data, path, ubSid2, run };
         this.sendable = this.lastStart;
       }
       if (isDisk) this.setDiskSource(name, fromArchive ? fromArchive.savedPath(name) : path);
@@ -1021,6 +1041,7 @@ export class App {
       toast((autostart ? (debugStart ? `Debug start (${direct === 'auto' ? 'auto' : '$' + hex4(direct)}, nothing typed) ` : 'Autostarting ') : 'Attached ') + desc);
       window.host.setTitle(`C64EMUL8R — ${name}`);
       document.getElementById('screen-wrap')!.focus();
+      if (autostart) run?.started?.();
     } catch (e) {
       toast((e as Error).message, true, 4000);
     }
@@ -1266,7 +1287,7 @@ export class App {
         toast('Could not read the file again: using the copy from before', true, 3000);
       }
     }
-    await this.attach(last!.name, last!.data, true, last!.path, undefined, last!.ubSid2);
+    await this.attach(last!.name, last!.data, true, last!.path, undefined, last!.ubSid2, last!.run);
   }
 
   /**
@@ -1430,7 +1451,7 @@ export class App {
     this.setTurbo(TURBO_SPEEDS[Math.max(0, Math.min(TURBO_SPEEDS.length - 1, i + dir))]);
   }
 
-  togglePause(): void { if (this.running) this.pause(); else this.resume(); }
+  togglePause(): void { if (this.running) { this.pause(); this.ubEditor.stoppedAt(this.c64.cpu.pc); } else this.resume(); }
 
   pause(): void {
     const was = this.running;
@@ -1446,6 +1467,7 @@ export class App {
     if (!this.c64.hasRoms) return;
     const was = this.running;
     this.running = true;
+    this.ubEditor?.stoppedAt(-1);
     this.video.beamLine = -1;
     this.updatePauseUi();
     this.lastTime = performance.now();
@@ -1552,6 +1574,7 @@ export class App {
     this.video.draw(this.c64.vic.framebuffer);
     this.showBeam();
     this.debugger.refresh(true);
+    this.ubEditor.stoppedAt(this.c64.cpu.pc);
   }
   stepInto(): void {
     if (this.running) { this.pause(); return; }
@@ -1802,6 +1825,7 @@ export class App {
       this.describeStop(r);
     }
     this.debugger.refresh(true);
+    this.ubEditor.stoppedAt(this.c64.cpu.pc);
   }
 
   // -------------------------------------------------------- snapshots

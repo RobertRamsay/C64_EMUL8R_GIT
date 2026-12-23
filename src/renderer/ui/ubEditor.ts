@@ -66,6 +66,11 @@ import { neededFiles, pathFrom } from '../../core/ubasic/asmfile';
 import { AsmView } from './ubAsmView';
 import { cleanTodo, copyTodo, emptyTodo, isEmptyTodo, joinTodo, splitTodo } from '../../core/ubasic/todo';
 import { UBTodo } from './ubTodo';
+import { badFileName, badKickOption, BUILD_DIR, CONFIG, decodeText, encodeText, guessMain, isAsm, isBasic, isConfigPath, kickCommand, kickMessages, kickWrote, lineAddresses, looksText, newConfig, prgName, readConfig, readDbg, shiftLines, sourceAt, startAddress, writeConfig, type DebugInfo } from '../../core/devproject';
+import { templateFiles } from '../../core/devtemplates';
+import { C64 } from '../../core/c64';
+import { askMain, askTemplate, drawTabs, drawTree, ProjectFolder, projectSettings, RUNS, setupKick } from './ubFolder';
+import { commentAfter, highlightKick, plainLine } from './asmHighlight';
 import { askAdd, choose, kindLabel, thumbEl, type AddMode, type PickedFile } from './ubAssets';
 import boomWav from '../../../examples/emul8r-basic/boom.wav';
 import laserWav from '../../../examples/emul8r-basic/laser.wav';
@@ -78,7 +83,7 @@ import waveAsm from '../../../examples/emul8r-basic/44-wave.asm';
 /** files the bundled examples include (found by name while the program isn't saved) */
 const EXAMPLE_FILES: Record<string, Uint8Array> = { 'rocket.bin': rocketBin, 'maze.bin': mazeBin, 'colours.bin': coloursBin, 'boom.wav': boomWav, 'laser.wav': laserWav, 'hum.wav': humWav, '44-wave.asm': waveAsm };
 
-const UB_FILTERS = [{ name: 'EMUL8R BASIC program or project', extensions: ['ub', PROJECT_EXT, 'txt'] }];
+const UB_FILTERS = [{ name: 'EMUL8R BASIC program or project', extensions: ['ub', PROJECT_EXT, 'txt', 'json', 'asm', 's', 'a'] }];
 const PROGRAM_FILTERS = [{ name: 'EMUL8R BASIC program', extensions: ['ub'] }];
 const PROJECT_FILTERS = [{ name: 'EMUL8R BASIC project', extensions: [PROJECT_EXT] }];
 const PRG_FILTERS = [{ name: 'C64 program', extensions: ['prg'] }];
@@ -257,7 +262,7 @@ function opensBlock(line: string): boolean {
 }
 
 /** inFile: it's in an included assembler file (script and line are the include line's) */
-interface Problem { script: number; line: number; col: number; msg: string; kind: 'err' | 'warn'; inFile?: { file: string; line: number; col: number; msg: string } }
+interface Problem { script: number; line: number; col: number; msg: string; kind: 'err' | 'warn'; inFile?: { file: string; line: number; col: number; msg: string }; /** an assembler's message: nothing in the scripts to point at */ built?: boolean }
 
 const NEW_ASM = `; Assembler code for an EMUL8R BASIC program.
 ; Its labels are commands in the program: my_code 5 puts 5 in A and comes here.
@@ -355,6 +360,16 @@ export class UBEditor {
   /** assembler files changed here and not saved yet, by the path written in the program */
   private drafts = new Map<string, string>();
   private asm: AsmView;
+  /** the project folder being edited (its files on disk are the project), or null: one program, or a project in one file */
+  private folder: ProjectFolder | null = null;
+  private tabsEl: HTMLElement;
+  /** the folder project from last time is being read: nothing is kept in the settings until it's there */
+  private opening = false;
+  private building = false;
+  /** the running program's source lines, when an assembler built it, and what the last build said */
+  private dbg: DebugInfo | null = null;
+  private stop: { file: string; line: number } | null = null;
+  private built = '';
   private mcEl: HTMLElement;
   /** debug print output (shown when there is some) */
   private dbgEl!: HTMLElement;
@@ -362,7 +377,7 @@ export class UBEditor {
   private dbgPaint = 0;
   /** what the last run set in the debugger: its breakpoints (by id) and where each breakpoint line is */
   private dbgIds: number[] = [];
-  private bpAt = new Map<number, { line: number; script?: number }>();
+  private bpAt = new Map<number, { line: number; script?: number; file?: string }>();
   private memEl: HTMLElement;
   private mcBtn: HTMLButtonElement;
   private findEl!: HTMLElement;
@@ -380,18 +395,25 @@ export class UBEditor {
     this.pre = h('pre', { 'aria-hidden': 'true' });
     this.gutter = h('div', { class: 'ub-gutter', 'aria-hidden': 'true' });
     this.listEl = h('div', { class: 'ub-scripts' });
-    this.todo = new UBTodo((t) => { this.proj.todo = t; this.store(); this.paint(); this.todoCount(); },
+    this.todo = new UBTodo((t) => { this.proj.todo = t; this.store(); this.paint(); this.todoCount(); if (this.folder) this.configSoon(); },
       () => (this.isProject ? this.proj.name.replace(/[^a-z0-9 _-]/gi, '').trim() || 'project' : this.baseName()), () => { this.showTodo(false); this.ta.focus(); });
     this.todoBtn = btn('To do', { cls: 'small', title: 'The to-do list for this program: tasks, subtasks and groups, saved with it', onClick: () => { this.showTodo(!s.todoOpen); if (s.todoOpen) this.todo.focus(); } });
     this.sideEl = h('div', { class: 'ub-side' }, this.listEl, this.todo.el);
     this.asm = new AsmView({
-      highlight: (l, col) => highlightLine(l, col, true),
-      changed: (path, text) => this.asmChanged(path, text),
-      save: () => void this.saveDrafts(true),
+      highlight: (path, l, inside, col) => (this.folder?.assembled && isAsm(path) ? highlightKick(l, inside, col) : isAsm(path) || !this.folder ? highlightLine(l, col, true) : plainLine(l)),
+      commentAfter: (path, l, inside) => !!this.folder?.assembled && isAsm(path) && commentAfter(l, inside),
+      changed: (path, text, before) => this.asmChanged(path, text, before),
+      save: () => void (this.folder ? this.saveFolder() : this.saveDrafts(true)),
       close: () => { this.closeAsm(); this.ta.focus(); },
       key: (e) => this.asmKey(e),
-      where: (path, line) => { const m = this.lastGood?.asmMap?.find((x) => x.file === path && x.line === line); return m ? ` · code at ${hex4(m.addr)}` : ''; },
+      breaks: (path) => (this.folder?.assembled && isAsm(path) ? this.folder.breaks.get(path) ?? [] : null),
+      toggleBreak: (path, line) => this.toggleBreak(path, line),
+      drawn: () => { if (this.findEl && !this.findEl.hidden) this.markFound(this.found()); },
+      where: (path, line) => {
+        if (this.dbg) { const at = lineAddresses(this.dbg, path, line); return at?.line === line ? ` · code at ${hex4(at.addrs[0])}` : ''; } const m = this.lastGood?.asmMap?.find((x) => x.file === path && x.line === line); return m ? ` · code at ${hex4(m.addr)}` : ''; },
     });
+    this.tabsEl = h('div', { class: 'ub-tabs', hidden: true, role: 'tablist' });
+    this.tabsEl.addEventListener('wheel', (e) => { this.tabsEl.scrollLeft += e.deltaY || e.deltaX; }, { passive: true });
     this.drafts = new Map(s.asmDrafts.filter((d) => typeof d?.path === 'string' && typeof d.text === 'string').map((d) => [d.path, d.text]));
     this.problemsEl = h('div', { class: 'ub-problems' });
     this.fileEl = h('span', { class: 'ub-file' });
@@ -408,25 +430,40 @@ export class UBEditor {
     const examplesMenu = dropdown(btn('Examples', { cls: 'small', title: 'Open an example program' }),
       () => EXAMPLES.map((ex) => menuItem(ex.name, () => void this.openExample(ex))));
     const newMenu = dropdown(btn('New', { cls: 'small', title: 'Start a new program or project, or add a script' }), () => [
+      menuItem('New project… (a folder of files)', () => void this.newProject()),
       menuItem('New program (one file)', () => void this.replace({ name: 'program', start: 0, scripts: [{ name: 'main', text: STARTER }] }, false, '', 'a new program')),
-      menuItem('New project (several scripts)', () => void this.replace({ name: 'my project', start: 0, scripts: [{ name: 'main', text: PROJECT_STARTER }, { name: 'more', text: SECOND_SCRIPT }] }, true, '', 'a new project')),
+      menuItem('New project in one file (.ubp)', () => void this.replace({ name: 'my project', start: 0, scripts: [{ name: 'main', text: PROJECT_STARTER }, { name: 'more', text: SECOND_SCRIPT }] }, true, '', 'a new project')),
       h('hr'),
-      menuItem(this.isProject ? 'Add a script' : 'Add a script (makes this a project)', () => this.addScript()),
+      this.folder ? menuItem('New script (.ub)…', () => void this.newFile('', 'ub')) : menuItem(this.isProject ? 'Add a script' : 'Add a script (makes this a project)', () => this.addScript()),
+      this.folder ? menuItem('New assembler file…', () => void this.newFile('', 'asm')) : null,
+      this.folder ? menuItem('New folder…', () => void this.newDir('')) : null,
       h('hr'),
       menuItem('Add a file… (sprites, picture, map, music…)', () => void this.pickAsset()),
-      menuItem('New assembler file…', () => void this.newAsm()),
-      menuItem('New character set…', () => void this.newCharset()),
+      this.folder ? null : menuItem('New assembler file…', () => void this.newAsm()),
+      this.folder?.assembled ? null : menuItem('New character set…', () => void this.newCharset()),
       menuItem('New palette…', () => PaletteEditor.open(this.app, 6)),
     ]);
     const openMenu = dropdown(btn('Open', { icon: 'open', cls: 'small', title: 'Open a program (.ub) or a project (.ubp); Ctrl+O while typing' }), () => {
-      const recent = this.app.settings.ub.recent.map((p) => menuItem(p.split(/[\\/]/).pop()!, () => void this.openPath(p)));
-      return [menuItem('Open…', () => void this.open(), 'Ctrl+O'), ...(recent.length ? [h('hr'), h('div', { class: 'menu-title' }, 'Recent'), ...recent] : [])];
+      // a project folder by its own name, with where it is; a file by the file's
+      const recent = this.app.settings.ub.recent.map((p) => {
+        const parts = p.split(/[\\/]/), isDir = isConfigPath(p), name = isDir ? parts[parts.length - 2] ?? p : parts[parts.length - 1];
+        const it = menuItem(name, () => void this.openPath(p));
+        it.title = isDir ? p.slice(0, -CONFIG.length - 1) : p;
+        it.replaceChildren(h('span', { class: 'ub-recent' }, h('b', {}, name), h('small', {}, (isDir ? parts.slice(0, -2) : parts.slice(0, -1)).join('/'))));
+        return it;
+      });
+      return [menuItem('Open…', () => void this.open(), 'Ctrl+O'), menuItem('Open a project folder…', () => void this.openDir()),
+        this.folder ? menuItem('Close the project', () => void this.replace({ name: 'program', start: 0, scripts: [{ name: 'main', text: STARTER }] }, false, '', 'a new program')) : null, ...(recent.length ? [h('hr'), h('div', { class: 'menu-title' }, 'Recent'), ...recent] : [])];
     });
     const saveMenu = dropdown(btn('Save', { icon: 'save', cls: 'small', title: 'Save (Ctrl+S while typing; Ctrl+Shift+S saves as)' }), () => [
-      menuItem('Save', () => void this.save(false), 'Ctrl+S'),
-      menuItem('Save as…', () => void this.save(true), 'Ctrl+Shift+S'),
+      menuItem(this.folder ? 'Save everything' : 'Save', () => void this.save(false), 'Ctrl+S'),
+      this.folder ? null : menuItem('Save as…', () => void this.save(true), 'Ctrl+Shift+S'),
+      this.folder ? null : menuItem(this.isProject ? 'Convert to a project folder…' : 'Make a project folder of it…', () => void this.convert()),
       menuItem('Build .prg… (runs on any C64)', () => void this.buildPrg()),
-      menuItem('Export for C64 Dev Machine…', () => void this.exportDevMachine()),
+      this.folder?.assembled ? null : menuItem('Export for C64 Dev Machine…', () => void this.exportDevMachine()),
+      this.folder ? h('hr') : null,
+      this.folder ? menuItem('Project settings…', () => void this.settingsOfProject()) : null,
+      this.folder ? menuItem('Show the project folder', () => void this.reveal('')) : null,
     ]);
     const resize = h('div', { class: 'ub-resize', title: 'Drag to resize' });
 
@@ -443,8 +480,9 @@ export class UBEditor {
         this.fileEl,
         h('span', { class: 'tb-spacer' }),
         btn('', { icon: 'close', cls: 'icon small', title: 'Close the editor (Ctrl+E)', onClick: () => this.toggle(false) })),
+      this.tabsEl,
       this.findBar(),
-      h('div', { class: 'ub-body' }, this.sideEl, this.gutter, this.code, this.asm.el),
+      h('div', { class: 'ub-body' }, this.sideEl, this.gutter, this.code, this.asm.el, h('div', { class: 'ub-none' }, 'Choose a file from the list to open it.')),
       this.assist.hint,
       this.mcEl,
       this.dbgEl,
@@ -453,11 +491,13 @@ export class UBEditor {
       resize);
 
     // what was being edited last time (before projects there was just s.text)
-    const rawScripts = s.scripts.length ? s.scripts : [{ name: 'main', text: s.text || STARTER }];
+    const folderAt = isConfigPath(s.path) ? s.path : '';
+    this.opening = !!folderAt;
+    const rawScripts = s.scripts.length && !folderAt ? s.scripts : [{ name: 'main', text: s.text || STARTER }];
     const scripts = !s.path && !s.project && !s.saved && rawScripts.length === 1 && rawScripts[0].name === 'main'
       ? [{ name: 'main', text: migrateOldStarter(rawScripts[0].text) }]
       : rawScripts;
-    this.isProject = !!s.project;
+    this.isProject = !!s.project && !folderAt;
     this.proj = { name: s.project || 'program', start: Math.min(s.start, scripts.length - 1), scripts: scripts.map((x) => ({ ...x })), todo: cleanTodo(s.todo.items, s.todo.groups) };
     this.showList();
     this.cur = Math.min(s.cur, scripts.length - 1);
@@ -467,6 +507,8 @@ export class UBEditor {
     resize.addEventListener('mousedown', (e) => this.startResize(e));
     this.check();
     this.setOpen(s.open, false);
+    if (folderAt) void this.reopen(folderAt);
+    window.addEventListener('focus', () => void this.syncFolder());
   }
 
   get isOpen(): boolean { return !this.pane.hidden; }
@@ -477,12 +519,14 @@ export class UBEditor {
     this.pane.hidden = !on;
     this.button.classList.toggle('on', on);
     if (this.app.settings.ub.open !== on) { this.app.settings.ub.open = on; this.app.persist(); }
-    if (on && focus) this.ta.focus();
+    if (on && focus) this.edit.focus();
     if (!on) document.getElementById('screen-wrap')?.focus();
   }
 
   // ------------------------------------------------------------ scripts
   private get ta(): HTMLTextAreaElement { return this.tas[this.cur]; }
+  /** the box being typed in: a script's, or an assembler file's */
+  private get edit(): HTMLTextAreaElement { return this.asm.isOpen ? this.asm.ta : this.ta; }
 
   private makeTextarea(text: string): HTMLTextAreaElement {
     const ta = h('textarea', { spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', wrap: 'off', 'aria-label': 'EMUL8R BASIC program' }) as HTMLTextAreaElement;
@@ -512,6 +556,7 @@ export class UBEditor {
     this.cur = Math.max(0, Math.min(i, this.tas.length - 1));
     this.tas.forEach((t, k) => { t.hidden = k !== this.cur; });
     this.assist.switched();
+    if (this.folder) this.setActive(this.folder.blank ? '' : this.proj.scripts[this.cur].name + '.ub');
     this.store();
     this.paint();
     this.drawList();
@@ -521,7 +566,20 @@ export class UBEditor {
 
   /** Keep what's being edited in the settings, so it's there next time. */
   private store(): void {
-    const s = this.app.settings.ub;
+    const s = this.app.settings.ub, f = this.folder;
+    if (this.opening) return;
+    if (f) {
+      // the files are on disk: only what isn't saved yet is kept here
+      s.scripts = [];
+      s.project = f.config.name;
+      s.todo = this.proj.todo ?? emptyTodo();
+      s.asmDrafts = this.dirtyFiles().filter((p) => p !== CONFIG).map((path) => ({ path, text: this.textOf(path) }));
+      s.tabs = [...f.tabs]; s.tab = f.active;
+      s.breaks = [...f.breaks].map(([path, lines]) => ({ path, lines: [...lines] }));
+      this.app.persist();
+      return;
+    }
+    s.tabs = []; s.tab = ''; s.breaks = [];
     s.scripts = this.proj.scripts.map((x) => ({ ...x }));
     s.start = this.proj.start;
     s.cur = this.cur;
@@ -533,6 +591,10 @@ export class UBEditor {
 
   private drawList(): void {
     const el = this.listEl;
+    if (this.folder) { this.drawFolder(el, this.folder); return; }
+    this.sideEl.classList.remove('with-tree');
+    this.pane.classList.remove('assembled');
+    this.mcBtn.hidden = false;
     const assets = listAssets(this.proj.scripts.map((x) => x.text));
     el.hidden = !this.isProject && !assets.length;
     this.sideEl.classList.toggle('with-files', assets.length > 0);
@@ -668,18 +730,30 @@ export class UBEditor {
 
   // ------------------------------------------------------------ assembler files
   /** Show an assembler file in the place of the program's text. */
-  private async openAsm(path: string, at?: { line: number; col: number }): Promise<void> {
-    const data = this.files.get(path) ?? await this.readInclude(path);
+  private async openAsm(path: string, at?: { line: number; col: number }, focus = true): Promise<void> {
+    const f = this.folder, turn = ++this.openTurn;
+    if (f) path = f.canon(path);
+    const data = (f ? undefined : this.files.get(path)) ?? await this.readInclude(path);
+    // something else was opened while this one was being read
+    if (turn !== this.openTurn || f !== this.folder) return;
     if (!data) { toast(`Can't find ${path}`, true, 4000); return; }
+    if (!looksText(data)) { toast(`${path} isn't a text file`, true, 4000); return; }
     this.files.set(path, data);
+    const disk = decodeText(data);
+    if (f && !this.drafts.has(path)) f.base.set(path, disk);
     this.pane.classList.add('asm-open');
-    this.asm.open(path, this.drafts.get(path) ?? new TextDecoder().decode(data).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'));
+    if (f) this.setActive(path);   // first: a hidden box can't take the keyboard
+    this.asm.open(path, this.drafts.get(path) ?? disk, focus);
     this.asmMarks();
     this.drawList();
-    if (at) this.asm.goTo(at.line, at.col);
+    if (at) this.asm.goTo(at.line, at.col, focus);
+    this.asm.stoppedAt(this.stop?.file === path ? this.stop.line : 0);
+    this.store();
   }
+  private openTurn = 0;
 
   private closeAsm(): void {
+    this.openTurn++;
     if (!this.asm.isOpen) return;
     this.asm.close();
     this.pane.classList.remove('asm-open');
@@ -690,17 +764,28 @@ export class UBEditor {
     if (this.asm.isOpen) this.asm.update(this.problems.flatMap((p) => (p.inFile?.file === this.asm.path ? [{ line: p.inFile.line, col: p.inFile.col, kind: p.kind }] : [])), this.drafts.has(this.asm.path));
   }
 
-  private asmChanged(path: string, text: string): void {
-    this.drafts.set(path, text);
-    this.files.set(path, new TextEncoder().encode(text));
+  private asmChanged(path: string, text: string, before: string): void {
+    const f = this.folder, was = this.drafts.has(path);
+    // typed back to what's on disk: nothing to save
+    if (f && f.base.get(path) === text) this.drafts.delete(path); else this.drafts.set(path, text);
+    const data = new TextEncoder().encode(text);
+    this.files.set(path, data);
+    if (f) {
+      for (const p of this.files.keys()) if (p !== path && f.canon(p) === path) this.files.set(p, data);
+      const b = f.breaks.get(path);
+      if (b?.length) f.breaks.set(path, shiftLines(b, before, text));
+      if (was !== this.drafts.has(path)) { this.drawTabs(); this.drawList(); }
+    }
     this.store();
     this.asmMarks();
+    if (f?.assembled) return;   // an assembler checks it when it's built
     clearTimeout(this.checkTimer);
     this.checkTimer = window.setTimeout(() => this.check(), 350);
   }
 
   /** Write the changed assembler files. asked: say so when one can't be yet (its program isn't saved). */
   private async saveDrafts(asked = false): Promise<boolean> {
+    if (this.folder) return this.saveFolder(true);
     for (const [path, text] of [...this.drafts]) {
       const to = await this.hostPathOf(path);
       if (!to) {
@@ -711,7 +796,7 @@ export class UBEditor {
       try {
         // Windows line ends stay as they were
         const old = await window.host.readFile(to).catch((e) => { if (notThere(e)) return null; throw e; });
-        await window.host.writeFile(to, new TextEncoder().encode(old && new TextDecoder().decode(old).includes('\r\n') ? text.replace(/\n/g, '\r\n') : text));
+        await window.host.writeFile(to, encodeText(text, old));
       } catch (e) { toast(`Could not save ${path}: ${(e as Error).message ?? e}`, true, 5000); return false; }
       if (this.drafts.get(path) === text) this.drafts.delete(path);
       if (asked) toast(`Saved ${path.split('/').pop()}`, false, 1500);
@@ -729,6 +814,9 @@ export class UBEditor {
     if (ctrl && e.code === 'KeyP') { this.quickOpen(); return true; }
     if (ctrl && e.code === 'KeyE') { this.toggle(false); return true; }
     if (ctrl && e.code === 'KeyO') { void this.open(); return true; }
+    if (ctrl && (e.code === 'KeyF' || e.code === 'KeyH')) { this.openFind(e.code === 'KeyH'); return true; }
+    if (e.key === 'F3') { if (this.findIn.value) this.findNext(e.shiftKey ? -1 : 1); else this.openFind(false); return true; }
+    if (ctrl && e.code === 'KeyW' && this.folder) { void this.closeTab(this.folder.active); return true; }
     if (e.key === 'Escape') { document.getElementById('screen-wrap')?.focus(); return true; }
     return false;
   }
@@ -829,7 +917,9 @@ export class UBEditor {
 
   /** Files dropped on the editor: a program opens, anything else is added to the program. */
   async dropped(files: PickedFile[]): Promise<void> {
-    const prog = files.find((f) => /\.(ub|ubp)$/i.test(f.name));
+    const prog = files.find((f) => /\.(ub|ubp)$/i.test(f.name) || isConfigPath(f.name));
+    // in an assembler project a dropped file is copied into the folder; the source says how it's used
+    if (!prog && this.folder?.assembled) { await this.copyIn(files, ''); return; }
     if (!prog) { await this.addAssets(files); return; }
     if (files.length > 1) { toast('Drop a program on its own to open it', true, 4000); return; }
     if (prog.path && await this.okToDiscard()) await this.load(prog.path, prog.data);
@@ -1004,9 +1094,9 @@ export class UBEditor {
   }
 
   /** A small window asking for a name; resolves to it, or '' when cancelled. */
-  private ask(title: string, text: string, label: string): Promise<string> {
+  private ask(title: string, text: string, label: string, value = '', long = false): Promise<string> {
     return new Promise<string>((resolve) => {
-      const input = h('input', { class: 'inp', spellcheck: 'false', maxlength: '24', 'aria-label': label, placeholder: label }) as HTMLInputElement;
+      const input = h('input', { class: 'inp', spellcheck: 'false', maxlength: long ? '200' : '24', 'aria-label': label, placeholder: label, value }) as HTMLInputElement;
       const close = (v: string) => { back.remove(); resolve(v.trim()); };
       input.addEventListener('keydown', (e) => {
         e.stopPropagation();
@@ -1022,6 +1112,9 @@ export class UBEditor {
       back.addEventListener('close', () => close(''));
       document.body.append(back);
       input.focus();
+      // a file's name without its ending is what gets typed over
+      const name = value.lastIndexOf('/') + 1, dot = value.lastIndexOf('.');
+      input.setSelectionRange(name, dot > name ? dot : value.length);
     });
   }
 
@@ -1035,6 +1128,7 @@ export class UBEditor {
 
   /** Add a script after the current one (a single program becomes a project). */
   private addScript(): void {
+    if (this.folder) { void this.newFile('', 'ub'); return; }
     if (!this.isProject) {
       this.isProject = true;
       this.proj.name = this.baseName() === 'program' ? 'my project' : this.baseName();
@@ -1126,7 +1220,7 @@ export class UBEditor {
 
   private confirm(title: string, text: string, yes: string): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
-      const close = (v: boolean) => { back.remove(); this.ta.focus(); resolve(v); };
+      const close = (v: boolean) => { back.remove(); this.edit.focus(); resolve(v); };
       // the box takes the keyboard, so Esc closes it instead of going to the program behind it
       const cancel = btn('Cancel', { onClick: () => close(false) });
       const back = h('div', { class: 'modal-back' },
@@ -1142,23 +1236,25 @@ export class UBEditor {
 
   /** Ctrl+P: go to a script, procedure, function or label by name. */
   private quickOpen(): void {
-    type Item = { label: string; what: string; script: number; line: number };
+    type Item = { label: string; what: string; script: number; line: number; file?: string };
     const items: Item[] = [];
-    this.proj.scripts.forEach((sc, i) => {
+    if (this.folder) for (const x of this.folder.files) if (!isBasic(x.path) && (isAsm(x.path) || /\.(txt|md)$/i.test(x.path))) items.push({ label: x.path.split('/').pop()!, what: x.path, script: 0, line: 0, file: x.path });
+    if (!this.folder?.blank) this.proj.scripts.forEach((sc, i) => {
       if (this.isProject) items.push({ label: sc.name, what: i === this.proj.start ? 'start script' : 'script', script: i, line: 0 });
       sc.text.split('\n').forEach((l, n) => {
         const m = /^\s*(function|procedure|label)\s+([a-z_][a-z0-9_]*)/i.exec(l);
         if (m) items.push({ label: m[2], what: m[1].toLowerCase() + (this.isProject ? ` · ${sc.name}` : ''), script: i, line: n + 1 });
       });
     });
-    const input = h('input', { type: 'search', class: 'ub-ref-search', placeholder: this.isProject ? 'Script, procedure, function or label' : 'Procedure, function or label', spellcheck: 'false' }) as HTMLInputElement;
+    const input = h('input', { type: 'search', class: 'ub-ref-search', placeholder: this.folder ? 'File, procedure, function or label' : this.isProject ? 'Script, procedure, function or label' : 'Procedure, function or label', spellcheck: 'false' }) as HTMLInputElement;
     const list = h('div', { class: 'ub-quick-list' });
     let shown: Item[] = [];
     let sel = 0;
-    const close = () => { back.remove(); this.ta.focus(); };
+    const close = () => { back.remove(); this.edit.focus(); };
     const go = (it?: Item) => {
       if (!it) return;
       back.remove();
+      if (it.file) { void this.openAsm(it.file); return; }
       this.show(it.script);
       if (it.line) this.goTo(it.line, 1); else this.ta.focus();
     };
@@ -1192,6 +1288,7 @@ export class UBEditor {
     this.updateDraw();
     this.store();
     this.paint();
+    if (this.folder) this.drawTabs();
     clearTimeout(this.checkTimer);
     this.checkTimer = window.setTimeout(() => this.check(), 350);
   }
@@ -1199,10 +1296,11 @@ export class UBEditor {
   /** The file as it would be saved: the program, or the whole project. */
   private serialize(): string { return this.isProject ? writeProject(this.proj) : joinTodo(this.proj.scripts[0].text, this.proj.todo); }
 
-  private get dirty(): boolean { return this.serialize() !== this.app.settings.ub.saved; }
+  private get dirty(): boolean { return this.folder ? this.dirtyFiles().length > 0 : this.serialize() !== this.app.settings.ub.saved; }
 
   /** A blank scratch buffer is disposable. Projects also hold names, folders and a start script. */
   get hasUnsavedWork(): boolean {
+    if (this.folder) return this.dirtyFiles().length > 0;
     if (this.drafts.size) return true;
     if (!this.dirty) return false;
     if (this.isProject || this.app.settings.ub.path || !isEmptyTodo(this.proj.todo)) return true;
@@ -1228,8 +1326,8 @@ export class UBEditor {
     }).join('\n') + '\n ';
     const s = this.app.settings.ub;
     const file = s.path ? s.path.split(/[\\/]/).pop()! : 'not saved yet';
-    this.fileEl.textContent = this.isProject ? `${this.proj.name} · ${this.proj.scripts[this.cur].name}` : file;
-    this.fileEl.title = (s.path || 'Kept in the editor; use Save to put it in a file') + (this.isProject ? ` (project "${this.proj.name}", ${this.proj.scripts.length} scripts)` : '');
+    this.fileEl.textContent = this.folder ? this.folder.config.name : this.isProject ? `${this.proj.name} · ${this.proj.scripts[this.cur].name}` : file;
+    this.fileEl.title = this.folder ? `${this.folder.root}\nThe files are saved here when you run, save, or close a tab` : (s.path || 'Kept in the editor; use Save to put it in a file') + (this.isProject ? ` (project "${this.proj.name}", ${this.proj.scripts.length} scripts)` : '');
     this.fileEl.classList.toggle('dirty', !!s.path && this.dirty);
     if (!this.findEl.hidden) this.countFound();
     this.syncScroll();
@@ -1246,6 +1344,12 @@ export class UBEditor {
   /** Compile in the background to show mistakes while typing. */
   private check(): ProjectResult | null {
     let result: ProjectResult | null = null;
+    // an assembler finds the mistakes when it builds, and a project without a main file has nothing to compile
+    if (this.folder && (this.folder.assembled || this.folder.blank || !this.folder.config.main)) {
+      this.lastGood = null;
+      this.paint(); this.asmMarks(); this.drawTabs(); this.drawList(); this.showProblems(null); this.updateMem(null); this.updateMc();
+      return null;
+    }
     try {
       const inc = neededFiles(this.allText(), this.files);
       if (inc.some(({ path: p }) => !this.files.has(p) && !this.tried.has(p))) void this.loadIncludes(false);
@@ -1258,6 +1362,7 @@ export class UBEditor {
     if (result) this.lastGood = result;
     this.paint();
     this.asmMarks();
+    if (this.folder) this.drawTabs();
     this.drawList();
     this.showProblems(result);
     this.updateMem(result);
@@ -1388,18 +1493,25 @@ export class UBEditor {
   private showProblems(result: ProjectResult | null): void {
     const el = this.problemsEl;
     el.textContent = '';
+    const f = this.folder;
+    if (f && !this.problems.length && !result && !this.building) {
+      el.append(f.config.main ? h('div', { class: 'ok' }, this.built || `F5 builds ${f.config.main} and runs it`)
+        : h('div', { class: 'warn', onClick: () => void this.settingsOfProject() }, '⚠ This project has no main file yet: right-click one in the list and choose Make it the main file'));
+      return;
+    }
+    if (this.building) { el.append(h('div', { class: 'ok' }, `Building ${f?.config.main ?? ''}…`)); return; }
     if (!this.problems.length && result) {
       el.append(h('div', { class: 'ok' }, `✓ No problems · ${result.codeEnd - result.start} bytes of machine code · Ctrl+Enter runs it`));
       return;
     }
     for (const p of this.problems) {
       el.append(h('div', { class: p.kind, title: p.msg, onClick: () => this.jumpTo(p) },
-        `${p.kind === 'err' ? '✖' : '⚠'} ${p.inFile ? p.msg : `${this.where(p)}: ${p.msg}`}`));
+        `${p.kind === 'err' ? '✖' : '⚠'} ${p.built && p.inFile ? `${p.inFile.file}, line ${p.inFile.line}: ${p.msg}` : p.inFile || p.built ? p.msg : `${this.where(p)}: ${p.msg}`}`));
     }
   }
 
   private goTo(line: number, col: number): void {
-    this.closeAsm();
+    if (this.folder && this.asm.isOpen) this.show(this.cur, false); else this.closeAsm();
     const lines = this.ta.value.split('\n');
     let pos = 0;
     for (let i = 0; i < line - 1 && i < lines.length; i++) pos += lines[i].length + 1;
@@ -1433,7 +1545,7 @@ export class UBEditor {
   }
 
   private async readInclude(p: string): Promise<Uint8Array | null> {
-    const draft = this.drafts.get(p);
+    const draft = this.drafts.get(this.folder ? this.folder.canon(p) : p);
     if (draft !== undefined) return new TextEncoder().encode(draft);
     const s = this.app.settings.ub;
     const name = p.split(/[\\/]/).pop()!;
@@ -1448,7 +1560,9 @@ export class UBEditor {
   /** Compile and start the program. Returns what was started, or the mistake that stopped it. */
   async run(): Promise<{ result?: ProjectResult; problem?: Problem }> {
     clearTimeout(this.checkTimer);
-    await this.saveDrafts();
+    if (!(await this.saveDrafts()) && this.folder) return {};
+    if (this.folder?.assembled) return this.runBuilt();
+    if (this.folder && !this.folder.config.main) { await this.settingsOfProject(); return {}; }
     await this.loadIncludes(true);
     const r = this.check();
     const err = this.problems.find((p) => p.kind === 'err');
@@ -1456,7 +1570,7 @@ export class UBEditor {
       if (err) { toast(`${this.where(err)}: ${err.msg}`, true, 5000); this.jumpTo(err); }
       return { problem: err };
     }
-    await this.app.attach(`${this.baseName()}.prg`, r.prg, true, undefined, undefined, r.sid2);
+    await this.app.attach(`${this.baseName()}.prg`, r.prg, true, undefined, undefined, r.sid2, { machine: this.folder?.config.machine });
     this.debugHooks(r);
     document.getElementById('screen-wrap')?.focus();
     return { result: r };
@@ -1507,6 +1621,8 @@ export class UBEditor {
     for (const id of this.dbgIds) this.app.c64.removeBreakpoint(id);
     this.dbgIds = [];
     this.bpAt.clear();
+    this.dbg = null;
+    this.stoppedAt(-1);
   }
 
   private debugLine(text: string): void {
@@ -1534,6 +1650,8 @@ export class UBEditor {
     const b = this.bpAt.get(addr);
     if (!b) return undefined;
     if (!this.isOpen) this.toggle(true);
+    // the line is shown by stoppedAt()
+    if (b.file) return `Breakpoint: ${b.file}, line ${b.line} (F11 steps, F9 carries on)`;
     if (b.script !== undefined && b.script !== this.cur) this.show(b.script, false);
     this.goTo(b.line, 1);
     const where = this.isProject && b.script !== undefined ? `${this.proj.scripts[b.script]?.name}, line ${b.line}` : `line ${b.line}`;
@@ -1565,15 +1683,23 @@ export class UBEditor {
 
   private where(p: Problem): string { return this.isProject ? `${this.proj.scripts[p.script]?.name}, line ${p.line}` : `Line ${p.line}`; }
 
-  private jumpTo(p: Problem): void { if (p.inFile) { void this.openAsm(p.inFile.file, p.inFile); return; } if (p.script !== this.cur) this.show(p.script, false); this.goTo(p.line, p.col); }
+  private jumpTo(p: Problem): void { if (p.built && !p.inFile) return; if (p.inFile) { void this.openAsm(p.inFile.file, p.inFile); return; } if (p.script !== this.cur) this.show(p.script, false); this.goTo(p.line, p.col); }
 
   private baseName(): string {
     const p = this.app.settings.ub.path;
-    if (p) return p.split(/[\\/]/).pop()!.replace(/\.[^.]*$/, '');
+    if (this.folder?.assembled) return prgName(this.folder.config.main).replace(/\.prg$/, '');
+    if (p && !this.folder) return p.split(/[\\/]/).pop()!.replace(/\.[^.]*$/, '');
     return this.isProject ? this.proj.name.replace(/[^a-z0-9 _-]/gi, '').trim() || 'project' : 'program';
   }
 
   private async buildPrg(): Promise<void> {
+    if (this.folder?.assembled) {
+      const b = await this.build();
+      if (!b) return;
+      const to = await window.host.saveFile(b.name, b.prg, PRG_FILTERS);
+      if (to) toast(`Saved ${to.split(/[\\/]/).pop()} (${b.prg.length} bytes)`);
+      return;
+    }
     await this.loadIncludes(true);
     const r = this.check();
     const err = this.problems.find((p) => p.kind === 'err');
@@ -1710,6 +1836,8 @@ export class UBEditor {
   /** Compile and send the program to a real C64 Ultimate (Settings > Ultimate has its address), where it starts. */
   private async sendToUltimate(): Promise<void> {
     clearTimeout(this.checkTimer);
+    if (this.folder?.assembled) { const b = await this.build(); if (b) await this.app.sendToUltimate({ name: b.name, data: b.prg }, ''); return; }
+    if (this.folder && !(await this.saveFolder(true))) return;
     await this.loadIncludes(true);
     const r = this.check();
     const err = this.problems.find((p) => p.kind === 'err');
@@ -1785,22 +1913,24 @@ export class UBEditor {
     this.flush();
     const s = this.app.settings.ub;
     return {
+      ...(this.folder ? { project_folder: this.folder.root, main: this.folder.config.main, built_with: this.folder.assembled ? this.folder.config.assembler : 'EMUL8R BASIC', files: this.folder.files.map((x) => x.path).slice(0, 500) } : {}),
       kind: this.isProject ? 'project' : 'program', name: this.isProject ? this.proj.name : undefined,
       file: s.path || null, unsaved_work: this.hasUnsavedWork, editor_open: this.isOpen,
       start: this.isProject ? this.proj.scripts[this.proj.start]?.name : undefined,
-      scripts: this.proj.scripts.map((x) => ({ ...x })),
+      scripts: this.folder?.blank ? [] : this.proj.scripts.map((x) => ({ ...x })),
       problems: this.problems.map((p) => ({ kind: p.kind === 'err' ? 'error' : 'warning', ...this.problemOut(p) })),
     };
   }
 
   /** Everything needed to put the editor back as it was. */
-  mcpSnapshot(): { proj: Project; isProject: boolean; path: string; saved: string; drafts: ReadonlyMap<string, string> } {
+  mcpSnapshot(): { proj: Project; isProject: boolean; path: string; saved: string; drafts: ReadonlyMap<string, string>; tabs?: string[]; active?: string } {
     this.flush();
     const s = this.app.settings.ub;
-    return { proj: { ...this.proj, scripts: this.proj.scripts.map((x) => ({ ...x })), todo: copyTodo(this.proj.todo ?? emptyTodo()) }, isProject: this.isProject, path: s.path, saved: s.saved, drafts: new Map(this.drafts) };
+    return { proj: { ...this.proj, scripts: this.proj.scripts.map((x) => ({ ...x })), todo: copyTodo(this.proj.todo ?? emptyTodo()) }, isProject: this.isProject, path: s.path, saved: s.saved, drafts: this.folder ? this.allDrafts() : new Map(this.drafts), tabs: this.folder ? [...this.folder.tabs] : undefined, active: this.folder?.active };
   }
 
-  async mcpRestore(x: { proj: Project; isProject: boolean; path: string; saved: string; drafts: ReadonlyMap<string, string> }): Promise<void> {
+  async mcpRestore(x: { proj: Project; isProject: boolean; path: string; saved: string; drafts: ReadonlyMap<string, string>; tabs?: string[]; active?: string }): Promise<void> {
+    if (x.tabs) { await this.openFolder(x.path, { drafts: x.drafts, tabs: x.tabs, active: x.active, todo: x.proj.todo }); return; }
     await this.replace(x.proj, x.isProject, x.path, 'the program from before', x.saved, false, x.drafts);
   }
 
@@ -1814,6 +1944,7 @@ export class UBEditor {
   /** Compile without running: the editor's program, or the one given. Included files are found as the editor finds them. */
   async mcpCompile(given?: { proj: Project; project: boolean }) {
     this.flush();
+    if (!given && this.folder?.assembled) return { ok: false, error: { message: `This project is assembler (${this.folder.config.main}), not EMUL8R BASIC: ub_run builds and starts it` } };
     const proj = given?.proj ?? this.proj, project = given ? given.project : this.isProject;
     const files = new Map<string, Uint8Array>(), missing: string[] = [];
     for (let more = true; more;) {
@@ -1839,7 +1970,8 @@ export class UBEditor {
   async mcpRun() {
     this.setOpen(true, false);
     const { result, problem } = await this.run();
-    if (problem) return { started: false, error: this.problemOut(problem) };
+    if (problem) return { started: false, error: problem.built ? { file: problem.inFile?.file, line: problem.inFile?.line, message: problem.msg } : this.problemOut(problem) };
+    if (this.folder?.assembled && this.dbg) return { started: true, built: this.built };
     if (!result) return { started: false, error: { message: 'The program could not be compiled' } };
     return { started: true, ...summary(result), warnings: this.problems.filter((p) => p.kind === 'warn').map((p) => this.problemOut(p)) };
   }
@@ -1850,13 +1982,13 @@ export class UBEditor {
     const s = this.app.settings.ub;
     if (!this.hasUnsavedWork) return true;
     return new Promise<boolean>((resolve) => {
-      const close = (v: boolean) => { back.remove(); this.ta.focus(); resolve(v); };
+      const close = (v: boolean) => { back.remove(); this.edit.focus(); resolve(v); };
       const cancel = btn('Cancel', { onClick: () => close(false) });
       const what = this.isProject ? `The project ${this.proj.name}` : 'This program';
       const back = h('div', { class: 'modal-back' },
         h('div', { class: 'modal notice' },
           h('div', { class: 'modal-head' }, h('h2', {}, 'Unsaved changes'), btn('', { icon: 'close', cls: 'icon small', onClick: () => close(false) })),
-          h('div', { class: 'modal-page' }, h('p', {}, this.drafts.size && !this.dirty ? `${[...this.drafts.keys()].map((p) => p.split('/').pop()).join(', ')} has changes that aren't saved.` : s.path ? `${s.path.split(/[\\/]/).pop()} has changes that aren't saved.` : `${what} isn't saved in a file yet.`)),
+          h('div', { class: 'modal-page' }, h('p', {}, this.drafts.size && !this.folder && !this.dirty ? `${[...this.drafts.keys()].map((p) => p.split('/').pop()).join(', ')} has changes that aren't saved.` : this.folder ? `Not saved yet in ${this.folder.config.name}: ${this.dirtyFiles().map((p) => (p === CONFIG ? 'the project\'s settings or to-do list' : p)).join(', ')}.` : s.path ? `${s.path.split(/[\\/]/).pop()} has changes that aren't saved.` : `${what} isn't saved in a file yet.`)),
           h('div', { class: 'modal-foot' },
             cancel,
             btn('Save first', { onClick: async () => { back.remove(); resolve(await this.save(false)); } }),
@@ -1868,8 +2000,17 @@ export class UBEditor {
   }
 
   /** Edit something else: a program (one script) or a project. `saved` is the file's text when it came from one. */
-  private async replace(p: Project, project: boolean, path: string, what: string, saved = '', ask = true, drafts: ReadonlyMap<string, string> = new Map()): Promise<boolean> {
+  private async replace(p: Project, project: boolean, path: string, what: string, saved = '', ask = true, drafts: ReadonlyMap<string, string> = new Map(), folder: ProjectFolder | null = null): Promise<boolean> {
     if (ask && !(await this.okToDiscard())) return false;
+    this.opening = false;
+    this.closeAsm();
+    this.asm.forget();
+    this.asm.tabbed(!!folder);
+    if (this.dbg) this.dropDebug();
+    this.folder = folder;
+    this.built = '';
+    this.tabsEl.hidden = !folder;
+    this.pane.classList.remove('no-file');
     const s = this.app.settings.ub;
     s.path = path;
     s.saved = saved;
@@ -1890,6 +2031,7 @@ export class UBEditor {
     this.ta.setSelectionRange(0, 0);
     this.updateDraw();
     this.ta.scrollTop = 0;
+    this.closeFind(false);
     if (!path) toast(`Opened ${what}`, false, 1500);
     return true;
   }
@@ -1908,6 +2050,7 @@ export class UBEditor {
 
   private async openPath(path: string): Promise<void> {
     if (!(await this.okToDiscard())) return;
+    if (isConfigPath(path)) { await this.openFolder(path); return; }
     let data: Uint8Array;
     try { data = await window.host.readFile(path); } catch {
       toast(`Couldn't open ${path.split(/[\\/]/).pop()}: it isn't there any more`, true, 4000);
@@ -1921,6 +2064,9 @@ export class UBEditor {
 
   /** Show a file just read (already asked about unsaved changes). */
   private async load(path: string, data: Uint8Array): Promise<void> {
+    if (isConfigPath(path)) { await this.openFolder(path); return; }
+    if (/\.(asm|s|a)$/i.test(path)) { await this.openAsmProject(path); return; }
+    if (/\.json$/i.test(path)) { toast(`A project's file is called ${CONFIG}`, true, 4000); return; }
     const text = new TextDecoder().decode(data).replace(/\r\n/g, '\n');
     const name = path.split(/[\\/]/).pop()!;
     const isProject = name.toLowerCase().endsWith('.' + PROJECT_EXT) || /^'[^\n]*\n@project /.test(text);
@@ -1940,6 +2086,7 @@ export class UBEditor {
 
   /** Save (to the same file, or ask where). Returns false if cancelled or failed. */
   private async save(saveAs: boolean): Promise<boolean> {
+    if (this.folder) return this.saveFolder();
     const s = this.app.settings.ub;
     const text = this.serialize();
     const data = new TextEncoder().encode(text);
@@ -1964,6 +2111,566 @@ export class UBEditor {
     return true;
   }
 
+  // ------------------------------------------------------------ project folders
+  private configText(f: ProjectFolder): string { return writeConfig({ ...f.config, todo: this.proj.todo ?? emptyTodo() }); }
+  private scriptAt(path: string): number { return this.folder?.blank ? -1 : this.proj.scripts.findIndex((x) => `${x.name}.ub`.toLowerCase() === path.toLowerCase()); }
+  private textOf(path: string): string { return this.drafts.get(path) ?? this.proj.scripts[this.scriptAt(path)]?.text ?? ''; }
+
+  /** The project's files with changes that aren't on disk yet. */
+  private dirtyFiles(): string[] {
+    const f = this.folder!;
+    this.flush();
+    const out = f.blank ? [] : this.proj.scripts.map((x) => `${x.name}.ub`).filter((p, i) => this.proj.scripts[i].text !== f.base.get(p));
+    out.push(...this.drafts.keys());
+    if (this.configText(f) !== f.saved) out.push(CONFIG);
+    return out;
+  }
+  private fileDirty(path: string): boolean {
+    if (this.drafts.has(path)) return true;
+    const i = this.scriptAt(path);
+    return i >= 0 && this.proj.scripts[i].text !== this.folder!.base.get(path);
+  }
+  private allDrafts(): Map<string, string> { return new Map(this.dirtyFiles().filter((p) => p !== CONFIG).map((p) => [p, this.textOf(p)])); }
+
+  private fileMark(path: string): 'err' | 'warn' | undefined {
+    const i = this.scriptAt(path), mine = this.problems.filter((p) => (p.inFile ? this.folder!.canon(p.inFile.file) === path : !p.built && p.script === i));
+    return mine.find((p) => p.kind === 'err') ? 'err' : mine.length ? 'warn' : undefined;
+  }
+
+  private setActive(path: string): void {
+    const f = this.folder!;
+    f.active = path;
+    if (path && !f.tabs.includes(path)) f.tabs.push(path);
+    this.pane.classList.toggle('no-file', !path);
+    this.drawTabs();
+  }
+
+  private drawTabs(): void {
+    if (!this.folder) return;
+    drawTabs(this.tabsEl, this.folder, { dirty: (p) => this.fileDirty(p), mark: (p) => this.fileMark(p), open: (p) => void this.openFile(p), close: (p) => void this.closeTab(p) });
+  }
+
+  private drawFolder(el: HTMLElement, f: ProjectFolder): void {
+    const top = el.querySelector('.ub-tree')?.scrollTop ?? 0;
+    el.hidden = false;
+    this.sideEl.classList.remove('with-files');
+    this.sideEl.classList.add('with-tree');
+    this.pane.classList.toggle('assembled', f.assembled);
+    this.mcBtn.hidden = f.assembled;
+    this.sizeSide();
+    el.textContent = '';
+    drawTree(this.app, el, f, {
+      dirty: (p) => this.fileDirty(p), mark: (p) => this.fileMark(p), open: (p) => void this.openFile(p), menu: (p, dir) => this.fileMenu(p, dir), redraw: () => this.drawList(),
+      extra: () => [...(f.blank ? [] : this.proj.scripts.map((x) => `${x.name}.ub`)), ...this.drafts.keys()],
+    });
+    // files the program includes that aren't in the folder: linked ones, and missing ones
+    if (!f.assembled && !f.blank) {
+      const away = listAssets(this.proj.scripts.map((x) => x.text)).filter((a) => isFullPath(a.path) || !f.has(a.path));
+      if (away.length) this.drawAssets(el, away);
+    }
+    const tree = el.querySelector('.ub-tree');
+    if (tree) tree.scrollTop = top;
+  }
+
+  private fileMenu(path: string, dir: boolean): (HTMLElement | null)[] {
+    const f = this.folder!, at = dir ? path : path.split('/').slice(0, -1).join('/');
+    const source = !dir && (isBasic(path) || /\.(asm|s|a)$/i.test(path));
+    const used = !dir && !f.assembled ? listAssets(this.proj.scripts.map((x) => x.text)).find((a) => f.canon(a.path) === path) : undefined;
+    const item = menuItem;
+    if (path === CONFIG) return [item('Project settings…', () => void this.settingsOfProject()), item('Show in its folder', () => void this.reveal(path))];
+    return [
+      source && path !== f.config.main ? item('Make it the main file', () => void this.setMain(path)) : null,
+      !dir && RUNS.test(path) ? item('Run it on the C64', () => void this.app.openPath(f.abs(path), true)) : null,
+      used ? item('Go to its include line', () => this.gotoAsset(used)) : null,
+      used ? item('Take it out of the program', () => this.removeAsset(used)) : null,
+      !dir && !used && !isBasic(path) && !f.assembled && !f.blank ? item('Include it in the program', () => void this.includeFile(path)) : null,
+      dir ? null : h('hr'),
+      item('New script (.ub)…', () => void this.newFile(at, 'ub')), item('New assembler file…', () => void this.newFile(at, 'asm')), item('New file…', () => void this.newFile(at, '')), item('New folder…', () => void this.newDir(at)),
+      h('hr'),
+      path ? item('Rename or move…', () => void this.renameFile(path)) : null,
+      path ? item('Delete…', () => void this.deleteFile(path, dir)) : null,
+      item(path ? 'Show in its folder' : 'Show the project folder', () => void this.reveal(path)),
+      path ? null : item('Project settings…', () => void this.settingsOfProject()),
+    ];
+  }
+
+  private async reveal(path: string): Promise<void> {
+    try { await window.host.reveal(path ? this.folder!.abs(path) : this.folder!.abs(CONFIG)); } catch (e) { toast(`Could not show it: ${(e as Error).message ?? e}`, true, 4000); }
+  }
+
+  /** Show a file of the project: in a tab when it's text, in its editor when it has one. */
+  private async openFile(path: string): Promise<void> {
+    const f = this.folder!, i = this.scriptAt(path);
+    if (i >= 0) { this.show(i); return; }
+    if (path === CONFIG) { await this.settingsOfProject(); return; }
+    if (this.drafts.has(path) || isAsm(path) || f.tabs.includes(path)) { await this.openAsm(path); return; }
+    if (/\.(64c|chr)$/i.test(path)) { await this.openCharset(path, -1); f.redraw(path); await this.syncFolder(); return; }
+    let data: Uint8Array;
+    try { data = await window.host.readFile(f.abs(path)); } catch (e) { toast(`Can't read ${path}: ${(e as Error).message ?? e}`, true, 4000); return; }
+    if (this.folder !== f) return;
+    const k = detectAsset(path, data);
+    if (looksText(data) && ('no' in k || !k.sure)) { await this.openAsm(path); return; }
+    const size = `${data.length.toLocaleString('en')} bytes`;
+    toast(RUNS.test(path) ? `${path}: ${size}. Right-click it to run it on the C64` : 'no' in k ? `${path}: ${size}` : `${path}: ${kindLabel(k.kind).toLowerCase()}, ${size}`, false, 3000);
+  }
+
+  private async closeTab(path: string): Promise<void> {
+    const f = this.folder!, i = f.tabs.indexOf(path);
+    if (i < 0 || (this.fileDirty(path) && !(await this.saveFolder(true, path)))) return;
+    f.tabs = f.tabs.filter((p) => p !== path);
+    if (f.active === path) {
+      const next = f.tabs[Math.min(i, f.tabs.length - 1)];
+      if (next) await this.openFile(next); else { this.closeAsm(); this.setActive(''); }
+    }
+    if (!isBasic(path)) this.asm.forget(path);
+    this.drawTabs(); this.drawList(); this.store();
+  }
+
+  // ---- saving
+  /** Write one source. When another program changed it since it was read, ask. */
+  private async writeSource(f: ProjectFolder, path: string, text: string): Promise<boolean> {
+    try {
+      const old: Uint8Array | null = await window.host.readFile(f.abs(path)).catch((e: unknown) => { if (notThere(e)) return null; throw e; });
+      const disk = old && decodeText(old), knew = f.base.get(path);
+      if (disk !== null && knew !== undefined && disk !== knew && disk !== text) {
+        const a = await choose(`${path} was changed by another program`, 'It isn\'t as it was when it was opened here, and it has changes here too. Keep yours (the other program\'s changes to this file go), or use what\'s on disk (yours go)?', [['disk', 'Use what\'s on disk'], ['mine', 'Keep mine']]);
+        this.edit.focus();
+        if (!a) return false;
+        if (a === 'disk') { this.takeText(f, path, disk); return true; }
+      }
+      if (disk !== text) await window.host.writeFile(f.abs(path), encodeText(text, old));
+    } catch (e) { toast(`Could not save ${path}: ${(e as Error).message ?? e}`, true, 6000); return false; }
+    f.base.set(path, text);
+    // typed in while it was being written: still not saved
+    if (this.drafts.get(path) === text) this.drafts.delete(path);
+    return true;
+  }
+
+  /** A file's text is now what's on disk. */
+  private takeText(f: ProjectFolder, path: string, text: string): void {
+    f.base.set(path, text);
+    this.drafts.delete(path);
+    const i = this.scriptAt(path);
+    if (i < 0) { this.files.delete(path); this.asm.reload(path, text); return; }
+    const ta = this.tas[i], top = ta.scrollTop, pos = Math.min(ta.selectionStart, text.length);
+    this.proj.scripts[i].text = text;
+    ta.value = text;
+    ta.setSelectionRange(pos, pos);
+    ta.scrollTop = top;
+  }
+
+  /** Save everything that changed (or one file). quiet: only speak when something goes wrong. */
+  private async saveFolder(quiet = false, only = ''): Promise<boolean> {
+    const f = this.folder!, list = this.dirtyFiles().filter((p) => p !== CONFIG && (!only || p === only));
+    for (const p of list) if (!(await this.writeSource(f, p, this.textOf(p)))) return false;
+    if (this.folder !== f) return false;
+    if (!only && !(await this.saveConfig(f))) return false;
+    if (list.length) await this.syncFolder();
+    this.store();
+    this.paint(); this.asmMarks(); this.drawTabs(); this.drawList();
+    if (!quiet) toast(list.length ? `Saved ${list.length === 1 ? list[0] : `${list.length} files`}` : 'Everything is saved', false, 1500);
+    return true;
+  }
+
+  private configTimer = 0;
+  private configSoon(): void { clearTimeout(this.configTimer); const f = this.folder; if (f) this.configTimer = window.setTimeout(() => { if (this.folder === f) void this.saveConfig(f); }, 400); }
+  private async saveConfig(f: ProjectFolder): Promise<boolean> {
+    clearTimeout(this.configTimer);
+    const text = this.configText(f);
+    if (text === f.saved) return true;
+    try { await window.host.writeFile(f.abs(CONFIG), new TextEncoder().encode(text)); } catch (e) { toast(`Could not save the project's settings: ${(e as Error).message ?? e}`, true, 6000); return false; }
+    f.saved = text;
+    this.store();
+    return true;
+  }
+
+  // ---- what's on disk
+  private syncing: Promise<void> = Promise.resolve();
+  /** Read the folder again: new and removed files, and ones another program changed (never over changes made here). */
+  private syncFolder(gone: (path: string) => boolean = () => false): Promise<void> {
+    return this.syncing = this.syncing.then(() => this.readFolder(gone)).catch((e) => console.error(e));
+  }
+  private async readFolder(gone: (path: string) => boolean): Promise<void> {
+    const f = this.folder;
+    if (!f || this.opening || !(await f.scan())) return;
+    const read = async (p: string) => { try { return decodeText(await window.host.readFile(f.abs(p))); } catch { return null; } };
+    const scripts = await Promise.all(f.files.filter((x) => isBasic(x.path)).map(async (x) => [x.path, await read(x.path)] as const));
+    const others = await Promise.all(f.tabs.filter((p) => !isBasic(p) && !this.drafts.has(p)).map(async (p) => [p, await read(p)] as const));
+    const conf = await read(CONFIG);
+    if (this.folder !== f) return;
+    this.flush();
+    const showing = f.blank ? '' : this.proj.scripts[this.cur].name.toLowerCase();
+    type Item = { sc: Project['scripts'][number]; ta: HTMLTextAreaElement };
+    const old: Item[] = f.blank ? [] : this.proj.scripts.map((sc, i) => ({ sc, ta: this.tas[i] })), next: Item[] = [];
+    if (f.blank) this.tas[0]?.remove();
+    for (const [path, text] of scripts) {
+      const name = path.slice(0, -3), k = old.findIndex((o) => o.sc.name.toLowerCase() === name.toLowerCase());
+      if (k >= 0) {
+        const [o] = old.splice(k, 1), clean = o.sc.text === f.base.get(`${o.sc.name}.ub`);
+        if (clean && text !== null) {
+          if (o.sc.text !== text) { o.sc.text = text; o.ta.value = text; }
+          f.base.set(path, text);
+        }
+        o.sc.name = name;
+        next.push(o);
+      } else if (text !== null) { next.push({ sc: { name, text }, ta: this.makeTextarea(text) }); f.base.set(path, text); }
+    }
+    for (const o of old) {
+      const path = `${o.sc.name}.ub`;
+      // removed by another program while it has changes here: kept, to be saved again
+      if (!gone(path) && o.sc.text !== f.base.get(path)) { f.base.delete(path); next.push(o); } else { f.base.delete(path); o.ta.remove(); }
+    }
+    f.blank = !next.length;
+    if (f.blank) next.push({ sc: { name: '', text: '' }, ta: this.makeTextarea('') });
+    this.proj.scripts = next.map((x) => x.sc);
+    this.tas = next.map((x) => x.ta);
+    this.proj.start = Math.max(0, this.scriptAt(f.config.main));
+    const at = this.proj.scripts.findIndex((x) => x.name.toLowerCase() === showing);
+    this.cur = at >= 0 ? at : this.proj.start;
+    this.tas.forEach((t, k) => { t.hidden = k !== this.cur; });
+    for (const [p, text] of others) if (text !== null && !this.drafts.has(p) && text !== f.base.get(p)) this.takeText(f, p, text);
+    // the project file, changed by hand or by another copy of the app
+    if (conf !== null && this.configText(f) === f.saved) {
+      try {
+        const c = readConfig(conf), text = writeConfig(c);
+        if (text !== f.saved) { f.config = c; f.saved = text; this.proj.todo = c.todo; this.proj.name = c.name; this.proj.start = Math.max(0, this.scriptAt(c.main)); this.showList(); }
+      } catch { /* half written: what's here stays */ }
+    }
+    for (const p of [...this.drafts.keys()]) if (gone(p)) this.drafts.delete(p);
+    f.tabs = f.tabs.filter((p) => isFullPath(p) || f.has(p) || this.fileDirty(p));
+    this.tried.clear();
+    this.assist.switched();
+    if (f.active && !f.tabs.includes(f.active)) {
+      const last = f.tabs[f.tabs.length - 1];
+      if (last) await this.openFile(last); else { this.closeAsm(); this.setActive(''); }
+    }
+    this.store();
+    this.check();
+  }
+
+  // ---- opening
+  /** At the start: the folder project from last time, with what wasn't saved. */
+  private async reopen(path: string): Promise<void> {
+    const s = this.app.settings.ub, had = document.activeElement as HTMLElement | null;
+    const ok = await this.openFolder(path, { drafts: this.drafts, tabs: [...s.tabs], active: s.tab, breaks: s.breaks, todo: undefined }).catch((e) => { console.error(e); return false; });
+    if (!ok) { this.opening = false; await this.replace({ name: 'program', start: 0, scripts: [{ name: 'main', text: STARTER }] }, false, '', 'a new program', '', false); }
+    if (had && had !== document.body) had.focus(); else (document.activeElement as HTMLElement | null)?.blur();
+  }
+
+  private async openFolder(path: string, o: { drafts?: ReadonlyMap<string, string>; tabs?: string[]; active?: string; breaks?: { path: string; lines: number[] }[]; todo?: Project['todo'] } = {}): Promise<boolean> {
+    const root: string = await window.host.dirname(path), folder = root.split(/[\\/]/).filter(Boolean).pop() ?? root, unsaved = o.drafts?.size ?? 0;
+    let config = newConfig(folder, '');
+    try { config = readConfig(decodeText(await window.host.readFile(path))); } catch (e) {
+      const why = notThere(e) ? 'its folder isn\'t there any more' : (e as Error).message ?? String(e);
+      toast(`Couldn't open the project ${folder}: ${why}${unsaved ? '. Your changes that weren\'t saved are here' : ''}`, true, 6000);
+      if (!unsaved) {
+        const s = this.app.settings.ub;
+        if (notThere(e)) { s.recent = s.recent.filter((r) => r !== path); this.app.persist(); }
+        return false;
+      }
+    }
+    const f = new ProjectFolder(root, config, writeConfig(config));
+    await f.scan();
+    const scripts: Project['scripts'] = [], drafts = new Map<string, string>();
+    for (const x of f.files) {
+      if (!isBasic(x.path)) continue;
+      try { const text = decodeText(await window.host.readFile(f.abs(x.path))); f.base.set(x.path, text); scripts.push({ name: x.path.slice(0, -3), text }); } catch { toast(`Can't read ${x.path}`, true, 4000); }
+    }
+    for (const [p, text] of o.drafts ?? []) {
+      if (!isBasic(p)) {
+        drafts.set(p, text);
+        try { f.base.set(p, decodeText(await window.host.readFile(f.abs(p)))); } catch { /* a new one, or it went */ }
+        continue;
+      }
+      const sc = scripts.find((x) => `${x.name}.ub` === p);
+      if (sc) sc.text = text; else scripts.push({ name: p.slice(0, -3), text });
+    }
+    if (!config.main) config.main = guessMain([...f.files.map((x) => x.path), ...(o.drafts?.keys() ?? [])], folder);
+    f.blank = !scripts.length;
+    if (f.blank) scripts.push({ name: '', text: '' });
+    for (const b of Array.isArray(o.breaks) ? o.breaks : []) if (typeof b?.path === 'string' && Array.isArray(b.lines)) f.breaks.set(b.path, b.lines.filter((n) => Number.isInteger(n) && n > 0));
+    const proj: Project = { name: config.name, start: Math.max(0, scripts.findIndex((x) => `${x.name}.ub`.toLowerCase() === config.main.toLowerCase())), scripts, todo: o.todo ?? config.todo };
+    if (!(await this.replace(proj, true, path, config.name, f.saved, false, drafts, f))) return false;
+    const there = (p: unknown): p is string => typeof p === 'string' && (f.has(p) || this.fileDirty(p));
+    f.tabs = (o.tabs ?? []).filter(there);
+    if (o.active === '' && !f.tabs.length) this.setActive('');
+    else {
+      const first = there(o.active) ? o.active : f.tabs[0] ?? (config.main && f.has(config.main) ? f.canon(config.main) : '');
+      if (first) await this.openFile(first);
+      else if (!f.blank) this.show(this.proj.start);
+      else this.setActive('');
+    }
+    this.remember(path);
+    this.store();
+    this.check();
+    return true;
+  }
+
+  /** An empty folder for a new project, or ''. */
+  private async emptyDir(): Promise<string> {
+    for (;;) {
+      const dir: string | null = await window.host.chooseDir();
+      if (!dir) return '';
+      let list: unknown[];
+      try { list = await window.host.listDir(dir); } catch (e) { toast(`Can't use that folder: ${(e as Error).message ?? e}`, true, 5000); return ''; }
+      if (!list.length) return dir;
+      if (!(await choose('That folder has files in it', 'A new project needs an empty folder, so nothing of yours is changed. To make a project of files you already have, use Open, Open a project folder.', [['again', 'Choose another…']]))) return '';
+    }
+  }
+  private async writeAll(dir: string, files: Iterable<[string, Uint8Array]>): Promise<boolean> {
+    const f = new ProjectFolder(dir, newConfig('', ''), '');
+    try { for (const [p, d] of files) await window.host.writeFile(f.abs(p), d); return true; } catch (e) { toast(`Could not write the project: ${(e as Error).message ?? e}`, true, 6000); return false; }
+  }
+  private async newProject(): Promise<void> {
+    if (!(await this.okToDiscard())) return;
+    const t = await askTemplate(), dir = t && await this.emptyDir();
+    if (!t || !dir) return;
+    const name = dir.split(/[\\/]/).filter(Boolean).pop() ?? 'project', enc = new TextEncoder();
+    if (await this.writeAll(dir, Object.entries(templateFiles(t, name)).map(([p, text]) => [p, enc.encode(text)] as [string, Uint8Array]))) await this.openFolder(await window.host.joinPath(dir, CONFIG));
+  }
+
+  /** Open a folder: a project, or one with sources that becomes one. */
+  private async openDir(): Promise<void> {
+    if (!(await this.okToDiscard())) return;
+    const dir: string | null = await window.host.chooseDir();
+    if (dir) await this.openAsProject(dir, '');
+  }
+  private async openAsmProject(path: string): Promise<void> { await this.openAsProject(await window.host.dirname(path), path.split(/[\\/]/).pop()!); }
+  private async openAsProject(dir: string, main: string): Promise<void> {
+    const f = new ProjectFolder(dir, newConfig(dir.split(/[\\/]/).filter(Boolean).pop() ?? 'project', ''), '');
+    if (!(await f.scan())) { toast(`Can't read ${dir}`, true, 4000); return; }
+    const at: string = await window.host.joinPath(dir, CONFIG);
+    if (!f.has(CONFIG)) {
+      const list = f.files.map((x) => x.path).filter((p) => isBasic(p) || /\.(asm|s|a)$/i.test(p));
+      if (!list.length) { toast(`${f.name} has no .ub or .asm files in it. For a new project, use New, New project`, true, 6000); return; }
+      f.config.main = await askMain(f.name, list, f.canon(main) || guessMain(list, f.name));
+      if (!f.config.main || !(await this.writeAll(dir, [[CONFIG, new TextEncoder().encode(writeConfig(f.config))]]))) return;
+    }
+    if (await this.openFolder(at) && main && this.folder!.has(main)) await this.openFile(this.folder!.canon(main));
+  }
+
+  /** This program (or project in one file) as a project folder. The .ub or .ubp stays as it is. */
+  private async convert(): Promise<void> {
+    const dir = await this.emptyDir();
+    if (!dir) return;
+    this.flush();
+    await this.loadIncludes(true);
+    const enc = new TextEncoder(), out = new Map<string, Uint8Array>(), left: string[] = [];
+    const at = (i: number) => (this.isProject ? `${this.proj.scripts[i].folder ? this.proj.scripts[i].folder!.replace(/[<>:"/\\|?*]/g, '_') + '/' : ''}${this.proj.scripts[i].name}` : 'main') + '.ub';
+    this.proj.scripts.forEach((x, i) => out.set(at(i), enc.encode(x.text)));
+    for (const { path: p } of neededFiles(this.allText(), this.files)) {
+      if (isFullPath(p)) continue;   // a linked file stays linked
+      const d = this.files.get(p);
+      if (d && !p.startsWith('..')) out.set(pathFrom('', p), d); else left.push(p);
+    }
+    const c = newConfig(this.isProject ? this.proj.name : this.baseName(), at(this.proj.start));
+    c.todo = copyTodo(this.proj.todo ?? emptyTodo());
+    out.set(CONFIG, enc.encode(writeConfig(c)));
+    if (!(await this.writeAll(dir, out)) || !(await this.openFolder(await window.host.joinPath(dir, CONFIG)))) return;
+    toast(left.length ? `The project is in its folder now, except files that couldn't be copied: ${left.join(', ')}` : 'The project is in its folder now. The file it came from is still there, as it was', !!left.length, 7000);
+  }
+
+  // ---- changing what's in it
+  private async newFile(dir: string, kind: 'ub' | 'asm' | ''): Promise<void> {
+    const f = this.folder!, pre = dir ? `${dir}/` : '';
+    let name = kind === 'ub' ? 'script' : kind === 'asm' ? 'code' : 'notes.txt';
+    if (kind) { let k = 1; while (f.has(`${pre}${name}${k > 1 ? k : ''}.${kind}`)) k++; name += `${k > 1 ? k : ''}.${kind}`; }
+    let path = (await this.ask(kind === 'ub' ? 'New script' : kind === 'asm' ? 'New assembler file' : 'New file', 'Its name in the project\'s folder. sprites/ship.asm would put it in a folder called sprites.', 'Name', pre + name, true)).replace(/\\/g, '/');
+    if (!path || this.folder !== f) return;
+    if (kind && !new RegExp(`\\.${kind === 'asm' ? '(asm|s|a|inc)' : 'ub'}$`, 'i').test(path)) path += `.${kind}`;
+    const why = badFileName(path) ?? (f.has(path) ? `There's already a ${path}` : null);
+    if (why) { toast(why, true, 4000); return; }
+    const text = kind === 'ub' ? "' Procedures and functions here can be used from every script.\n\n" : kind === 'asm' ? (f.assembled || f.blank ? `// ${path.split('/').pop()}\n\n` : NEW_ASM) : '';
+    if (!(await this.writeAll(f.root, [[path, new TextEncoder().encode(text)]]))) return;
+    await this.syncFolder();
+    if (kind === 'asm' && !f.assembled && !f.blank) this.includeAsset('asm', path, {});
+    await this.openFile(path);
+  }
+
+  private async newDir(dir: string): Promise<void> {
+    const f = this.folder!, path = (await this.ask('New folder', 'Its name in the project\'s folder.', 'Name', dir ? `${dir}/` : '', true)).replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!path || path === dir) return;
+    const why = badFileName(path) ?? (f.has(path) ? `There's already a ${path}` : null);
+    if (why) { toast(why, true, 4000); return; }
+    try { await window.host.makeDir(f.abs(path)); } catch (e) { toast(`Could not make it: ${(e as Error).message ?? e}`, true, 5000); }
+    await this.syncFolder();
+  }
+
+  private async renameFile(path: string): Promise<void> {
+    const f = this.folder!;
+    const to = (await this.ask(`Rename ${path.split('/').pop()}`, 'Its new name, from the project\'s folder. Putting a folder in front moves it there.', 'Name', path, true)).replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!to || to === path || this.folder !== f) return;
+    const why = badFileName(to) ?? (to.toLowerCase().startsWith(path.toLowerCase() + '/') ? 'A folder can\'t go inside itself' : null);
+    if (why) { toast(why, true, 4000); return; }
+    if (!(await this.saveFolder(true))) return;
+    try { await window.host.renamePath(f.abs(path), f.abs(to)); } catch (e) { toast(`Could not rename it: ${(e as Error).message ?? e}`, true, 5000); return; }
+    const now = (p: string) => (p === path ? to : p.startsWith(path + '/') ? to + p.slice(path.length) : p);
+    const active = now(f.active);
+    f.config.main = now(f.config.main);
+    // include lines follow the file
+    if (!f.blank) for (const a of listAssets(this.proj.scripts.map((x) => x.text))) { const p = f.canon(a.path); if (now(p) !== p) this.setAssetPath(a, now(p)); }
+    this.proj.scripts.forEach((sc) => {
+      const p = `${sc.name}.ub`, q = now(p);
+      if (q === p || !isBasic(q)) return;
+      const was = f.base.get(p);
+      f.base.delete(p);
+      if (was !== undefined) f.base.set(q, was);
+      sc.name = q.slice(0, -3);
+    });
+    for (const p of f.tabs) if (now(p) !== p && !isBasic(p)) { this.asm.forget(p); this.files.delete(p); f.base.delete(p); }
+    f.tabs = f.tabs.map(now);
+    f.active = active;
+    f.breaks = new Map([...f.breaks].map(([p, l]) => [now(p), l]));
+    await this.saveConfig(f);
+    await this.syncFolder();
+    if (active && f.tabs.includes(active)) await this.openFile(active);
+    await this.saveFolder(true);   // the include lines that changed
+    if (f.assembled) toast(`Renamed. Sources that import ${path} need its new name`, false, 4000);
+  }
+
+  private async deleteFile(path: string, dir: boolean): Promise<void> {
+    const f = this.folder!, n = dir ? f.files.filter((x) => x.path.startsWith(path + '/')).length : 0;
+    if (!(await this.confirm(`Delete ${path}?`, `${dir ? `The folder and ${n === 1 ? 'the file' : `the ${n} files`} in it go` : 'It goes'} to the ${navigator.userAgent.includes('Windows') ? 'Recycle Bin' : 'Trash'}, so you can get ${dir ? 'them' : 'it'} back.`, 'Delete'))) return;
+    try { await window.host.trashPath(f.abs(path)); } catch (e) { toast(`Could not delete it: ${(e as Error).message ?? e}`, true, 5000); return; }
+    const gone = (p: string) => p === path || p.startsWith(path + '/');
+    for (const p of f.tabs) if (gone(p) && !isBasic(p) && p !== f.active) this.asm.forget(p);
+    for (const p of [...this.drafts.keys()]) if (gone(p)) this.drafts.delete(p);
+    f.breaks = new Map([...f.breaks].filter(([p]) => !gone(p)));
+    if (gone(f.config.main)) { f.config.main = ''; void this.saveConfig(f); }
+    await this.syncFolder(gone);
+  }
+
+  private async setMain(path: string): Promise<void> {
+    const f = this.folder!;
+    f.config.main = path;
+    this.proj.start = Math.max(0, this.scriptAt(path));
+    this.problems = []; this.built = '';
+    await this.saveConfig(f);
+    this.check();
+    toast(`${path} is the main file: Run starts it`, false, 2500);
+  }
+
+  private async includeFile(path: string): Promise<void> {
+    const f = this.folder!;
+    try { await this.addAsset({ name: path.split('/').pop()!, path: f.abs(path), data: await window.host.readFile(f.abs(path)) }); } catch (e) { toast(`Can't read ${path}: ${(e as Error).message ?? e}`, true, 4000); }
+  }
+  private async copyIn(files: PickedFile[], dir: string): Promise<void> {
+    void dir;
+    const got: string[] = [];
+    for (const x of files) { const p = await this.placeFile(x, 'copy'); if (!p) break; got.push(p); }
+    await this.syncFolder();
+    if (got.length) toast(`In the project's folder: ${got.join(', ')}`, false, 3000);
+  }
+
+  private async settingsOfProject(): Promise<void> {
+    const f = this.folder!;
+    if (!(await projectSettings(this.app, f)) || this.folder !== f) return;
+    this.proj.name = f.config.name;
+    this.proj.start = Math.max(0, this.scriptAt(f.config.main));
+    this.problems = []; this.built = '';
+    await this.saveConfig(f);
+    this.check();
+  }
+
+  // ------------------------------------------------------------ building with an assembler
+  /** Build the project with KickAssembler. Null when it couldn't be (the mistakes are shown). */
+  private async build(): Promise<{ name: string; prg: Uint8Array; info: DebugInfo } | null> {
+    const f = this.folder!, c = f.config, t = this.app.settings.tools;
+    if (this.building || !(await this.saveFolder(true))) return null;
+    if (c.assembler !== 'kickass') { toast(`This project is built with ${c.assembler}, which this version of C64EMUL8R can't use yet`, true, 6000); return null; }
+    if (!f.has(c.main)) { toast(`The main file, ${c.main}, isn't in the project's folder`, true, 5000); return null; }
+    const bad = badKickOption(c.args);
+    if (bad) { this.problems = [{ script: 0, line: 0, col: 0, msg: `Project settings, extra options: ${bad}`, kind: 'err', built: true }]; this.check(); toast(bad, true, 6000); return null; }
+    if (!t.kickass && !(await setupKick(this.app))) return null;
+    const name = prgName(c.main), prg = f.abs(`${BUILD_DIR}/${name}`);
+    this.building = true;
+    this.showProblems(null);
+    let said = '', code = 0, ms = 0, retry = '';
+    try {
+      await window.host.makeDir(f.abs(BUILD_DIR));
+      const r = await window.host.runTool(t.java || 'java', kickCommand({ jar: t.kickass, main: f.abs(c.main), build: f.abs(BUILD_DIR), prg, args: c.args, libdir: (p) => f.abs(p) }), f.root, 120000);
+      said = decodeText(r.output); code = r.code; ms = r.ms;
+      if (/unable to access jarfile/i.test(said)) retry = 'KickAss.jar isn\'t where it was. Choose it again.';
+      else if (/unable to locate a java|no java runtime/i.test(said)) retry = 'Java isn\'t installed. Get Java, then try again.';
+    } catch (e) {
+      if (/wasn't found/i.test(String(e))) retry = 'Java isn\'t installed, or can\'t be found. Get Java, or choose its java program.';
+      else { said = `Error: ${(e as Error).message ?? e}`; code = 1; }
+    } finally { this.building = false; }
+    if (this.folder !== f) return null;
+    if (retry) { this.showProblems(null); return (await setupKick(this.app, retry)) && this.folder === f ? this.build() : null; }
+    this.app.debugger.log(said.trim());
+    this.problems = kickMessages(said, code, f.root, c.main).map((m) => ({ script: 0, line: m.at?.line ?? 0, col: m.at?.col ?? 0, msg: m.msg, kind: m.kind, built: true, ...(m.at ? { inFile: { ...m.at, file: f.canon(m.at.file), msg: m.msg } } : {}) }));
+    const err = this.problems.find((p) => p.kind === 'err');
+    let out: { name: string; prg: Uint8Array; info: DebugInfo } | null = null;
+    this.built = '';
+    if (!err) {
+      try {
+        // a source can make only other files (.file, .segment outPrg=...): an older program must not run in its place
+        if (!kickWrote(said, prg)) throw new Error('it made no program of its own');
+        const data: Uint8Array = await window.host.readFile(prg);
+        const dbg = await window.host.readFile(prg.replace(/prg$/, 'dbg')).then(decodeText, () => '');
+        if (data.length < 3) throw new Error('the program it made is empty');
+        out = { name, prg: data, info: readDbg(dbg, f.root, c.main) };
+        const load = data[0] | data[1] << 8;
+        this.built = `✓ Built ${name} in ${(ms / 1000).toFixed(1)} s · ${(data.length - 2).toLocaleString('en')} bytes at ${hex4(load)}-${hex4(load + data.length - 3)}`;
+      } catch (e) { this.problems.push({ script: 0, line: 0, col: 0, msg: `KickAssembler finished, but ${(e as Error).message ?? e}`, kind: 'err', built: true }); }
+    }
+    void this.syncFolder();
+    this.check();
+    const first = this.problems.find((p) => p.kind === 'err');
+    if (first) { toast(first.inFile ? `${first.inFile.file}, line ${first.inFile.line}: ${first.msg}` : first.msg, true, 5000); this.jumpTo(first); }
+    return out;
+  }
+
+  private async runBuilt(): Promise<{ problem?: Problem }> {
+    const f = this.folder!, b = await this.build();
+    if (!b) return { problem: this.problems.find((p) => p.kind === 'err') };
+    await this.app.attach(b.name, b.prg, true, undefined, undefined, undefined, {
+      machine: f.config.machine, direct: startAddress(b.prg, b.info.labels),
+      // also when the C64 is rebooted: it's the same program
+      started: () => {
+        this.dropDebug();
+        this.dbg = b.info;
+        this.app.addProgramSymbols(b.info.labels);
+        this.applyBreaks();
+      },
+    });
+    document.getElementById('screen-wrap')?.focus();
+    return {};
+  }
+
+  private toggleBreak(path: string, line: number): void {
+    const f = this.folder!, now = f.breaks.get(path) ?? [];
+    const next = now.includes(line) ? now.filter((l) => l !== line) : [...now, line].sort((a, b) => a - b);
+    if (next.length) f.breaks.set(path, next); else f.breaks.delete(path);
+    this.asm.paint();
+    this.store();
+    if (this.dbg) this.applyBreaks();
+  }
+
+  /** The breakpoint lines (and the source's own .break lines) as breakpoints in the running program. */
+  private applyBreaks(): void {
+    const c = this.app.c64, d = this.dbg!;
+    for (const id of this.dbgIds) c.removeBreakpoint(id);
+    this.dbgIds = []; this.bpAt.clear();
+    const put = (addr: number, file: string, line: number, condition?: string) => {
+      if (this.bpAt.has(addr)) return;
+      this.dbgIds.push(c.addBreakpoint('exec', addr, addr, condition).id);
+      this.bpAt.set(addr, { file, line });
+    };
+    for (const [path, lines] of this.folder?.breaks ?? []) for (const l of lines) { const at = lineAddresses(d, path, l); for (const a of at?.addrs.slice(0, 200) ?? []) put(a, path, at!.line); }
+    for (const b of d.breaks) { const s = sourceAt(d, b.addr); if (s) put(b.addr, s.file, s.line, b.condition && !C64.conditionError(b.condition) ? b.condition : undefined); }
+    this.app.debugger.refresh(true);
+  }
+
+  /** The C64 stopped at an address (or goes on: -1): show the source line it's on, when it has one. */
+  stoppedAt(addr: number): void {
+    const s = addr >= 0 && this.dbg && this.folder ? sourceAt(this.dbg, addr) : undefined;
+    this.stop = s ? { file: this.folder!.canon(s.file), line: s.line } : null;
+    if (s && this.isOpen && !(this.asm.isOpen && this.asm.path === this.stop!.file)) { void this.openAsm(this.stop!.file, undefined, false); return; }
+    if (this.asm?.ta) this.asm.stoppedAt(this.stop?.file === this.asm.path ? this.stop.line : 0);
+  }
+
   // ------------------------------------------------------------ keys
   private onKey(e: KeyboardEvent): void {
     // F-keys (pause, step, debugger) stay global; everything else belongs to the editor
@@ -1982,12 +2689,14 @@ export class UBEditor {
     if (ctrl && e.code === 'KeyO') { e.preventDefault(); void this.open(); return; }
     if (ctrl && e.code === 'KeyP') { e.preventDefault(); this.quickOpen(); return; }
     if (ctrl && e.code === 'KeyE') { e.preventDefault(); this.toggle(false); return; }
+    if (ctrl && e.code === 'KeyW' && this.folder) { e.preventDefault(); void this.closeTab(this.folder.active); return; }
     if (e.key === 'Escape') { e.preventDefault(); document.getElementById('screen-wrap')?.focus(); return; }
     if (e.key === 'Tab' && !ctrl && !e.altKey) { e.preventDefault(); this.indent(e.shiftKey); return; }
     if (e.key === 'Enter' && !ctrl && !e.altKey && !e.shiftKey) { e.preventDefault(); this.newline(); }
   }
 
   private insert(text: string): void {
+    if (this.asm.isOpen) { this.asm.insert(text); return; }
     // execCommand keeps the browser's undo history (Ctrl+Z) working
     if (!document.execCommand('insertText', false, text)) {
       this.ta.setRangeText(text, this.ta.selectionStart, this.ta.selectionEnd, 'end');
@@ -2048,7 +2757,7 @@ export class UBEditor {
       h('span', { class: 'tb-spacer' }),
       btn('', { icon: 'close', cls: 'icon small', title: 'Close (Esc)', onClick: () => this.closeFind() }));
     this.findIn.addEventListener('input', () => {
-      this.ta.setSelectionRange(this.ta.selectionStart, this.ta.selectionStart);
+      this.edit.setSelectionRange(this.edit.selectionStart, this.edit.selectionStart);
       this.findNext(1);
     });
     this.findEl.addEventListener('keydown', (e) => {
@@ -2067,7 +2776,7 @@ export class UBEditor {
 
   /** Ctrl+F / Ctrl+H: look for what is selected, or what was looked for last. */
   private openFind(replace: boolean): void {
-    const sel = this.ta.value.slice(this.ta.selectionStart, this.ta.selectionEnd);
+    const sel = this.edit.value.slice(this.edit.selectionStart, this.edit.selectionEnd);
     if (sel && !sel.includes('\n')) this.findIn.value = sel;
     this.findEl.hidden = false;
     this.countFound();
@@ -2076,20 +2785,24 @@ export class UBEditor {
     to.select();
   }
 
-  private closeFind(): void { this.findEl.hidden = true; this.markFound([]); this.ta.focus(); }
+  private closeFind(focus = true): void { this.findEl.hidden = true; this.markFound([]); if (focus) this.edit.focus(); }
+
+  /** Which text is searched: the script showing, or -1 for an assembler file (searched on its own). */
+  private get here(): number { return this.asm.isOpen ? -1 : this.cur; }
 
   /** Colour what was found in the text on the page (the selection doesn't show while the find box has the keyboard). */
   private markFound(all: { script: number; at: number }[]): void {
     if (!('highlights' in CSS)) return;   // an older web engine: the count and the scrolling still work
     CSS.highlights.delete('ub-found');
     CSS.highlights.delete('ub-found-now');
-    const mine = all.filter((m) => m.script === this.cur).slice(0, 2000), n = this.findIn.value.length;
+    const pre = this.asm.isOpen ? this.asm.page : this.pre, [top, bottom, first] = this.asm.isOpen ? this.asm.inView : [0, Infinity, 0];
+    const mine = all.filter((m) => m.script === this.here && m.at >= top && m.at < bottom).slice(0, 2000), n = this.findIn.value.length;
     if (!mine.length) return;
     // the coloured text can have an extra space at the end of a line (a mistake there), so go line by line
     const starts = (t: string) => { const out = [0]; for (let i = t.indexOf('\n'); i >= 0; i = t.indexOf('\n', i + 1)) out.push(i + 1); return out; };
-    const from = starts(this.ta.value), to = starts(this.pre.textContent ?? '');
+    const from = starts(this.edit.value), to = starts(pre.textContent ?? '');
     const nodes: { node: Text; at: number }[] = [];
-    const walk = document.createTreeWalker(this.pre, NodeFilter.SHOW_TEXT);
+    const walk = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
     let pos = 0;
     while (walk.nextNode()) { const node = walk.currentNode as Text; nodes.push({ node, at: pos }); pos += node.length; }
     let k = 0, line = 0;
@@ -2100,11 +2813,11 @@ export class UBEditor {
     const found = new Highlight(), now = new Highlight();
     for (const m of mine) {
       while (line + 1 < from.length && from[line + 1] <= m.at) line++;
-      const at = to[line] + m.at - from[line];
+      const at = to[line - first] + m.at - from[line];
       const r = new Range();
       r.setStart(...place(at));
       r.setEnd(...place(at + n));
-      (m.at === this.ta.selectionStart && this.ta.selectionEnd === m.at + n ? now : found).add(r);
+      (m.at === this.edit.selectionStart && this.edit.selectionEnd === m.at + n ? now : found).add(r);
     }
     CSS.highlights.set('ub-found', found);
     CSS.highlights.set('ub-found-now', now);
@@ -2115,7 +2828,8 @@ export class UBEditor {
     const q = this.findIn.value.toLowerCase();
     const out: { script: number; at: number }[] = [];
     if (!q) return out;
-    this.tas.forEach((t, script) => {
+    (this.asm.isOpen ? [this.asm.ta] : this.tas).forEach((t, k) => {
+      const script = this.asm.isOpen ? -1 : k;
       const v = t.value.toLowerCase();
       for (let at = v.indexOf(q); at >= 0; at = v.indexOf(q, at + q.length)) out.push({ script, at });
     });
@@ -2123,7 +2837,7 @@ export class UBEditor {
   }
 
   private countFound(all = this.found()): void {
-    const i = all.findIndex((m) => m.script === this.cur && m.at === this.ta.selectionStart && this.ta.selectionEnd === m.at + this.findIn.value.length);
+    const i = all.findIndex((m) => m.script === this.here && m.at === this.edit.selectionStart && this.edit.selectionEnd === m.at + this.findIn.value.length);
     this.findCount.textContent = !this.findIn.value ? '' : !all.length ? 'None' : i < 0 ? `${all.length} found` : `${i + 1} of ${all.length}`;
     this.markFound(all);
   }
@@ -2131,14 +2845,15 @@ export class UBEditor {
   private findNext(dir: 1 | -1): void {
     const all = this.found();
     if (all.length) {
-      const { selectionStart: a, selectionEnd: b } = this.ta, n = this.findIn.value.length;
+      const { selectionStart: a, selectionEnd: b } = this.edit, n = this.findIn.value.length;
       const m = dir > 0
-        ? all.find((x) => x.script > this.cur || (x.script === this.cur && x.at >= b)) ?? all[0]
-        : [...all].reverse().find((x) => x.script < this.cur || (x.script === this.cur && x.at + n <= a)) ?? all[all.length - 1];
+        ? all.find((x) => x.script > this.here || (x.script === this.here && x.at >= b)) ?? all[0]
+        : [...all].reverse().find((x) => x.script < this.here || (x.script === this.here && x.at + n <= a)) ?? all[all.length - 1];
       const back = document.activeElement as HTMLElement | null;
-      if (m.script !== this.cur) this.show(m.script, false);
-      this.goTo(this.ta.value.slice(0, m.at).split('\n').length, 1);
-      this.ta.setSelectionRange(m.at, m.at + n);
+      if (m.script !== this.here) this.show(m.script, false);
+      const line = this.edit.value.slice(0, m.at).split('\n').length;
+      if (this.asm.isOpen) this.asm.goTo(line, 1); else this.goTo(line, 1);
+      this.edit.setSelectionRange(m.at, m.at + n);
       // keep typing in the find box when that's where it came from
       if (back && this.findEl.contains(back)) back.focus();
     }
@@ -2146,10 +2861,10 @@ export class UBEditor {
   }
 
   private replaceOne(): void {
-    const { selectionStart: a, selectionEnd: b } = this.ta, q = this.findIn.value;
+    const { selectionStart: a, selectionEnd: b } = this.edit, q = this.findIn.value;
     if (!q) return;
-    if (this.ta.value.slice(a, b).toLowerCase() === q.toLowerCase()) {
-      this.ta.focus();
+    if (this.edit.value.slice(a, b).toLowerCase() === q.toLowerCase()) {
+      this.edit.focus();
       this.insert(this.replaceIn.value);
       this.assist.switched();
     }
@@ -2158,21 +2873,21 @@ export class UBEditor {
   }
 
   private replaceAll(): void {
-    const mine = this.found().filter((m) => m.script === this.cur), n = this.findIn.value.length, v = this.ta.value;
+    const mine = this.found().filter((m) => m.script === this.here), n = this.findIn.value.length, v = this.edit.value;
     if (!mine.length) { this.countFound(); return; }
     let out = '', from = 0;
     for (const m of mine) { out += v.slice(from, m.at) + this.replaceIn.value; from = m.at + n; }
     out += v.slice(from);
-    const top = this.ta.scrollTop;
-    this.ta.focus();
-    this.ta.setSelectionRange(0, v.length);
+    const top = this.edit.scrollTop;
+    this.edit.focus();
+    this.edit.setSelectionRange(0, v.length);
     this.insert(out);
     this.assist.switched();
-    this.ta.setSelectionRange(0, 0);
-    this.ta.scrollTop = top;
+    this.edit.setSelectionRange(0, 0);
+    this.edit.scrollTop = top;
     this.replaceIn.focus();
     this.countFound();
-    toast(`Replaced ${mine.length}${this.isProject ? ` in ${this.proj.scripts[this.cur].name}` : ''}`, false, 2000);
+    toast(`Replaced ${mine.length}${this.asm.isOpen ? ` in ${this.asm.path}` : this.isProject ? ` in ${this.proj.scripts[this.cur].name}` : ''}`, false, 2000);
   }
 
   /** Tab: indent (the selected lines, or insert two spaces); Shift+Tab: outdent. */

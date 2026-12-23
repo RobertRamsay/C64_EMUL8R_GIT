@@ -43,6 +43,15 @@ if (T && !(window as unknown as { host?: HostApi }).host) {
     writeFile,
     chooseDir: (defaultPath?: string) => invoke('choose_dir', { defaultPath: defaultPath ?? null }),
     listDir: (path: string) => invoke('list_dir', { path }),
+    makeDir: (path: string) => invoke('make_dir', { path }),
+    renamePath: (from: string, to: string) => invoke('rename_path', { from, to }),
+    trashPath: (path: string) => invoke('trash_path', { path }),
+    reveal: (path: string) => invoke('reveal', { path }),
+    openUrl: (url: string) => invoke('open_url', { url }),
+    runTool: async (program: string, args: string[], cwd: string, timeout: number) => {
+      const r: { code: number; output: number[]; ms: number } = await invoke('run_tool', { program, args, cwd, timeout });
+      return { ...r, output: Uint8Array.from(r.output) };
+    },
     joinPath: (...parts: string[]) => invoke('join_path', { parts }),
     dirname: (p: string) => invoke('dirname', { p }),
     homeDir: () => invoke('home_dir'),

@@ -371,6 +371,125 @@ async fn list_dir(path: String) -> Result<Vec<DirEntry>, String> {
     Ok(out)
 }
 
+// ---------------------------------------------------------------- project folders
+#[tauri::command]
+async fn make_dir(path: String) -> Result<(), String> { fs::create_dir_all(&path).map_err(|e| e.to_string()) }
+
+/// Rename or move, never over another file (a change of capitals only is fine: it's the same file).
+#[tauri::command]
+async fn rename_path(from: String, to: String) -> Result<(), String> {
+    let (a, b) = (Path::new(&from), Path::new(&to));
+    if b.exists() {
+        let same = from.to_lowercase() == to.to_lowercase()
+            && matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y);
+        if !same { return Err(format!("{} is there already", b.file_name().unwrap_or_default().to_string_lossy())); }
+    }
+    if let Some(dir) = b.parent() { fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+    fs::rename(a, b).map_err(|e| e.to_string())
+}
+
+/// To the Recycle Bin / Trash, never gone for good.
+#[tauri::command]
+async fn trash_path(path: String) -> Result<(), String> {
+    // on a thread of its own: Windows' shell wants one it can set up its way
+    std::thread::spawn(move || {
+        let p: PathBuf = Path::new(&path).components().collect();
+        #[allow(unused_mut)]
+        let mut bin = trash::TrashContext::default();
+        // through the system, not a script that drives Finder (which asks for permission first)
+        #[cfg(target_os = "macos")]
+        {
+            use trash::macos::{DeleteMethod, TrashContextExtMacos};
+            bin.set_delete_method(DeleteMethod::NsFileManager);
+        }
+        bin.delete(&p).map_err(|e| e.to_string())
+    }).join().unwrap_or_else(|_| Err("the Recycle Bin didn't take it".into()))
+}
+
+/// Start a program and don't wait for it.
+fn launch(cmd: &mut std::process::Command) -> Result<(), String> {
+    use std::process::Stdio;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || { let _ = child.wait(); });
+    Ok(())
+}
+
+#[tauri::command]
+async fn reveal(path: String) -> Result<(), String> {
+    let p: PathBuf = Path::new(&path).components().collect();
+    if !p.exists() { return Err("it isn't there any more".into()); }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer reads its own command line: the quotes go round the path only
+        launch(std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())))
+    }
+    #[cfg(target_os = "macos")]
+    { launch(std::process::Command::new("open").arg("-R").arg(&p)) }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    { launch(std::process::Command::new("xdg-open").arg(if p.is_dir() { p.as_path() } else { p.parent().unwrap_or(&p) })) }
+}
+
+#[tauri::command]
+async fn open_url(url: String) -> Result<(), String> {
+    let l = url.to_lowercase();
+    if !(l.starts_with("http://") || l.starts_with("https://")) || url.chars().any(|c| c.is_control() || c == '"' || c == ' ') {
+        return Err("not a web address".into());
+    }
+    #[cfg(windows)]
+    { launch(std::process::Command::new("rundll32.exe").arg("url.dll,FileProtocolHandler").arg(&url)) }
+    #[cfg(target_os = "macos")]
+    { launch(std::process::Command::new("open").arg(&url)) }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    { launch(std::process::Command::new("xdg-open").arg(&url)) }
+}
+
+#[derive(Serialize)]
+struct ToolResult { code: i32, output: Vec<u8>, ms: u64 }
+
+/// Run a program (an assembler) without a window and give back what it printed.
+/// The words go to it as they are: no shell. `timeout` is in milliseconds.
+#[tauri::command]
+async fn run_tool(program: String, args: Vec<String>, cwd: String, timeout: u64) -> Result<ToolResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let mut cmd = Command::new(&program);
+        cmd.args(&args).current_dir(&cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
+        let mut child = cmd.spawn().map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => format!("{program} wasn't found"),
+            _ => e.to_string(),
+        })?;
+        // both pipes are read all the time, or a program that prints a lot would wait for ever
+        fn drain(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+            std::thread::spawn(move || {
+                let (mut all, mut buf) = (Vec::new(), [0u8; 8192]);
+                while let Ok(n) = r.read(&mut buf) {
+                    if n == 0 { break; }
+                    if all.len() < 1 << 20 { all.extend_from_slice(&buf[..n]); }
+                }
+                all
+            })
+        }
+        let (out, err) = (drain(child.stdout.take().unwrap()), drain(child.stderr.take().unwrap()));
+        let status = loop {
+            if let Some(s) = child.try_wait().map_err(|e| e.to_string())? { break s; }
+            if t.elapsed() > Duration::from_millis(timeout) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("it took too long and was stopped".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let mut output = out.join().unwrap_or_default();
+        output.extend(err.join().unwrap_or_default());
+        Ok(ToolResult { code: status.code().unwrap_or(-1), output, ms: t.elapsed().as_millis() as u64 })
+    }).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn join_path(parts: Vec<String>) -> String {
     let mut p = PathBuf::new();
@@ -927,7 +1046,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             roms_find, roms_palettes, open_file, save_file, choose_dir, read_file, read_text, write_file,
-            list_dir, join_path, dirname, home_dir, user_data_dir, app_args, settings_load, settings_save,
+            list_dir, make_dir, rename_path, trash_path, reveal, open_url, run_tool, join_path, dirname, home_dir, user_data_dir, app_args, settings_load, settings_save,
             toggle_fullscreen, set_fullscreen, set_title, close_window, toggle_devtools, capture_config, capture_log, capture_eval, capture_quit,
             binmon_listen, binmon_send, c64u_request, c64u_scan, c64u_ftp_put, c64u_ftp_clean, native_pads
         ])

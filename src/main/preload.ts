@@ -5,6 +5,9 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 /** A client connected, sent data or went away. */
 export interface BinmonEvent { conn: number; open?: boolean; closed?: boolean; data?: Uint8Array | number[] }
 
+/** What a program printed, as bytes (its letters depend on the system). */
+export interface ToolResult { code: number; output: Uint8Array; ms: number }
+
 const api = {
   findRoms: (preferredDir?: string) => ipcRenderer.invoke('roms:find', preferredDir),
   listPalettes: (romPath?: string) => ipcRenderer.invoke('roms:palettes', romPath),
@@ -15,6 +18,16 @@ const api = {
   writeFile: (path: string, data: Uint8Array) => ipcRenderer.invoke('file:write', path, data),
   chooseDir: (defaultPath?: string) => ipcRenderer.invoke('dir:choose', defaultPath),
   listDir: (path: string) => ipcRenderer.invoke('dir:list', path),
+  makeDir: (path: string): Promise<void> => ipcRenderer.invoke('dir:make', path),
+  /** never over another file */
+  renamePath: (from: string, to: string): Promise<void> => ipcRenderer.invoke('file:rename', from, to),
+  /** to the Recycle Bin / Trash */
+  trashPath: (path: string): Promise<void> => ipcRenderer.invoke('file:trash', path),
+  /** show it in Explorer / Finder */
+  reveal: (path: string): Promise<void> => ipcRenderer.invoke('file:reveal', path),
+  openUrl: (url: string): Promise<void> => ipcRenderer.invoke('app:openUrl', url),
+  /** run a program without a window; fails when it isn't there or takes longer than `timeout` ms */
+  runTool: (program: string, args: string[], cwd: string, timeout: number): Promise<ToolResult> => ipcRenderer.invoke('tool:run', program, args, cwd, timeout),
   joinPath: (...parts: string[]) => ipcRenderer.invoke('path:join', ...parts),
   dirname: (p: string) => ipcRenderer.invoke('path:dirname', p),
   homeDir: () => ipcRenderer.invoke('app:home'),
