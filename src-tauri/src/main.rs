@@ -120,6 +120,8 @@ struct Shell {
     /// its arguments waits here.
     opened_file: Mutex<Option<String>>,
     page_ready: Mutex<bool>,
+    /// the window may close: the page has saved, or was asked to
+    closing: Mutex<bool>,
 }
 
 fn cli_args(app: &AppHandle) -> LaunchArgs {
@@ -406,9 +408,28 @@ async fn trash_path(path: String) -> Result<(), String> {
     }).join().unwrap_or_else(|_| Err("the Recycle Bin didn't take it".into()))
 }
 
+/// An AppImage sets LD_LIBRARY_PATH, GTK_PATH, PYTHONHOME and more to its own files, and the programs it starts
+/// get them too: the system's file manager or Java would load the wrong libraries. Take those out.
+#[cfg(target_os = "linux")]
+fn system_env(cmd: &mut std::process::Command) {
+    let Some(own) = std::env::var("APPDIR").ok().filter(|d| d.len() > 1) else { return };
+    for (name, value) in std::env::vars() {
+        if name == "APPDIR" || !value.contains(&own) { continue; }
+        // what's left of a list (PATH) stays
+        match value.split(':').filter(|p| !p.is_empty() && !p.starts_with(&own)).collect::<Vec<_>>().join(":") {
+            rest if rest.is_empty() => { cmd.env_remove(&name); }
+            rest => { cmd.env(&name, rest); }
+        }
+    }
+    cmd.env_remove("APPDIR");
+}
+#[cfg(not(target_os = "linux"))]
+fn system_env(_cmd: &mut std::process::Command) {}
+
 /// Start a program and don't wait for it.
 fn launch(cmd: &mut std::process::Command) -> Result<(), String> {
     use std::process::Stdio;
+    system_env(cmd);
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     std::thread::spawn(move || { let _ = child.wait(); });
     Ok(())
@@ -456,6 +477,7 @@ async fn run_tool(program: String, args: Vec<String>, cwd: String, timeout: u64)
         use std::time::{Duration, Instant};
         let t = Instant::now();
         let mut cmd = Command::new(&program);
+        system_env(&mut cmd);
         cmd.args(&args).current_dir(&cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
@@ -526,7 +548,11 @@ fn settings_load(app: AppHandle) -> Option<Value> {
 fn settings_save(app: AppHandle, s: Value) -> Result<(), String> {
     let dir = user_data(&app);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    fs::write(dir.join("settings.json"), serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    let text = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?;
+    // through a second file: a crash halfway must not lose every setting
+    let (file, new) = (dir.join("settings.json"), dir.join("settings.json.new"));
+    fs::write(&new, &text).map_err(|e| e.to_string())?;
+    fs::rename(&new, &file).or_else(|_| fs::write(&file, &text)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -549,7 +575,10 @@ fn set_title(window: WebviewWindow, t: String) { let _ = window.set_title(&t); }
 /// Close the window the way its title-bar button does (close-requested runs, then the app exits):
 /// the toolbar's close button, for systems with no title bar (bare X displays, kiosks).
 #[tauri::command]
-fn close_window(window: WebviewWindow) { let _ = window.close(); }
+fn close_window(window: WebviewWindow) {
+    *window.state::<Shell>().closing.lock().unwrap() = true;
+    let _ = window.close();
+}
 
 #[tauri::command]
 fn toggle_devtools(window: WebviewWindow) {
@@ -1043,6 +1072,19 @@ fn main() {
                 }
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // the page saves settings and a changed disk before the window goes; a second close, or 5 s, closes it anyway
+            let tauri::WindowEvent::CloseRequested { api, .. } = event else { return };
+            let shell = window.state::<Shell>();
+            if !*shell.page_ready.lock().unwrap() { return; }
+            let mut closing = shell.closing.lock().unwrap();
+            if *closing { return; }
+            *closing = true;
+            api.prevent_close();
+            let _ = window.emit("app-closing", ());
+            let w = window.clone();
+            std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_secs(5)); let _ = w.destroy(); });
         })
         .invoke_handler(tauri::generate_handler![
             roms_find, roms_palettes, open_file, save_file, choose_dir, read_file, read_text, write_file,
