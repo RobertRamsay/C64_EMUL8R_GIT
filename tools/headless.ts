@@ -833,6 +833,9 @@ if (roms.dos1541) {
   check('EasyFlash: the save file brings it back', ok && n.read(0x8123) === 0x5a && n.cart!.changes === 0 && n.cart!.exportSave().join() === save.join());
   check('cartridge saves: damaged or foreign files are refused', !n.cart!.importSave(save.slice(0, 5000)) && !n.cart!.importSave(new Uint8Array(20)) && n.read(0x8123) === 0x5a);
 
+  const r = machine(32); r.applyConfig({ reuSize: 512 }); r.write(0xdf80, 0x4c); r.write(0xdf02, 0x60);
+  check('EasyFlash RAM at $DF00 is there with an REU switched on', !!r.reu && r.read(0xdf80) === 0x4c && r.read(0xdf02) === 0x60 && r.peek(0xdf80) === 0x4c);
+
   const g = machine(60);
   const cs = 0x40, clk = 0x20, di = 0x10;
   const send = (v: number, bits: number) => { for (let i = bits - 1; i >= 0; i--) { const d = v >> i & 1 ? di : 0; g.write(0xde00, cs | d); g.write(0xde00, cs | d | clk); } g.write(0xde00, cs); };

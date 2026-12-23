@@ -623,7 +623,7 @@ export class C64 implements CpuBus, VicMemory {
     // looking for Ultimate Audio: its version byte (EMUL8R BASIC checks these two before it plays a sample)
     if ((addr === 0xdf2b || addr === 0xdf3f) && !this.cart) this.ultimateUse.audio = true;
     if (this.isSampler(addr)) { this.syncSid(); return this.sampler.read(addr); }
-    if (this.reu) return this.reu.read(addr);
+    if (this.reu && !this.cart?.usesIO2) return this.reu.read(addr); // a cartridge that answers here comes before the REU, here and for writes
     const v = this.cart?.readIO2(addr);
     return v ?? this.vic.lastBus;
   }
@@ -688,7 +688,7 @@ export class C64 implements CpuBus, VicMemory {
     if (this.config.uci && !this.cart && addr >= 0xdf1c && addr <= 0xdf1f) { this.uci.write(addr, v); return; }
     if (this.isSid2(addr)) { this.syncSid(); this.sid2!.write(addr, v); return; }
     if (this.isSampler(addr)) { this.syncSid(); this.sampler.write(addr, v); return; }
-    if (this.reu) {
+    if (this.reu && !this.cart?.usesIO2) {
       if (this.reu.write(addr, v)) this.reuTransfer();
       return;
     }
@@ -721,6 +721,7 @@ export class C64 implements CpuBus, VicMemory {
       if (page === 0xdc) return this.cia1.peek(addr);
       if (page === 0xdd) return this.cia2.peek(addr);
       if (page === 0xdf && this.isSampler(addr)) return this.sampler.read(addr);
+      if (page === 0xdf && this.cart?.usesIO2) return this.cart.hwType === 32 ? this.cart.ram[addr & 0xff] : 0xff;
       if (page === 0xdf && this.reu) return this.reu.peek(addr);
       return 0xff;
     }
