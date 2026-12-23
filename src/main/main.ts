@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { promises as fs, existsSync, readdirSync, statSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { c64uFtpClean, c64uFtpPut, c64uRequest, c64uScan, type C64uFtpClean, type C64uFtpPut, type C64uRequest } from './c64u';
-import { join, basename, dirname, delimiter, resolve } from 'node:path';
+import { join, basename, dirname, delimiter, isAbsolute, resolve } from 'node:path';
 
 let win: BrowserWindow | null = null;
 const settingsFile = () => join(app.getPath('userData'), 'settings.json');
@@ -266,10 +266,18 @@ ipcMain.handle('file:rename', async (_e, from: string, to: string) => {
 ipcMain.handle('file:trash', (_e, p: string) => shell.trashItem(resolve(p)));
 ipcMain.handle('file:reveal', (_e, p: string) => shell.showItemInFolder(resolve(p)));
 ipcMain.handle('app:openUrl', async (_e, url: string) => { if (!/^https?:\/\//i.test(url)) throw new Error('not a web address'); await shell.openExternal(url); });
+/** Where a program given by name only (java) is. Windows would look in the working folder first, and that's a project's: it could bring its own java.exe. */
+function findProgram(name: string): string | null {
+  if (process.platform !== 'win32' || /[\\/]/.test(name)) return name;
+  const file = /\.exe$/i.test(name) ? name : `${name}.exe`;
+  const dirs = (process.env.PATH ?? '').split(delimiter).map((d) => d.replace(/"/g, '').trim()).filter((d) => isAbsolute(d));
+  return dirs.map((d) => join(d, file)).find((p) => existsSync(p)) ?? null;
+}
 /** Run a program (an assembler) without a window and give back what it printed. The words go to it as they are: no shell. */
 ipcMain.handle('tool:run', (_e, program: string, args: string[], cwd: string, timeout: number) => new Promise((ok, fail) => {
-  const t = Date.now();
-  const child = execFile(program, args, { cwd, timeout, maxBuffer: 8 << 20, windowsHide: true, encoding: 'buffer' }, (err, stdout, stderr) => {
+  const t = Date.now(), path = findProgram(program);
+  if (!path) { fail(new Error(`${program} wasn't found`)); return; }
+  const child = execFile(path, args, { cwd, timeout, maxBuffer: 8 << 20, windowsHide: true, encoding: 'buffer' }, (err, stdout, stderr) => {
     const e = err as (Error & { code?: unknown; killed?: boolean }) | null;
     if (e?.code === 'ENOENT') { fail(new Error(`${program} wasn't found`)); return; }
     if (e && typeof e.code !== 'number') { fail(new Error(e.killed ? 'it took too long and was stopped' : e.message)); return; }

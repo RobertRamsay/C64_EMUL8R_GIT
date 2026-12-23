@@ -12,7 +12,7 @@
     "start": "node build.mjs && electron .",
     "typecheck": "tsc --noEmit -p .",
     "ub": "node build.mjs --tests && node dist/tests/ubc.js",
-    "test": "node build.mjs --tests && node dist/tests/headless.js && node dist/tests/ubasic.js && node dist/tests/pixedittest.js && node dist/tests/assetstest.js && node dist/tests/todotest.js && node dist/tests/asmfiletest.js",
+    "test": "node build.mjs --tests && node dist/tests/headless.js && node dist/tests/ubasic.js && node dist/tests/pixedittest.js && node dist/tests/assetstest.js && node dist/tests/todotest.js && node dist/tests/asmfiletest.js && node dist/tests/devprojecttest.js",
     "package": "node build.mjs && electron-packager . C64EMUL8R --platform=win32 --arch=x64 --icon=build/icon.ico --out=release --overwrite --prune=true --ignore=^/src --ignore=^/tools --ignore=^/assets --ignore=^/release --ignore=\\.map$ --ignore=^/dist/tests --ignore=^/build --ignore=^/tsconfig\\.json --ignore=^/README\\.md --ignore=^/\\.git",
     "package:mac": "node build.mjs && node tools/package-mac.mjs",
     "package:mac:remote": "bash tools/mac/package_mac_remote.sh package:mac",

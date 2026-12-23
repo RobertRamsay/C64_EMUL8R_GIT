@@ -84,6 +84,13 @@ error('no nameless label', 'bne +', /no label for "\+"/, 1); error('twice', 'a1:
 error('made from itself', 'q = r\nr = q\nlda q', /made from itself/); error('too far', 'q: .fill 200\nbne q', /too far/, 2); error('too far at a fixed place', '* = $c000\nq: .fill 200\nbne q', /too far/, 3);
 error('byte', 'lda #300', /300 doesn't fit in a byte/, 1); error('address as a byte', 'q: lda #q', /use < for its low half/, 1); error('not zero page', 'q: lda (q),y', /zero page/, 1); error('mode', 'stx $1234,y', /can't be used like this/, 1);
 error('macro', '.macro x() {', /Macros aren't supported/, 1); error('macro use', ' +border 2', /Macros \(border\)/, 1); error('if', '!if x {', /Conditions/, 1); error('loop', '.for (var i=0;i<3;i++) {', /Loops/, 1); error('braces', 'a1: {', /\{ \}/, 1);
+{
+  // a library two files import, inside one include asm and across two
+  const lib = '#importonce\nlib: rts', two = '#import "l.asm"\nbee: jmp lib', files = set({ 'a.asm': '#import "l.asm"\n#import "b.asm"\ngo: jmp lib', 'b.asm': two, 'c.asm': '#import "l.asm"\nsea: jmp lib', 'l.asm': lib });
+  const good = (src: string, what: string) => { try { compile(src, { files }); ok(true, what); } catch (e) { ok(false, what, (e as Error).message); } };
+  good('include asm "a.asm"\ngo\nbee', '#importonce in one file'); good('include asm "a.asm"\ninclude asm "c.asm"\ngo\nsea', '#importonce across files');
+  error('imported twice without it', '#import "l.asm"\n#import "l.asm"', /"lib" is already in/, 1, { files: { 'l.asm': 'lib: rts' } });
+}
 error('no file', '.include "z.asm"', /Can't find the file "z\.asm"/, 1); error('in the file in the file', '.include "z.asm"', /z\.asm, line 2: "ldq"/, 2, { files: { 'z.asm': '\nldq' } }); error('round and round', '.include "a.asm"', /includes itself/, 1);
 error('a whole program', '* = $0801\n.byte 1', /program of its own/, 1); error('under BASIC', '* = $a000\nnop', /BASIC ROM/, 1); error('over the chips', '* = $cfff\nnop\nnop', /CFFF-\$D000/); error('two in one place', '* = $c000\nnop\nnop\n* = $c001\nnop', /same memory/);
 error('address not plain', 'q: nop\n* = q+$1000', /plain number/, 2); error('back', 'nop\n* = * - 1', /goes back/, 2); error('quote', '.byte "abc', /closing quote/, 1); error('directive', '.wibble 3', /don't know "\.wibble"/, 1); error('divide', 'q = 1/0\nlda #q', /divides by 0/);

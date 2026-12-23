@@ -2253,7 +2253,8 @@ export class UBEditor {
     try {
       const old: Uint8Array | null = await window.host.readFile(f.abs(path)).catch((e: unknown) => { if (notThere(e)) return null; throw e; });
       const disk = old && decodeText(old), knew = f.base.get(path);
-      if (disk !== null && knew !== undefined && disk !== knew && disk !== text) {
+      // knew undefined: it had gone from the disk, and another program has put one there since
+      if (disk !== null && disk !== knew && disk !== text) {
         const a = await choose(`${path} was changed by another program`, 'It isn\'t as it was when it was opened here, and it has changes here too. Keep yours (the other program\'s changes to this file go), or use what\'s on disk (yours go)?', [['disk', 'Use what\'s on disk'], ['mine', 'Keep mine']]);
         this.edit.focus();
         if (!a) return false;

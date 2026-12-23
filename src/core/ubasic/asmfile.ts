@@ -102,7 +102,7 @@ function commas(t: string): { t: string; at: number }[] {
 const DATA: Record<string, 1 | 2> = { byte: 1, by: 1, byt: 1, db: 1, '8': 1, '08': 1, char: 1, text: 1, tx: 1, word: 2, wo: 2, dw: 2, '16': 2, addr: 2 };
 const TEXTS: Record<string, Enc> = { scr: 'screen_mixed', screen: 'screen_mixed', pet: 'petscii_mixed', petscii: 'petscii_mixed', raw: 'ascii' };
 const ENCODINGS: Record<string, Enc> = { petscii_upper: 'petscii', petscii_mixed: 'petscii_mixed', screencode_upper: 'screen', screencode_mixed: 'screen_mixed', ascii: 'ascii' };
-const IGNORED = new Set(['cpu', 'to', 'sl', 'importonce', 'p02', 'processor', 'setcpu', 'zeropage_none']);
+const IGNORED = new Set(['cpu', 'to', 'sl', 'p02', 'processor', 'setcpu', 'zeropage_none']);
 const MISSING: Record<string, string> = {
   macro: 'Macros', mac: 'Macros', endmacro: 'Macros', pseudocommand: 'Macros', function: 'Functions', if: 'Conditions (if)', ifdef: 'Conditions (if)', ifndef: 'Conditions (if)', else: 'Conditions (if)', endif: 'Conditions (if)', fi: 'Conditions (if)',
   for: 'Loops', do: 'Loops', while: 'Loops', rept: 'Loops', repeat: 'Loops', next: 'Loops', segment: 'Segments', segmentdef: 'Segments', namespace: 'Namespaces', proc: 'Blocks (proc)', block: 'Blocks', struct: 'Structs', enum: 'Enums', eval: 'Changing a value (.eval)', set: 'Changing a value (!set)',
@@ -110,7 +110,8 @@ const MISSING: Record<string, string> = {
 
 export interface AsmUnit { path: string; stmts: Stmt[]; warnings: { msg: string; at: FileAt }[] }
 
-export function parseAsmFile(path: string, files: ReadonlyMap<string, Uint8Array>, unit: number): AsmUnit {
+/** once: files that say #importonce and have been read (shared by all of a program's assembler files). */
+export function parseAsmFile(path: string, files: ReadonlyMap<string, Uint8Array>, unit: number, once = new Set<string>()): AsmUnit {
   const stmts: Stmt[] = [], warnings: AsmUnit['warnings'] = [];
   const anon = new Map<string, number>();
   let hereCount = 0;
@@ -118,6 +119,7 @@ export function parseAsmFile(path: string, files: ReadonlyMap<string, Uint8Array
   const stack: string[] = [];
 
   const read = (file: string, by: FileAt | null) => {
+    if (once.has(file)) return;
     const top: FileAt = by ?? { file, line: 1, col: 1 };
     const data = files.get(file);
     if (!data) throw new AsmFileError(`Can't find the file "${file}"`, top);
@@ -274,6 +276,7 @@ export function parseAsmFile(path: string, files: ReadonlyMap<string, Uint8Array
       const e = (a?: { t: string; at: number }) => (a && a.t ? expr(a.t, a.at) : undefined);
       const need = (a: Expr | undefined, what: string): Expr => a ?? fail(`${dot}${w} needs ${what}`);
       const name = (a?: { t: string }) => /^"([^"]+)"$/.exec(a?.t ?? '')?.[1] ?? fail(`${dot}${w} needs a file name in quotes`);
+      if (w === 'importonce') { once.add(start.file); return true; }
       if (IGNORED.has(w)) return true;
       if (w === 'zone' || w === 'zn' || w === 'subroutine') { zone = `z${unit}.${++zones}`; if (rest.includes('{')) fail('Blocks in { } aren\'t supported in assembler files yet'); return true; }
       if (w === 'encoding') { const n = /^"?(\w+)"?$/.exec(rest.trim())?.[1].toLowerCase() ?? ''; enc = ENCODINGS[n] ?? fail(`The encodings are ${Object.keys(ENCODINGS).join(', ')}`, off); return true; }

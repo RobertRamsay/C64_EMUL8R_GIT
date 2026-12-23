@@ -704,10 +704,11 @@ class Gen {
   /** Read them all (they share their labels), and make the parts with a fixed address. */
   private readAsmFiles(): void {
     if (!this.asmLines.length) return;
+    const once = new Set<string>();
     this.asmLines.forEach((s, i) => {
       if (this.asmLines.findIndex((x) => x.path === s.path) !== i) this.err(`"${s.path}" is included twice`, s);
       if (!this.opts.files?.has(s.path)) this.err(this.missing(s.path), s);
-      const u = this.inAsm(() => parseAsmFile(s.path, this.opts.files!, i), i);
+      const u = this.inAsm(() => parseAsmFile(s.path, this.opts.files!, i, once), i);
       this.asmUnits.push(u);
       for (const w of u.warnings) this.warnings.push(this.asmError(w.msg, w.at, i));
     });
