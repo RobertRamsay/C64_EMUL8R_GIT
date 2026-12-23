@@ -5,7 +5,7 @@ import type { HostApi } from '../main/preload';
 import { mergePads, NativePad } from './nativePads';
 
 type Filters = { name: string; extensions: string[] }[];
-type DropEvent = { payload: { type: 'enter' | 'over' | 'drop' | 'leave'; paths?: string[] } };
+type DropEvent = { payload: { type: 'enter' | 'over' | 'drop' | 'leave'; paths?: string[]; position?: { x: number; y: number } } };
 interface TauriGlobal {
   core: { invoke: (cmd: string, args?: unknown, opts?: { headers: Record<string, string> }) => Promise<any> };
   event: { listen: (ev: string, cb: (e: { payload: any }) => void) => Promise<() => void> };
@@ -92,19 +92,22 @@ if (T && !(window as unknown as { host?: HostApi }).host) {
   window.addEventListener('keydown', track, true);
   window.addEventListener('keyup', track, true);
   void T.webview.getCurrentWebview().onDragDropEvent(async ({ payload }) => {
+    // on Windows the position is in screen pixels; on macOS and Linux wry already gives CSS ones (whatever its type says)
+    const scale = /Windows/.test(navigator.userAgent) ? devicePixelRatio : 1;
+    const at = { clientX: (payload.position?.x ?? -1) / scale, clientY: (payload.position?.y ?? -1) / scale, cancelable: true };
     if (payload.type === 'enter') window.dispatchEvent(new DragEvent('dragenter', { cancelable: true }));
     else if (payload.type === 'leave') window.dispatchEvent(new DragEvent('dragleave'));
+    else if (payload.type === 'over') window.dispatchEvent(new DragEvent('dragover', at));
     else if (payload.type === 'drop') {
-      const path = payload.paths?.[0];
       const dt = new DataTransfer();
-      if (path) {
+      for (const path of payload.paths ?? []) {
         let bytes = new Uint8Array(0);
         try { bytes = await readFile(path); } catch { /* directory drops are handled via listDir(path) */ }
         const f = new File([bytes], path.split(/[\\/]/).pop() ?? path);
         dropPaths.set(f, path);
         dt.items.add(f);
       }
-      window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, shiftKey: shift, cancelable: true }));
+      window.dispatchEvent(new DragEvent('drop', { ...at, dataTransfer: dt, shiftKey: shift }));
     }
   });
 

@@ -166,6 +166,28 @@ program text stays readable:
 | `include music "tune.sid"` | a SID tune, played with `play sid` |
 | `include data "table.bin" as table` | any bytes, read with `table(i)` |
 
+**The Files list.** Drop files on the editor, or use New > Add a file, and the include line is
+written for you at the top of the start script: the editor works out what the file is (and
+asks when it can't tell), picks a free name or the next free sprite frames, and shows it under
+the scripts with a small picture. Click a file to go to its line; its menu replaces it or takes
+it out of the program (the file itself is never deleted). A missing file has a red cross.
+
+A file from outside the program's folder can be **copied** in (the project still works when you
+move or share it) or **linked** (used where it is, marked with an arrow; its menu can copy it in
+later). The editor asks, and Settings > EMUL8R BASIC keeps a choice. The list is read from the
+include lines, so writing them by hand does the same. Disk images and archives dropped on the
+editor still go to the C64. Not read yet: PNG and other PC pictures, CharPad .ctm, SpritePad
+files newer than 1.x, .asm files.
+
+**The to-do list.** The To do button shows a list of tasks for the program (the number is what's
+left). Type a task and press Enter; click one to tick it. Rest the pointer on a task to add a
+subtask (+), change it or delete it. The ⋯ menu makes groups, which fold, and tasks are dragged into
+them, out of them and up and down; removing a group keeps its tasks. "Clear N ticked" tidies up, and
+a ticked task keeps the subtasks that aren't ticked yet. Ctrl+Z / Ctrl+Y over the list undo and redo
+its changes. The list is saved in the program's own file, as `'@todo` comment lines the compiler
+passes over. It can also be saved as a file of its own (.ubtodo), and lists from C64 Dev Machine and
+Amiga Dev Machine load too (merged or in place of this one).
+
 The compiler places each file in memory where the VIC-II can see it (sprites
 and character sets must sit in the same 16 KB bank as the screen) and shows it
 in the memory bar; a file that doesn't fit, or a place the VIC-II can't see,

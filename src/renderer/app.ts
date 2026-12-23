@@ -614,12 +614,27 @@ export class App {
     const drop = document.getElementById('drop-overlay')!;
     let dragDepth = 0;
     window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; drop.hidden = false; });
-    window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; drop.hidden = true; } });
-    window.addEventListener('dragover', (e) => e.preventDefault());
+    window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; drop.hidden = true; pane.classList.remove('file-drop'); } });
+    // over the EMUL8R BASIC editor, files are for the program being written
+    const pane = document.getElementById('ub-pane')!;
+    window.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      const types = e.dataTransfer?.types;
+      if (types?.length && !types.includes('Files')) return; // a script being moved in the list
+      const over = this.ubEditor.takesDrop(e.clientX, e.clientY);
+      drop.hidden = over || dragDepth <= 0;
+      pane.classList.toggle('file-drop', over);
+    });
     window.addEventListener('drop', async (e) => {
-      e.preventDefault(); dragDepth = 0; drop.hidden = true;
+      e.preventDefault(); dragDepth = 0; drop.hidden = true; pane.classList.remove('file-drop');
       const list = Array.from(e.dataTransfer?.files ?? []);
       if (!list.length) return;
+      if (this.ubEditor.takesDrop(e.clientX, e.clientY, list.map((f) => f.name))) {
+        try {
+          await this.ubEditor.dropped(await Promise.all(list.map(async (f) => ({ name: f.name, path: window.host.pathForFile(f), data: new Uint8Array(await f.arrayBuffer()) }))));
+        } catch (err) { toast(`Could not read what was dropped (folders can't be added): ${(err as Error).message}`, true, 5000); }
+        return;
+      }
       const autostart = !e.shiftKey;
       if (list.length === 1) {
         const f = list[0];

@@ -643,10 +643,13 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-ref-related button { background: var(--bg2); border: 1px solid var(--line); border-radius: 4px; padding: 2px 7px; color: var(--text); font-family: var(--mono); font-size: 11px; cursor: pointer; }
 .ub-ref-related button:hover { border-color: var(--accent); }
 /* EMUL8R BASIC projects: the script list and Ctrl+P */
-.ub-scripts { flex: none; width: 128px; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--bg1); overflow-y: auto; font-size: 12px; }
+.ub-side { flex: none; width: 128px; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--bg1); font-size: 12px; }
+.ub-side[hidden] { display: none; }
+.ub-scripts { flex: 1 1 0; min-height: 60px; display: flex; flex-direction: column; overflow-y: auto; }
 .ub-scripts[hidden] { display: none; }
 .ub-scripts-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 4px 3px 8px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; border-bottom: 1px solid var(--line); }
-.ub-scripts-head button { padding: 0 7px; font-size: 14px; line-height: 18px; }
+.ub-scripts-head .btn { padding: 0 7px; font-size: 14px; line-height: 18px; }
+.ub-scripts-head .menu { color: var(--text); font-size: 13px; letter-spacing: normal; text-transform: none; }
 .ub-script { display: flex; align-items: center; gap: 3px; padding: 2px 2px 2px 4px; cursor: pointer; white-space: nowrap; }
 .ub-script:hover { background: var(--bg3); }
 .ub-script.sel { background: rgba(108, 94, 181, .45); color: var(--silver-hi); }
@@ -657,7 +660,8 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-script .dropdown { flex: none; }
 .ub-script .ub-more { padding: 0 4px; line-height: 16px; opacity: 0; }
 .ub-script:hover .ub-more, .ub-script.sel .ub-more { opacity: 1; }
-.ub-script .menu { left: auto; right: 0; }
+/* fixed, so the narrow list doesn't cut the menu off: it opens under its button, over the program */
+.ub-side .menu { position: fixed; inset: auto; }
 .ub-rename { flex: 1; min-width: 0; font: inherit; padding: 0 3px; background: var(--bg0); color: var(--text); border: 1px solid var(--accent); border-radius: 3px; outline: none; }
 .ub-quick-back { align-items: flex-start; padding-top: 12vh; }
 .modal.ub-quick { width: min(520px, 92vw); padding: 8px; gap: 6px; }
@@ -694,4 +698,66 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-folder .tw { width: 10px; display: inline-block; }
 .ub-script.in-folder { padding-left: 16px; }
 .ub-script[draggable="true"] { cursor: grab; }
+/* the files a program includes, under the scripts */
+.ub-side.with-files { width: 168px; }
+.ub-assets-head { border-top: 1px solid var(--line); margin-top: 8px; }
+.ub-assets-head:first-child { border-top: 0; margin-top: 0; }
+.ub-assets-none { padding: 6px 8px; color: var(--muted); font-size: 11px; line-height: 1.35; }
+.ub-asset { display: flex; align-items: center; gap: 6px; padding: 3px 2px 3px 5px; cursor: pointer; }
+.ub-asset:hover { background: var(--bg3); }
+.ub-asset .who { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.ub-asset .name, .ub-asset small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ub-asset small { color: var(--muted); font-size: 10.5px; }
+.ub-asset .mark.err { color: var(--err); }
+.ub-asset .dropdown { flex: none; }
+.ub-asset .ub-more { padding: 0 4px; line-height: 16px; opacity: 0; }
+.ub-asset:hover .ub-more, .ub-asset .ub-more:focus-visible { opacity: 1; }
+.ub-thumb { flex: none; width: 32px; height: 24px; display: flex; align-items: center; justify-content: center; background: var(--bg0); border: 1px solid var(--line); border-radius: 3px; color: var(--muted); font-size: 12px; overflow: hidden; }
+.ub-thumb img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+/* the to-do list, under them */
+.ub-side.with-todo { width: 210px; }
+.ub-todo { flex: 0 1 auto; max-height: 60%; min-height: 120px; display: flex; flex-direction: column; border-top: 1px solid var(--line2); outline: none; }
+.ub-todo[hidden] { display: none; }
+.ub-scripts[hidden] + .ub-todo { flex: 1; max-height: none; border-top: 0; }
+.ub-todo-btns { display: flex; gap: 3px; }
+.ub-todo-count { color: var(--muted); font-size: 10.5px; font-weight: 400; }
+.ub-todo-add { flex: none; padding: 5px; }
+.ub-todo .inp { width: 100%; box-sizing: border-box; font-size: 12px; padding: 2px 6px; }
+.ub-todo-rows { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: 14px; }
+.ub-todo-row { display: flex; align-items: flex-start; gap: 5px; padding: 2px 5px; cursor: pointer; line-height: 1.4; touch-action: none; user-select: none; }
+.ub-todo-row:hover { background: var(--bg3); }
+.ub-todo-row .box { flex: none; color: var(--muted); }
+.ub-todo-row .text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ub-todo-row .num { flex: none; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.ub-todo-row.done .box { color: var(--ok); }
+.ub-todo-row.done .text, .ub-todo-row.done .num { color: var(--muted); text-decoration: line-through; }
+.ub-todo-row.sub, .ub-todo-adder.sub { padding-left: 20px; }
+.ub-todo-row.in, .ub-todo-adder.in, .ub-assets-none.in { padding-left: 17px; }
+.ub-todo-row.sub.in, .ub-todo-adder.sub.in { padding-left: 32px; }
+.ub-todo-row.group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); font-weight: 600; }
+.ub-todo-row .tw { flex: none; width: 10px; }
+.ub-todo-row .acts { display: none; flex: none; gap: 1px; }
+.ub-todo-row:hover .acts, .ub-todo-row:focus-within .acts { display: flex; }
+.ub-todo-row.dragging .acts { display: none; }
+.ub-todo-act { background: none; border: 0; border-radius: 3px; color: var(--muted); padding: 0 4px; font: inherit; line-height: 1.4; cursor: pointer; }
+.ub-todo-act:hover { background: var(--bg0); color: var(--silver-hi); }
+.ub-todo-adder { padding: 3px 5px; }
+.ub-todo-foot { flex: none; padding: 5px; text-align: right; }
+.ub-todo-foot:empty { display: none; }
+.ub-todo-row.dragging { opacity: .45; }
+.ub-todo .drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.ub-todo .drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.ub-todo .drop-into { background: rgba(138, 127, 245, .22); }
+#ub-pane.file-drop { outline: 3px dashed var(--accent); outline-offset: -3px; }
+.ub-add-top { display: flex; gap: 14px; align-items: flex-start; }
+.ub-add-pic .ub-thumb { width: 128px; height: 96px; font-size: 32px; }
+.ub-add-fields { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.ub-add-row { display: grid; grid-template-columns: 84px 150px 1fr; align-items: center; gap: 8px; }
+.ub-add-row[hidden] { display: none; }
+.ub-add-row .inp { width: 100%; box-sizing: border-box; }
+.ub-add small { color: var(--muted); font-size: 11.5px; }
+.ub-add-place { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 9px; }
+.ub-add-mode { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.ub-add-mode small { display: block; }
+.ub-add-why { min-height: 18px; margin-top: 8px; color: var(--err); font-size: 12px; }
 .ub-script.drop, .ub-folder.drop { box-shadow: inset 0 2px 0 var(--accent); }

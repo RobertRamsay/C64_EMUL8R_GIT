@@ -12,19 +12,21 @@
 //   @script player
 //   ...
 //
-// A script line that starts with @ is written as @@.
+// A script line that starts with @ is written as @@. The to-do list is '@todo lines above the
+// first script (see todo.ts).
 
 import { compileProgram, type CompileOptions, type CompileResult } from './codegen';
 import { parse, SCRIPT_BREAK, UBError } from './parser';
+import { isEmptyTodo, parseTodoLines, todoLines, type TodoList } from './todo';
 
 export interface Script { name: string; text: string; /** a folder in the script list (only for keeping scripts tidy) */ folder?: string }
-export interface Project { name: string; /** index of the script that runs */ start: number; scripts: Script[] }
+export interface Project { name: string; /** index of the script that runs */ start: number; scripts: Script[]; /** the to-do list, when there is one */ todo?: TodoList }
 
 export const PROJECT_EXT = 'ubp';
 const HEAD = "' EMUL8R BASIC project: open it in C64EMUL8R (EMUL8R BASIC, Open)";
 
 export function writeProject(p: Project): string {
-  const out = [HEAD, `@project ${p.name}`, `@start ${p.scripts[p.start]?.name ?? ''}`];
+  const out = [HEAD, `@project ${p.name}`, `@start ${p.scripts[p.start]?.name ?? ''}`, ...todoLines(p.todo)];
   let folder = '';
   for (const s of p.scripts) {
     // @folder before the scripts that are in it (an empty @folder: the ones after are in none)
@@ -39,7 +41,7 @@ export function readProject(text: string): Project {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   if (lines[lines.length - 1] === '') lines.pop();
   let name = 'project', startName = '', folder = '';
-  const scripts: Script[] = [];
+  const scripts: Script[] = [], tasks: string[] = [];
   let cur: string[] | null = null;
   const close = () => { if (cur && scripts.length) scripts[scripts.length - 1].text = cur.join('\n'); };
   lines.forEach((l, i) => {
@@ -53,12 +55,14 @@ export function readProject(text: string): Project {
       return;
     }
     if (cur) cur.push(l.startsWith('@@') ? l.slice(1) : l);
+    else if (l.startsWith("'@todo")) tasks.push(l);
     else if (l.trim() && !l.startsWith("'")) throw new Error(`This isn't an EMUL8R BASIC project (line ${i + 1})`);
   });
   close();
   if (!scripts.length) throw new Error('This project has no scripts');
   const start = Math.max(0, scripts.findIndex((s) => s.name.toLowerCase() === startName.toLowerCase()));
-  return { name, start, scripts };
+  const todo = parseTodoLines(tasks);
+  return { name, start, scripts, ...(isEmptyTodo(todo) ? {} : { todo }) };
 }
 
 /** Why a script name can't be used, or null when it's fine. */

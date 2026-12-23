@@ -10,11 +10,11 @@ import { openUltimateSetup } from './ultimateSetup';
 import { btn, clear, h, hex4, toast } from './dom';
 import { c64uPing, C64uError } from '../c64u';
 
-type Page = 'machine' | 'video' | 'audio' | 'input' | 'roms' | 'ultimate' | 'keys';
+type Page = 'machine' | 'video' | 'audio' | 'input' | 'roms' | 'ultimate' | 'basic' | 'keys';
 
 const PAGES: [Page, string][] = [
   ['machine', 'Machine'], ['video', 'Video'], ['audio', 'Audio'], ['input', 'Input & joysticks'],
-  ['roms', 'ROMs'], ['ultimate', 'Ultimate'], ['keys', 'Shortcuts'],
+  ['roms', 'ROMs'], ['ultimate', 'Ultimate'], ['basic', 'EMUL8R BASIC'], ['keys', 'Shortcuts'],
 ];
 
 export function openSettings(app: App, start: Page = 'machine'): void {
@@ -338,6 +338,15 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
         } })),
         "Send to C64 Ultimate (Open menu, Ctrl+Shift+U) starts the program running here on the real machine over wired or Wi-Fi network: PRG, T64, CRT and SID files, and D64 disks (mounted on drive A, first program run). The address is shown on the Ultimate's menu under Network settings; turn on its Web Remote Control service."),
       field('Network password', passwordInput(app.settings.ultimate.password, (v) => { app.settings.ultimate.password = v; app.persist(); }), 'Only if one is set on the Ultimate. Leave blank otherwise.'),
+    );
+  },
+
+  basic(app, el) {
+    const s = app.settings.ub;
+    el.append(
+      h('div', { class: 'page-title' }, 'EMUL8R BASIC'),
+      field('Files added to a program', select(s.addFiles, [['ask', 'Ask each time'], ['copy', 'Copy into the project'], ['link', 'Link to the original']], (v) => { s.addFiles = v; app.persist(); }),
+        'For sprites, pictures, maps, music and other files from outside the program\u2019s folder. A copy keeps working when you move or share the project; a link uses the file where it is, with any changes made to it. Files already in the program\u2019s folder are used as they are.'),
     );
   },
 

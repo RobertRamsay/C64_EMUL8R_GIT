@@ -58,6 +58,12 @@ import ex41 from '../../../examples/emul8r-basic/41-plasma.ub';
 import ex42 from '../../../examples/emul8r-basic/42-sorting.ub';
 import ex43 from '../../../examples/emul8r-basic/43-ultimate-lights.ub';
 import { PaletteEditor } from './paletteEditor';
+import { detectAsset, freeAssetName, freeFrames, guessWidth, includeLine, includeSpot, isFullPath, listAssets, pathInside, whyNot, type Asset, type AssetKind } from '../../core/ubasic/assets';
+import { readSpriteFile } from '../../core/sprites';
+import { ARCHIVE_EXTENSIONS } from '../../core/archive';
+import { cleanTodo, copyTodo, emptyTodo, isEmptyTodo, joinTodo, splitTodo } from '../../core/ubasic/todo';
+import { UBTodo } from './ubTodo';
+import { askAdd, choose, kindLabel, thumbEl, type AddMode, type PickedFile } from './ubAssets';
 import boomWav from '../../../examples/emul8r-basic/boom.wav';
 import laserWav from '../../../examples/emul8r-basic/laser.wav';
 import humWav from '../../../examples/emul8r-basic/hum.wav';
@@ -72,6 +78,10 @@ const UB_FILTERS = [{ name: 'EMUL8R BASIC program or project', extensions: ['ub'
 const PROGRAM_FILTERS = [{ name: 'EMUL8R BASIC program', extensions: ['ub'] }];
 const PROJECT_FILTERS = [{ name: 'EMUL8R BASIC project', extensions: [PROJECT_EXT] }];
 const PRG_FILTERS = [{ name: 'C64 program', extensions: ['prg'] }];
+const ASSET_FILTERS = [{ name: 'Sprites, characters, pictures, maps, music, samples, data', extensions: ['spd', 'spr', '64c', 'chr', 'koa', 'kla', 'art', 'map', 'sid', 'wav', 'bin', 'raw', 'dat', 'prg'] }, { name: 'All files', extensions: ['*'] }];
+/** dropped on the editor these still go to the C64, as they do everywhere else */
+const FOR_THE_C64 = ['d64', 'g64', 'tap', 't64', 'crt', 'reu', 'c64s', 'p00', ...ARCHIVE_EXTENSIONS];
+const notThere = (e: unknown) => /ENOENT|os error [23]\b|no such file/i.test(String(e));
 const CHARSET_FILTERS = [{ name: 'Character set', extensions: ['64c', 'bin', 'chr'] }];
 
 /** What the line the cursor is on can be edited with: a sprite frame's rows, or an included character set. */
@@ -315,6 +325,10 @@ export class UBEditor {
   private pre: HTMLPreElement;
   private gutter: HTMLElement;
   private listEl: HTMLElement;
+  /** the column on the left: scripts and files, and the to-do list */
+  private sideEl: HTMLElement;
+  private todo: UBTodo;
+  private todoBtn: HTMLButtonElement;
   private problemsEl: HTMLElement;
   private drawBtn: HTMLButtonElement;
   private fileEl: HTMLElement;
@@ -349,6 +363,10 @@ export class UBEditor {
     this.pre = h('pre', { 'aria-hidden': 'true' });
     this.gutter = h('div', { class: 'ub-gutter', 'aria-hidden': 'true' });
     this.listEl = h('div', { class: 'ub-scripts' });
+    this.todo = new UBTodo((t) => { this.proj.todo = t; this.store(); this.paint(); this.todoCount(); },
+      () => (this.isProject ? this.proj.name.replace(/[^a-z0-9 _-]/gi, '').trim() || 'project' : this.baseName()), () => { this.showTodo(false); this.ta.focus(); });
+    this.todoBtn = btn('To do', { cls: 'small', title: 'The to-do list for this program: tasks, subtasks and groups, saved with it', onClick: () => { this.showTodo(!s.todoOpen); if (s.todoOpen) this.todo.focus(); } });
+    this.sideEl = h('div', { class: 'ub-side' }, this.listEl, this.todo.el);
     this.problemsEl = h('div', { class: 'ub-problems' });
     this.fileEl = h('span', { class: 'ub-file' });
     this.mcEl = h('div', { class: 'ub-mc' });
@@ -369,6 +387,7 @@ export class UBEditor {
       h('hr'),
       menuItem(this.isProject ? 'Add a script' : 'Add a script (makes this a project)', () => this.addScript()),
       h('hr'),
+      menuItem('Add a file… (sprites, picture, map, music…)', () => void this.pickAsset()),
       menuItem('New character set…', () => void this.newCharset()),
       menuItem('New palette…', () => PaletteEditor.open(this.app, 6)),
     ]);
@@ -392,12 +411,13 @@ export class UBEditor {
         newMenu, openMenu, saveMenu, examplesMenu,
         btn('Reference', { icon: 'help', cls: 'small', title: 'Every command, with examples (F1 on a word opens its page)', onClick: () => this.reference() }),
         this.mcBtn,
+        this.todoBtn,
         this.drawBtn,
         this.fileEl,
         h('span', { class: 'tb-spacer' }),
         btn('', { icon: 'close', cls: 'icon small', title: 'Close the editor (Ctrl+E)', onClick: () => this.toggle(false) })),
       this.findBar(),
-      h('div', { class: 'ub-body' }, this.listEl, this.gutter, this.code),
+      h('div', { class: 'ub-body' }, this.sideEl, this.gutter, this.code),
       this.assist.hint,
       this.mcEl,
       this.dbgEl,
@@ -411,7 +431,8 @@ export class UBEditor {
       ? [{ name: 'main', text: migrateOldStarter(rawScripts[0].text) }]
       : rawScripts;
     this.isProject = !!s.project;
-    this.proj = { name: s.project || 'program', start: Math.min(s.start, scripts.length - 1), scripts: scripts.map((x) => ({ ...x })) };
+    this.proj = { name: s.project || 'program', start: Math.min(s.start, scripts.length - 1), scripts: scripts.map((x) => ({ ...x })), todo: cleanTodo(s.todo.items, s.todo.groups) };
+    this.showList();
     this.cur = Math.min(s.cur, scripts.length - 1);
     this.buildTextareas();
     this.pane.style.width = `${s.width}px`;
@@ -477,14 +498,49 @@ export class UBEditor {
     s.start = this.proj.start;
     s.cur = this.cur;
     s.project = this.isProject ? this.proj.name : '';
+    s.todo = this.proj.todo ?? emptyTodo();
     this.app.persist();
   }
 
   private drawList(): void {
     const el = this.listEl;
-    el.hidden = !this.isProject;
-    if (!this.isProject) return;
+    const assets = listAssets(this.proj.scripts.map((x) => x.text));
+    el.hidden = !this.isProject && !assets.length;
+    this.sideEl.classList.toggle('with-files', assets.length > 0);
+    this.sizeSide();
     el.textContent = '';
+    if (this.isProject) this.drawScripts(el);
+    if (!el.hidden) this.drawAssets(el, assets);
+  }
+
+  // ------------------------------------------------------------ to-do list
+  /** Show the program's own list in the panel. */
+  private showList(): void {
+    this.todo.set(this.proj.todo ??= emptyTodo());
+    this.todoCount();
+    this.showTodo(this.app.settings.ub.todoOpen);
+  }
+
+  private showTodo(on: boolean): void {
+    const s = this.app.settings.ub;
+    this.todo.el.hidden = !on;
+    this.todoBtn.classList.toggle('on', on);
+    if (s.todoOpen !== on) { s.todoOpen = on; this.app.persist(); }
+    this.sizeSide();
+  }
+
+  /** How many tasks are left, on the button. */
+  private todoCount(): void {
+    const n = this.todo.open;
+    this.todoBtn.lastChild!.textContent = n ? `To do (${n})` : 'To do';
+  }
+
+  private sizeSide(): void {
+    this.sideEl.hidden = this.listEl.hidden && this.todo.el.hidden;
+    this.sideEl.classList.toggle('with-todo', !this.todo.el.hidden);
+  }
+
+  private drawScripts(el: HTMLElement): void {
     const marks = new Map<number, string>();
     for (const p of this.problems) if (marks.get(p.script) !== 'err') marks.set(p.script, p.kind);
     el.append(h('div', { class: 'ub-scripts-head' },
@@ -538,6 +594,202 @@ export class UBEditor {
       if (folder) row.classList.add('in-folder');
       el.append(row);
     });
+  }
+
+  // ------------------------------------------------------------ included files
+  /** The files the program includes, under the scripts. */
+  private drawAssets(el: HTMLElement, assets: Asset[]): void {
+    el.append(h('div', { class: 'ub-scripts-head ub-assets-head' }, h('span', { title: 'Files the program includes. Drop files on the editor to add them' }, 'Files'),
+      btn('+', { cls: 'small icon', title: 'Add a file: sprites, a character set, picture, map, music, sample or data', onClick: () => void this.pickAsset() })));
+    if (!assets.length) el.append(h('div', { class: 'ub-assets-none' }, 'Drop sprites, pictures, maps or music here'));
+    for (const a of assets) {
+      const data = this.files.get(a.path), file = a.path.split(/[\\/]/).pop()!, linked = isFullPath(a.path);
+      const missing = !data && this.tried.has(a.path), bad = data ? whyNot(a.kind, a.path, data) : null;
+      const sprites = a.kind === 'sprites' && data && !bad ? readSpriteFile(a.path, data).sprites.length : 0;
+      const from = Number(a.frame);
+      const what = a.kind !== 'sprites' ? a.name : !sprites ? 'sprites' : sprites === 1 ? `frame ${a.frame}` : /^\d+$/.test(a.frame ?? '') ? `frames ${from}-${from + sprites - 1}` : `${sprites} from ${a.frame}`;
+      const tip = [a.path, `${kindLabel(a.kind)}${data ? `, ${data.length.toLocaleString('en')} bytes` : ''}`, missing ? 'This file is missing' : bad ? `Can't be used: ${bad}` : '',
+        linked ? 'Linked: it isn\'t in the program\'s folder' : '', a.kind === 'charset' ? 'Double-click to edit it' : ''].filter(Boolean).join('\n');
+      const menu = dropdown(btn('⋯', { cls: 'small icon ub-more', title: 'Go to its line, replace or remove' }), () => [
+        menuItem('Go to its line', () => this.gotoAsset(a)),
+        a.kind === 'charset' ? menuItem('Edit…', () => this.editAsset(a)) : null,
+        menuItem('Replace with another file…', () => void this.replaceAsset(a)),
+        linked && data ? menuItem('Copy into the project', () => void this.unlinkAsset(a)) : null,
+        h('hr'),
+        menuItem('Remove from the program', () => this.removeAsset(a)),
+      ]);
+      const row = h('div', { class: 'ub-asset', title: tip,
+        onClick: (e: MouseEvent) => { if (!(e.target as HTMLElement).closest('.dropdown')) this.gotoAsset(a); },
+        onDblclick: (e: MouseEvent) => { if (a.kind === 'charset' && !(e.target as HTMLElement).closest('.dropdown')) this.editAsset(a); } },
+      thumbEl(this.app, a.kind, a.path, data, a.width),
+      h('span', { class: 'who' }, h('span', { class: 'name' }, file), h('small', {}, linked ? '↗ ' : '', what)),
+      missing || bad ? h('span', { class: 'mark err' }, '✖') : null,
+      menu);
+      el.append(row);
+    }
+  }
+
+  /** The asset's line as it is now (the text may have changed since the list was drawn). */
+  private findAsset(a: Asset): Asset | null {
+    const now = listAssets(this.proj.scripts.map((x) => x.text)).filter((x) => x.kind === a.kind && x.path === a.path);
+    return now.find((x) => x.script === a.script && x.line === a.line) ?? now[0] ?? null;
+  }
+
+  private gotoAsset(a: Asset): void {
+    const at = this.findAsset(a);
+    if (!at) return;
+    this.show(at.script);
+    this.goTo(at.line + 1, 1);
+  }
+
+  private editAsset(a: Asset): void {
+    const at = this.findAsset(a);
+    if (!at) return;
+    this.show(at.script);
+    void this.openCharset(at.path, at.line);
+  }
+
+  /** Put another path in the asset's line. */
+  private setAssetPath(a: Asset, path: string): void {
+    const at = this.findAsset(a);
+    if (!at) { toast('Its include line has gone', true, 3000); return; }
+    this.show(at.script);
+    const line = this.ta.value.split('\n')[at.line];
+    if (path !== at.path) this.replaceLines(at.line, at.line + 1, [line.replace(`"${at.path}"`, () => `"${path}"`)]);
+    this.reloadInclude(path);
+  }
+
+  private removeAsset(a: Asset): void {
+    const at = this.findAsset(a);
+    if (!at) return;
+    if (at.shared) { this.gotoAsset(at); toast('There are other commands on its line: take the include out by hand', true, 4000); return; }
+    this.show(at.script);
+    this.replaceLines(at.line, at.line + 1, []);
+    toast(`${at.path.split(/[\\/]/).pop()} is out of the program (Ctrl+Z puts it back). The file is still on disk`, false, 4000);
+  }
+
+  private async pickAsset(): Promise<void> {
+    const f = await window.host.openFile({ filters: ASSET_FILTERS, defaultPath: this.app.settings.ub.path || undefined });
+    if (f) await this.addAssets([f]);
+  }
+
+  /** The folder the program is saved in ('' when it isn't saved). */
+  private async home(): Promise<string> {
+    const p = this.app.settings.ub.path;
+    return p ? window.host.dirname(p) : '';
+  }
+
+  /** Is a point of the window over the editor, and are these files for it? (Disks and archives go to the C64.) */
+  takesDrop(x: number, y: number, names: string[] = []): boolean {
+    if (!this.isOpen || document.querySelector('.modal-back')) return false;
+    const r = this.pane.getBoundingClientRect();
+    if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return false;
+    return !names.some((n) => FOR_THE_C64.includes(n.toLowerCase().split('.').pop()!));
+  }
+
+  /** Files dropped on the editor: a program opens, anything else is added to the program. */
+  async dropped(files: PickedFile[]): Promise<void> {
+    const prog = files.find((f) => /\.(ub|ubp)$/i.test(f.name));
+    if (!prog) { await this.addAssets(files); return; }
+    if (files.length > 1) { toast('Drop a program on its own to open it', true, 4000); return; }
+    if (prog.path && await this.okToDiscard()) await this.load(prog.path, prog.data);
+  }
+
+  private async addAssets(list: PickedFile[]): Promise<void> {
+    for (const f of list) if (!(await this.addAsset(f))) return;
+  }
+
+  /** Include a file. Returns false when the user cancelled (the files after it are left too). */
+  private async addAsset(f: PickedFile): Promise<boolean> {
+    const s = this.app.settings.ub, guess = detectAsset(f.name, f.data);
+    if ('no' in guess) { toast(`${f.name} can't be added: ${guess.no}`, true, 6000); return true; }
+    const dir = await this.home();
+    const inside = !!dir && !!f.path && !!pathInside(f.path, dir);
+    const scripts = () => this.proj.scripts.map((x) => x.text);
+    await this.loadIncludes(false);
+    const frames = (kind: AssetKind) => (kind === 'sprites' ? freeFrames(scripts(), this.files, readSpriteFile(f.name, f.data).sprites.length) : 0);
+    let kind = guess.kind, name = freeAssetName(f.name, this.allText()), frame = frames(kind), width = guessWidth(f.data.length);
+    let mode: AddMode = !f.path || s.addFiles !== 'link' ? 'copy' : 'link';
+    if (!guess.sure || (!inside && s.addFiles === 'ask')) {
+      const a = await askAdd(this.app, f, { kind, name, text: this.allText(), place: !inside, canLink: !!f.path, mode, frames: () => frames('sprites') });
+      if (!a) return false;
+      ({ kind, name, frame, width, mode } = a);
+      if (a.remember) { s.addFiles = mode; this.app.persist(); }
+    }
+    if (kind === 'sprites' && frame < 0) { toast(`${f.name} can't be added: there aren't enough frame numbers left for its sprites (0 to 255)`, true, 6000); return true; }
+    const path = inside ? pathInside(f.path, dir) : await this.placeFile(f, mode);
+    if (!path) return false;
+    if (listAssets(scripts()).some((x) => x.kind === kind && x.path === path)) {
+      this.reloadInclude(path);
+      toast(`${path} is already in the program`, false, 3000);
+      return true;
+    }
+    this.show(this.proj.start);
+    const at = includeSpot(this.ta.value), line = includeLine(kind, path, { name, frame, width });
+    this.replaceLines(at, at, [line]);
+    this.reloadInclude(path);
+    toast(`Added: ${line}`, false, 3500);
+    return true;
+  }
+
+  /** Copy a file next to the program, or link to it. Returns how the program names it, or '' (cancelled, or it failed). */
+  private async placeFile(f: PickedFile, mode: AddMode): Promise<string> {
+    if (mode === 'link' && f.path) {
+      if (f.path.includes('"')) { toast('This file has a " in its path, so a program can\'t name it: copy it instead', true, 5000); return ''; }
+      return this.includeName(f.path);
+    }
+    if (!this.app.settings.ub.path) {
+      if (await choose('Save the program first', `${f.name} is copied next to your program, so the program needs a folder of its own.`, [['save', 'Save…']]) !== 'save') return '';
+      if (!(await this.save(false))) return '';
+    }
+    const dir = await this.home();
+    if (f.path && pathInside(f.path, dir)) return pathInside(f.path, dir);
+    const clean = f.name.replace(/"/g, '_'), dot = clean.lastIndexOf('.'), stem = dot > 0 ? clean.slice(0, dot) : clean, ext = dot > 0 ? clean.slice(dot) : '';
+    try {
+      // what's at a name in the program's folder (null: nothing). Any other trouble reading it stops the copy
+      const there = async (n: string) => { try { return await window.host.readFile(await window.host.joinPath(dir, n)); } catch (e) { if (notThere(e)) return null; throw e; } };
+      let name = clean;
+      const old = await there(name);
+      if (old && old.length === f.data.length && old.every((v: number, i: number) => v === f.data[i])) return name;
+      if (old) {
+        let free = 2;
+        while (await there(`${stem}${free}${ext}`)) free++;
+        const a = await choose(`There's already a ${name}`, `The program's folder has a different file called ${name}. Keep both (this one becomes ${stem}${free}${ext}), or replace the one that's there? Replacing can't be undone.`,
+          [['replace', 'Replace it'], ['both', 'Keep both']]);
+        if (!a) return '';
+        if (a === 'both') name = `${stem}${free}${ext}`;
+      }
+      await window.host.writeFile(await window.host.joinPath(dir, name), f.data);
+      return name;
+    } catch (e) {
+      toast(`Could not copy ${f.name}: ${(e as Error).message ?? e}`, true, 5000);
+      return '';
+    }
+  }
+
+  private async replaceAsset(a: Asset): Promise<void> {
+    const s = this.app.settings.ub;
+    const f = await window.host.openFile({ filters: ASSET_FILTERS, defaultPath: (await this.hostPathOf(a.path)) || undefined });
+    if (!f) return;
+    const why = whyNot(a.kind, f.name, f.data);
+    if (why) { toast(`${f.name} can't take its place (${kindLabel(a.kind).toLowerCase()}): ${why}`, true, 6000); return; }
+    const dir = await this.home();
+    let path = dir ? pathInside(f.path, dir) : '';
+    if (!path) {
+      const mode = s.addFiles !== 'ask' ? s.addFiles
+        : await choose(`Use ${f.name}`, 'Copy it next to your program (the project still works when you move or share it), or link to it where it is?', [['link', 'Link'], ['copy', 'Copy']]);
+      if (!mode) return;
+      path = await this.placeFile(f, mode as AddMode);
+    }
+    if (path) this.setAssetPath(a, path);
+  }
+
+  /** A linked file: copy it next to the program and use the copy. */
+  private async unlinkAsset(a: Asset): Promise<void> {
+    let data: Uint8Array;
+    try { data = await window.host.readFile(a.path); } catch (e) { toast(`Could not read ${a.path}: ${(e as Error).message ?? e}`, true, 5000); return; }
+    const path = await this.placeFile({ name: a.path.split(/[\\/]/).pop()!, path: a.path, data }, 'copy');
+    if (path) this.setAssetPath(a, path);
   }
 
   /** folders hidden in the list (just for this session) */
@@ -799,14 +1051,14 @@ export class UBEditor {
   }
 
   /** The file as it would be saved: the program, or the whole project. */
-  private serialize(): string { return this.isProject ? writeProject(this.proj) : this.proj.scripts[0].text; }
+  private serialize(): string { return this.isProject ? writeProject(this.proj) : joinTodo(this.proj.scripts[0].text, this.proj.todo); }
 
   private get dirty(): boolean { return this.serialize() !== this.app.settings.ub.saved; }
 
   /** A blank scratch buffer is disposable. Projects also hold names, folders and a start script. */
   get hasUnsavedWork(): boolean {
     if (!this.dirty) return false;
-    if (this.isProject || this.app.settings.ub.path) return true;
+    if (this.isProject || this.app.settings.ub.path || !isEmptyTodo(this.proj.todo)) return true;
     const text = this.allText();
     return text !== STARTER && !!text.trim();
   }
@@ -1023,7 +1275,7 @@ export class UBEditor {
       const data = await this.readInclude(p);
       if (data) { this.files.set(p, data); changed = true; } else if (this.files.delete(p)) changed = true;
     }
-    if (changed && !force) this.check();
+    if (changed && !force) this.check(); else this.drawList(); // a missing file shows in the list
   }
 
   private async readInclude(p: string): Promise<Uint8Array | null> {
@@ -1202,10 +1454,11 @@ export class UBEditor {
     const ta = this.ta, all = ta.value.split('\n');
     const start = all.slice(0, from).reduce((n, l) => n + l.length + 1, 0);
     const end = all.slice(0, to).reduce((n, l) => n + l.length + 1, 0);
-    const text = lines.length ? lines.join('\n') + '\n' : '';
+    // after a last line with no line end, the new lines bring their own
+    const text = lines.length ? (from >= all.length ? '\n' + lines.join('\n') : lines.join('\n') + '\n') : '';
     ta.focus();
     ta.setSelectionRange(start, end);
-    if (!document.execCommand('insertText', false, text)) { ta.setRangeText(text, start, end, 'end'); this.changed(); }
+    if (!(text ? document.execCommand('insertText', false, text) : document.execCommand('delete'))) { ta.setRangeText(text, start, end, 'end'); this.changed(); }
   }
 
   /** Where an included file lives on disk ('' when the program isn't saved and the path is relative). */
@@ -1215,12 +1468,10 @@ export class UBEditor {
     return s.path ? window.host.joinPath(await window.host.dirname(s.path), p) : '';
   }
 
-  /** How the program should name a file: just its name when it sits next to the program, else the whole path. */
+  /** How the program should name a file: from the program's folder when it's in there, else the whole path. */
   private async includeName(file: string): Promise<string> {
-    const s = this.app.settings.ub;
-    const dir = async (path: string) => (await window.host.dirname(path)).replace(/\\/g, '/');
-    if (s.path && await dir(file) === await dir(s.path)) return file.split(/[\\/]/).pop()!;
-    return file.replace(/\\/g, '/');
+    const dir = await this.home();
+    return (dir && pathInside(file, dir)) || file.replace(/\\/g, '/');
   }
 
   private async writeCharset(f: CharsetFile, saveAs: boolean): Promise<string> {
@@ -1245,7 +1496,7 @@ export class UBEditor {
     const hostPath = await this.hostPathOf(p);
     let bytes: Uint8Array | null = null;
     try { if (hostPath) bytes = await window.host.readFile(hostPath); } catch (e) {
-      if (!/ENOENT|os error [23]\b|no such file/i.test(String(e))) {
+      if (!notThere(e)) {
         toast(`Could not read ${p}: ${e}`, true, 5000);
         return;
       }
@@ -1389,7 +1640,7 @@ export class UBEditor {
   mcpSnapshot(): { proj: Project; isProject: boolean; path: string; saved: string } {
     this.flush();
     const s = this.app.settings.ub;
-    return { proj: { ...this.proj, scripts: this.proj.scripts.map((x) => ({ ...x })) }, isProject: this.isProject, path: s.path, saved: s.saved };
+    return { proj: { ...this.proj, scripts: this.proj.scripts.map((x) => ({ ...x })), todo: copyTodo(this.proj.todo ?? emptyTodo()) }, isProject: this.isProject, path: s.path, saved: s.saved };
   }
 
   async mcpRestore(x: { proj: Project; isProject: boolean; path: string; saved: string }): Promise<void> {
@@ -1399,7 +1650,8 @@ export class UBEditor {
   /** Put a program or project in the editor (the caller has checked for unsaved work). */
   async mcpWrite(p: Project, project: boolean): Promise<void> {
     this.setOpen(true, false);
-    await this.replace(p, project, '', project ? `project ${p.name} from Claude` : 'a program from Claude', '', false);
+    // Claude rewrites the program, not the user's tasks for it
+    await this.replace(p.todo ? p : { ...p, todo: copyTodo(this.proj.todo ?? emptyTodo()) }, project, '', project ? `project ${p.name} from Claude` : 'a program from Claude', '', false);
   }
 
   /** Compile without running: the editor's program, or the one given. Included files are found as the editor finds them. */
@@ -1466,6 +1718,7 @@ export class UBEditor {
     this.cur = project ? p.start : 0;
     this.problems = [];
     this.lastGood = null;
+    this.showList();
     this.buildTextareas();
     this.store();
     this.check();
@@ -1509,7 +1762,8 @@ export class UBEditor {
     const isProject = name.toLowerCase().endsWith('.' + PROJECT_EXT) || /^'[^\n]*\n@project /.test(text);
     let p: Project;
     try {
-      p = isProject ? readProject(text) : { name: 'program', start: 0, scripts: [{ name: 'main', text }] };
+      const one = splitTodo(text);
+      p = isProject ? readProject(text) : { name: 'program', start: 0, scripts: [{ name: 'main', text: one.text }], todo: one.todo };
     } catch (e) { toast(`Couldn't open ${name}: ${(e as Error).message}`, true, 5000); return; }
     if (await this.replace(p, isProject, path, name, text, false)) this.remember(path);
   }
