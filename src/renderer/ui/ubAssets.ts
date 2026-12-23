@@ -11,7 +11,7 @@ export interface PickedFile { name: string; path: string; data: Uint8Array }
 export type AddMode = 'copy' | 'link';
 
 export const kindLabel = (k: AssetKind) => ASSET_KINDS.find(([x]) => x === k)![1];
-const GLYPHS: Record<AssetKind, string> = { sprites: '◆', charset: 'A', picture: '▣', map: '▦', music: '♪', sample: '∿', data: '01' };
+const GLYPHS: Record<AssetKind, string> = { sprites: '◆', charset: 'A', picture: '▣', map: '▦', music: '♪', sample: '∿', asm: 'asm', data: '01' };
 
 const thumbs = new WeakMap<Uint8Array, Map<string, string>>();
 /** The file's picture, or a sign for its kind. */
@@ -81,12 +81,13 @@ export function askAdd(app: App, f: PickedFile, o: { kind: AssetKind; name: stri
     const problem = (): string => {
       const k = kind.value as AssetKind, whole = (el: HTMLInputElement, lo: number, hi: number) => /^\d+$/.test(el.value.trim()) && +el.value >= lo && +el.value <= hi;
       if (k === 'sprites') return whole(frame, 0, 255) ? '' : 'Frame numbers go from 0 to 255';
+      if (k === 'asm') return '';
       if (k === 'map' && !whole(width, 1, 1024)) return 'A map is 1 to 1024 bytes wide';
       return badAssetName(name.value.trim(), o.text) ?? '';
     };
     const draw = () => {
       const k = kind.value as AssetKind;
-      nameRow.hidden = k === 'sprites'; frameRow.hidden = k !== 'sprites'; widthRow.hidden = k !== 'map';
+      nameRow.hidden = k === 'sprites' || k === 'asm'; frameRow.hidden = k !== 'sprites'; widthRow.hidden = k !== 'map';
       pic.replaceChildren(thumbEl(app, k, f.name, f.data, k === 'map' ? Math.max(1, Math.min(1024, parseInt(width.value) || 40)) : undefined));
       why.textContent = problem();
       add.disabled = !!why.textContent;

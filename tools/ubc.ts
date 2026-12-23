@@ -4,7 +4,8 @@
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { includedFiles, UBError } from '../src/core/ubasic/parser';
+import { neededFiles } from '../src/core/ubasic/asmfile';
+import { UBError } from '../src/core/ubasic/parser';
 import { compileProject, readProject, PROJECT_EXT, type Project } from '../src/core/ubasic/project';
 
 const [src, out] = process.argv.slice(2);
@@ -14,9 +15,13 @@ const text = readFileSync(src, 'utf8').replace(/\r\n/g, '\n');
 const isProject = src.toLowerCase().endsWith('.' + PROJECT_EXT);
 const p: Project = isProject ? readProject(text) : { name: 'program', start: 0, scripts: [{ name: src, text }] };
 const files = new Map<string, Uint8Array>();
-for (const f of includedFiles(p.scripts.map((s) => s.text).join('\n'))) {
-  const path = isAbsolute(f) ? f : join(dirname(src), f);
-  if (existsSync(path)) files.set(f, readFileSync(path));
+// an assembler file can name more files: go round until there are no new ones
+for (let more = true; more;) {
+  more = false;
+  for (const { path: f } of neededFiles(p.scripts.map((s) => s.text).join('\n'), files)) {
+    const path = isAbsolute(f) ? f : join(dirname(src), f);
+    if (!files.has(f) && existsSync(path)) { files.set(f, readFileSync(path)); more = true; }
+  }
 }
 const where = (e: UBError) => `${isProject ? `${src} [${p.scripts[e.script ?? 0]?.name}]` : src}:${e.line}:${e.col}`;
 try {

@@ -62,7 +62,7 @@ export interface Settings {
   ultimate: { browseDir: string; device: string; password: string; needPrompt: 'ask' | 'auto' | 'badge' };
   /** EMUL8R BASIC editor: open, pane width, the text being edited (kept between runs) and its file */
   /** ub: the EMUL8R BASIC editor. scripts/start/cur: what's being edited (one script for a .ub program); project: its name when it's a project (.ubp), else ''; saved: the file as last saved; text: before projects (read once) */
-  ub: { open: boolean; width: number; text: string; path: string; saved: string; mc: boolean; scripts: { name: string; text: string; folder?: string }[]; start: number; cur: number; project: string; recent: string[]; /** a file added from outside the program's folder: ask, copy it in, or link to it */ addFiles: 'ask' | 'copy' | 'link'; /** the to-do list of what's being edited, and whether its panel shows */ todo: TodoList; todoOpen: boolean };
+  ub: { open: boolean; width: number; text: string; path: string; saved: string; mc: boolean; scripts: { name: string; text: string; folder?: string }[]; start: number; cur: number; project: string; recent: string[]; /** a file added from outside the program's folder: ask, copy it in, or link to it */ addFiles: 'ask' | 'copy' | 'link'; /** the to-do list of what's being edited, and whether its panel shows */ todo: TodoList; todoOpen: boolean; /** assembler files with changes that aren't saved yet */ asmDrafts: { path: string; text: string }[] };
   /** dbgBottom: height of the debugger's bottom panel in px (0 = default) */
   ui: { debugger: boolean; lastDir: string; recent: string[]; heatmap: boolean; spriteBounds: boolean; autoSymbols: boolean; symbolPath: string; panelSizes: string; notesWidth: number; history: boolean; binaryMonitor: boolean; mcpLink: boolean; dbgBottom: number; frameDir: string; frameSkipMoved: boolean; frameAutoCrop: boolean; frameIsolate: number; engineNotice: string; joyKeys: boolean; debugStart: boolean; startAddr: string };
 }
@@ -83,7 +83,7 @@ export const DEFAULT_SETTINGS: Settings = {
     autofireHz: 8,
   },
   ultimate: { browseDir: '', device: '', password: '', needPrompt: 'ask' },
-  ub: { open: false, width: 520, text: '', path: '', saved: '', mc: true, scripts: [], start: 0, cur: 0, project: '', recent: [], addFiles: 'ask', todo: { items: [], groups: [] }, todoOpen: false },
+  ub: { open: false, width: 520, text: '', path: '', saved: '', mc: true, scripts: [], start: 0, cur: 0, project: '', recent: [], addFiles: 'ask', todo: { items: [], groups: [] }, todoOpen: false, asmDrafts: [] },
   ui: { debugger: false, lastDir: '', recent: [], heatmap: false, spriteBounds: false, autoSymbols: false, symbolPath: '', panelSizes: '', notesWidth: 0, history: true, binaryMonitor: false, mcpLink: false, dbgBottom: 0, frameDir: '', frameSkipMoved: true, frameAutoCrop: false, frameIsolate: 1, engineNotice: '', joyKeys: true, debugStart: false, startAddr: '' },
 };
 

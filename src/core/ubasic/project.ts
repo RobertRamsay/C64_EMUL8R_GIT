@@ -109,6 +109,7 @@ function moved(e: UBError, offsets: number[], order: number[]): UBError {
   const at = locate(e.line, offsets, order);
   const out = new UBError(e.message, at.line, e.col);
   out.script = at.script;
+  if (e.inFile) out.inFile = e.inFile;
   return out;
 }
 

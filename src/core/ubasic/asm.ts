@@ -15,6 +15,7 @@ export type SrcItem =
   | { k: 'op'; name: string; mode: Mode; arg?: Operand }
   | { k: 'bytes'; b: number[] }
   | { k: 'word'; arg: Operand }
+  | { k: 'half'; arg: { l: string; off?: number; part?: 'lo' | 'hi' } }
   | { k: 'section'; title: string };
 
 interface Fixup { at: number; ref: { l: string; off: number; part?: 'lo' | 'hi' }; kind: 'byte' | 'word' | 'rel' }
@@ -39,6 +40,9 @@ export class Asm {
 
   /** Second chip address for SID register writes and sound runtime tables (0 = one SID). */
   sid2 = 0;
+
+  /** don't stop at a branch that's too far: the caller checks them (with a better message) */
+  lenient = false;
 
   constructor(readonly org: number) {}
 
@@ -88,6 +92,20 @@ export class Asm {
 
   bytes(...b: number[]): void { this.rec?.push({ k: 'bytes', b: b.map((v) => v & 0xff) }); for (const v of b) this.out.push(v & 0xff); }
 
+  /** One byte: a number, or half of an address. */
+  byte(arg: Operand): void {
+    if (typeof arg === 'number') {
+      const last = this.rec?.[this.rec.length - 1];
+      if (last?.k === 'bytes' && last.b.length < 256) last.b.push(arg & 0xff); else this.rec?.push({ k: 'bytes', b: [arg & 0xff] });
+      this.out.push(arg & 0xff);
+      return;
+    }
+    const ref = typeof arg === 'string' ? { l: arg } : arg;
+    this.rec?.push({ k: 'half', arg: ref });
+    this.fixups.push({ at: this.out.length, ref: { l: ref.l, off: ref.off ?? 0, part: ref.part }, kind: 'byte' });
+    this.out.push(0);
+  }
+
   word(arg: Operand): void {
     this.rec?.push({ k: 'word', arg });
     if (typeof arg === 'number') { this.out.push(arg & 0xff, (arg >> 8) & 0xff); return; }
@@ -113,7 +131,7 @@ export class Asm {
       else if (f.ref.part === 'hi') v = (v >> 8) & 0xff;
       if (f.kind === 'rel') {
         const off = v - (this.org + f.at + 1);
-        if (off < -128 || off > 127) throw new Error(`internal: branch to ${f.ref.l} too far`);
+        if (!this.lenient && (off < -128 || off > 127)) throw new Error(`internal: branch to ${f.ref.l} too far`);
         this.out[f.at] = off & 0xff;
       } else if (f.kind === 'byte') {
         if (!f.ref.part && v > 0xff) throw new Error(`internal: ${f.ref.l} is not in zero page`);

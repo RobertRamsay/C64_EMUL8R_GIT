@@ -1,0 +1,35 @@
+// 44 ASSEMBLER FILES: include asm
+//
+//   include asm "44-wave.asm"    a file of 6502 machine code (click it in Files to edit it)
+//
+// Its labels work here as commands: up to three numbers go in A, X and Y.
+//   draw_wave n                  A = n
+//   call play                    for a label that's also a command word, like play
+//   address of table             where something is
+// The other way round, the file can use this program's variables, constants, lists,
+// procedures and included files by name. A variable is two bytes, the low one first.
+//
+// The code goes wherever there's room. To choose, start it with * = $C000 in the file.
+
+include asm "44-wave.asm"
+
+cls
+border C_BLACK
+background C_BLACK
+ink C_WHITE
+print "A WAVE DRAWN BY MACHINE CODE"
+print "IT STARTS AT "; address of draw_wave
+drawn = 0
+
+for y = 9 to 14
+  for x = 0 to 39
+    char(x, y) = 160
+  next
+next
+
+for n = 1 to 200
+  draw_wave n
+  wait frame
+next
+
+print at 0, 20, "THE MACHINE CODE RAN "; drawn; " TIMES"

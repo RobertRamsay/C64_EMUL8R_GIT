@@ -165,6 +165,7 @@ program text stays readable:
 | `include map "level1.bin" as level1` | a screen or tile map, read with `level1(x, y)` |
 | `include music "tune.sid"` | a SID tune, played with `play sid` |
 | `include data "table.bin" as table` | any bytes, read with `table(i)` |
+| `include asm "player.asm"` | a file of 6502 assembler; its labels work as commands |
 
 **The Files list.** Drop files on the editor, or use New > Add a file, and the include line is
 written for you at the top of the start script: the editor works out what the file is (and
@@ -177,7 +178,27 @@ move or share it) or **linked** (used where it is, marked with an arrow; its men
 later). The editor asks, and Settings > EMUL8R BASIC keeps a choice. The list is read from the
 include lines, so writing them by hand does the same. Disk images and archives dropped on the
 editor still go to the C64. Not read yet: PNG and other PC pictures, CharPad .ctm, SpritePad
-files newer than 1.x, .asm files.
+files newer than 1.x.
+
+**Assembler files.** `include asm "player.asm"` puts a file of machine code in the program. Click it
+in Files to edit it in the editor; mistakes in it show like the program's own, and Run saves it.
+
+- *From BASIC:* a label is a command, with up to three numbers for A, X and Y (`draw_wave 5`; with one
+  number X has its high byte). `call play` is for labels that are command words, `address of table`
+  says where one is, and `asm` blocks can use them too.
+- *From the file:* the program's constants, variables (two bytes, low one first), lists, procedures and
+  included files work by name, and so do the labels of every other assembler file. A variable has to be
+  used in the BASIC program for it to be there. Capitals make no difference.
+- *Where it goes:* with the program, wherever there's room; after `* = $C000`, at that address
+  ($0900-$9FFF or $C000-$CFFF). `$FB-$FE` are free to use, but the program uses them too between calls.
+- *What's understood:* the instructions (also the undocumented ones); `name = value` (also `.const`,
+  `.label`, `.var`, `!addr`, `equ`); sums with `+ - * / % & | ^ ~ << >> < >` and `*` for this address; labels with a
+  colon (or without, at the edge), `@local` to the label above, `.local` to the `!zone`, nameless `-` `+` and
+  `!:` `!-` `!+`; `.byte .word .text .fill .align .incbin .include` and the names ACME (`!byte`),
+  KickAssembler (`.import binary`, `.encoding`), 64tass, ca65 and DASM (`dc.b`) have for them. `.text` and `.byte "..."` are PETSCII, `.scr`/`!scr`
+  screen codes (small letters for the usual capitals). Files named inside are found from that file's folder.
+- *Not there:* macros, functions, loops, conditions and `{ }` blocks: each says so. `;` starts a comment, also in
+  KickAssembler files. A whole program with its own `* = $0801` can't be included.
 
 **The to-do list.** The To do button shows a list of tasks for the program (the number is what's
 left). Type a task and press Enter; click one to tick it. Rest the pointer on a task to add a

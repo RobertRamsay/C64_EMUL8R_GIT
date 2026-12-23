@@ -8,9 +8,9 @@ import { readSpd, readSpriteFile } from '../sprites';
 import { COMMAND_WORDS, NAMED, RESERVED } from './parser';
 import { decodeSample } from './ultimate-rt';
 
-export type AssetKind = 'sprites' | 'charset' | 'picture' | 'map' | 'music' | 'sample' | 'data';
+export type AssetKind = 'sprites' | 'charset' | 'picture' | 'map' | 'music' | 'sample' | 'asm' | 'data';
 export const ASSET_KINDS: [AssetKind, string][] = [['sprites', 'Sprites'], ['charset', 'Character set'], ['picture', 'Picture'], ['map', 'Map'],
-  ['music', 'Music (SID)'], ['sample', 'Sound sample'], ['data', 'Data (any bytes)']];
+  ['music', 'Music (SID)'], ['sample', 'Sound sample'], ['asm', 'Assembler code'], ['data', 'Data (any bytes)']];
 
 export interface Asset {
   kind: AssetKind;
@@ -18,7 +18,7 @@ export interface Asset {
   path: string;
   /** which script, and the line in it (from 0) */
   script: number; line: number;
-  /** the name after "as" ('' for sprites) */
+  /** the name after "as" ('' for sprites and assembler files) */
   name: string;
   /** sprites: what's written after "at" */
   frame?: string;
@@ -28,8 +28,8 @@ export interface Asset {
   shared: boolean;
 }
 
-const KIND_WORDS: Record<string, AssetKind> = { sprite: 'sprites', sprites: 'sprites', charset: 'charset', font: 'charset', picture: 'picture', map: 'map', music: 'music', tune: 'music', sample: 'sample', data: 'data' };
-const INCLUDE = /^\s*include\s+(sprites?|charset|font|picture|map|music|tune|sample|data)\s+"([^"]+)"(.*)$/i;
+const KIND_WORDS: Record<string, AssetKind> = { sprite: 'sprites', sprites: 'sprites', charset: 'charset', font: 'charset', picture: 'picture', map: 'map', music: 'music', tune: 'music', sample: 'sample', asm: 'asm', data: 'data' };
+const INCLUDE = /^\s*include\s+(sprites?|charset|font|picture|map|music|tune|sample|asm|data)\s+"([^"]+)"(.*)$/i;
 /** a line without its comment and with its texts blanked */
 const bare = (l: string) => l.replace(/"[^"]*"?|'.*$|\/\/.*$|\brem\b.*$/gi, (m) => (m[0] === '"' ? '""' : ''));
 
@@ -42,7 +42,7 @@ export function listAssets(scripts: string[]): Asset[] {
     const width = /\bwidth\s+(\d+)/i.exec(rest);
     out.push({
       kind, path: m[2], script, line,
-      name: kind === 'sprites' ? '' : /\bas\s+([a-z_][a-z0-9_]*)/i.exec(rest)?.[1] ?? (kind === 'charset' ? 'font' : ''),
+      name: kind === 'sprites' || kind === 'asm' ? '' : /\bas\s+([a-z_][a-z0-9_]*)/i.exec(rest)?.[1] ?? (kind === 'charset' ? 'font' : ''),
       ...(kind === 'sprites' ? { frame: (/\bat\s+([^:]+)/i.exec(rest)?.[1] ?? '').trim() } : {}),
       ...(width ? { width: Number(width[1]) } : {}),
       shared: rest.includes(':'),
@@ -72,6 +72,7 @@ export function whyNot(kind: AssetKind, name: string, data: Uint8Array): string 
     case 'picture': return pictureSize(data.length) ? null : 'a picture is a Koala (10003 bytes) or Art Studio (9009 bytes) file';
     case 'music': return /^[PR]SID/.test(String.fromCharCode(...data.subarray(0, 4))) ? null : 'it isn\'t a SID tune';
     case 'sample': { const d = decodeSample(data, undefined, name); return typeof d === 'string' ? `it ${d}` : null; }
+    case 'asm': return data.includes(0) ? 'it isn\'t a text file' : null;
     default: return null;
   }
 }
@@ -83,11 +84,11 @@ export function detectAsset(name: string, data: Uint8Array): { kind: AssetKind; 
   if (!n) return { no: 'the file is empty' };
   if (/^(png|jpe?g|gif|bmp|webp)$/.test(ext)) return { no: 'pictures from a PC aren\'t converted yet: save it as a Koala (.koa) or Art Studio (.art) file' };
   if (ext === 'ctm') return { no: 'CharPad projects aren\'t read yet: export the character set and the map from CharPad as binary files' };
-  if (/^(asm|s|a|inc)$/.test(ext)) return { no: 'assembler files can\'t be included yet: put the code between asm and end asm' };
   const ok = (kind: AssetKind, sure: boolean) => {
     const why = sure ? whyNot(kind, name, data) : null;
     return why ? { no: why } : { kind, sure };
   };
+  if (/^(asm|s|a|inc|a65|s65|asm65)$/.test(ext)) return ok('asm', true);
   if (head.startsWith('SPD')) return ok('sprites', true);
   if (head === 'PSID' || head === 'RSID') return ok('music', true);
   if (head === 'RIFF' || ext === 'wav') return ok('sample', true);
@@ -158,6 +159,7 @@ export function freeFrames(scripts: string[], files: ReadonlyMap<string, Uint8Ar
 // ------------------------------------------------------------- lines
 export function includeLine(kind: AssetKind, path: string, o: { name?: string; frame?: number; width?: number }): string {
   if (kind === 'sprites') return `include sprites "${path}" at ${o.frame ?? 13}`;
+  if (kind === 'asm') return `include asm "${path}"`;
   return `include ${kind} "${path}" as ${o.name}${kind === 'map' ? ` width ${o.width ?? 40}` : ''}`;
 }
 

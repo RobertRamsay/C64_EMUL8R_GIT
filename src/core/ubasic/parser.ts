@@ -5,6 +5,8 @@
 export class UBError extends Error {
   /** in a project: which script (its index in the project's list); line is then that script's own line */
   script?: number;
+  /** in an included assembler file: where (line is then the include line's) */
+  inFile?: { file: string; line: number; col: number; msg: string };
   constructor(message: string, readonly line: number, readonly col: number) { super(message); }
 }
 
@@ -175,7 +177,7 @@ export type Stmt = Pos & (
   | { k: 'spriteDefine'; frame: number; data: number[] }
   | { k: 'includeSprites'; path: string; frame: number }
   /** include data/map/charset/picture/music "file" as name */
-  | { k: 'includeFile'; kind: IncludeKind; path: string; name: string; width?: number; rate?: number }
+  | { k: 'includeFile'; kind: IncludeKind; path: string; name: string; width?: number; rate?: number; /** asm: the program's constants */ consts?: ReadonlyMap<string, number> }
   | { k: 'charsetUse'; name: string }
   | { k: 'showPicture'; name: string }
   | { k: 'playTune'; name: string; song?: Expr }
@@ -218,7 +220,7 @@ export type Stmt = Pos & (
   | { k: 'ultimate'; items: Expr[]; first?: Expr[][] }
 );
 
-export type IncludeKind = 'data' | 'map' | 'charset' | 'picture' | 'music' | 'sample';
+export type IncludeKind = 'data' | 'map' | 'charset' | 'picture' | 'music' | 'sample' | 'asm';
 
 export type CmdOp = 'setchar' | 'setcolour' | 'fill' | 'reverse' | 'screen' | 'shift' | 'charset' | 'mode' | 'pen' | 'plot' | 'unplot'
   | 'line' | 'box' | 'fbox' | 'circle' | 'fcircle' | 'bclear' | 'waitRaster' | 'scrollx' | 'scrolly' | 'columns' | 'rows' | 'resetTimer'
@@ -376,15 +378,6 @@ export function spriteRows(rows: { text: string; line: number }[], defLine: numb
   return out;
 }
 
-/** The files a program includes (paths as written), so they can be read before compiling. */
-export function includedFiles(src: string): string[] {
-  const out: string[] = [];
-  const re = /^\s*include\s+[a-z]+\s+"([^"]+)"/gim;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(src))) out.push(m[1]);
-  return out;
-}
-
 class Parser {
   private p = 0;
   private routines: Routine[] = [];
@@ -435,6 +428,8 @@ class Parser {
     this.p++;
     return t as Tok & { t: 'id' };
   }
+  /** a name that may be a command word too: assembler files have labels like play and wait */
+  private anyName(what: string): Tok & { t: 'id' } { return this.tok.t === 'id' ? this.next() as Tok & { t: 'id' } : this.name(what); }
   private skipNewlines(): void { while (this.kind() === 'nl' || this.isOp(':')) this.p++; }
   /**
    * ultimate setting "group", "name", value / ultimate lights "Green": write a settings file on the
@@ -693,7 +688,7 @@ class Parser {
       }
       case 'call': {
         this.p++;
-        const n = this.name('a procedure name');
+        const n = this.anyName('a procedure name');
         const args = this.isOp('(') ? this.argList() : [];
         return { ...at, k: 'call', name: n.v, args };
       }
@@ -952,13 +947,17 @@ class Parser {
           if (frame < 0 || frame > 255) this.err('Frame numbers go from 0 to 255');
           return { ...at, k: 'includeSprites', path: f.v, frame };
         }
-        const kinds: Record<string, IncludeKind> = { data: 'data', map: 'map', charset: 'charset', font: 'charset', picture: 'picture', music: 'music', tune: 'music', sample: 'sample' };
+        const kinds: Record<string, IncludeKind> = { data: 'data', map: 'map', charset: 'charset', font: 'charset', picture: 'picture', music: 'music', tune: 'music', sample: 'sample', asm: 'asm' };
         const kind = this.tok.t === 'id' ? kinds[this.tok.v] : undefined;
-        if (!kind) this.err('What to include: include sprites, include charset, include picture, include map, include data, include music or include sample, then the file name in quotes');
+        if (!kind) this.err('What to include: include sprites, include charset, include picture, include map, include data, include music, include sample or include asm, then the file name in quotes');
         this.p++;
         const f = this.tok;
         if (f.t !== 'str') this.err(`Put the file name in quotes, like: include ${kind} "file" as name`);
         this.p++;
+        if (kind === 'asm') {
+          if (this.isId('as')) this.err('An assembler file needs no name: its labels are used as they are');
+          return { ...at, k: 'includeFile', kind, path: f.v, name: '', consts: this.consts };
+        }
         let name = kind === 'charset' ? 'font' : '';
         if (this.acceptId('as')) name = this.name(`a name for the ${kind}`).v;
         else if (kind !== 'charset') this.err(`Give it a name to use in the program: include ${kind} "${f.v}" as ${kind === 'music' ? 'tune' : kind === 'picture' ? 'title' : kind === 'map' ? 'level' : kind === 'sample' ? 'boom' : 'table'}`);
@@ -1488,7 +1487,7 @@ class Parser {
     if (READINGS.includes(w)) { this.p++; return { ...at, k: 'call', name: w, args: [] }; }
     if ((w === 'address' || w === 'size') && this.isId('of', this.peek())) {
       this.p += 2;
-      const n = this.name('the name of an included file');
+      const n = this.anyName('the name of an included file');
       return { ...at, k: 'call', name: w === 'address' ? '$address' : '$size', args: [{ line: n.line, col: n.col, k: 'var', name: n.v }] };
     }
     if (w === 'mouse' && this.peek().t === 'id' && ['x', 'y', 'left', 'right', 'button'].includes(String(this.peek().v))) {

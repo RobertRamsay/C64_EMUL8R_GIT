@@ -21,6 +21,7 @@ import { TEXT_BUILTINS, type PrintItem, type Target } from './parser';
 import { opcodeFor, type Mode } from '../disasm';
 import { FRAME_LINE, RASTER_MAX } from './input-rt';
 import type { SrcItem } from './asm';
+import { AsmFileError, AsmFiles, parseAsmFile, type AsmUnit } from './asmfile';
 import { decodeSample, sampleDivider, SAMPLE_MAX } from './ultimate-rt';
 
 export interface CompileResult {
@@ -50,6 +51,10 @@ export interface CompileResult {
   bitmap?: boolean;
   /** internal: the code reaches the bitmap, so it must be built again at $4000 */
   needsMove?: boolean;
+  /** internal: assembler files used addresses that have changed since the build before: build again with these */
+  again?: ReadonlyMap<string, number>;
+  /** included assembler files: where each line's code is */
+  asmMap?: { file: string; line: number; addr: number }[];
   /** internal: the code overlaps an included file with a fixed address: build it again here */
   moveTo?: number;
   /** where the text screen is, when "screen at" moved it */
@@ -107,6 +112,8 @@ export interface CompileOptions {
   files?: ReadonlyMap<string, Uint8Array>;
   /** internal: where the code goes when included files need its usual place */
   org?: number;
+  /** internal: every label's address in the build before (see AsmFiles) */
+  before?: ReadonlyMap<string, number>;
   /** also return the program as source (CompileResult.source), for exporting it */
   source?: boolean;
   /** lay the program out for the C64 Dev Machine, whose own BASIC line is SYS 2062: the code starts at $080E */
@@ -117,19 +124,29 @@ export function compile(src: string, opts: CompileOptions = {}): CompileResult {
   return compileProgram(parse(src), opts);
 }
 
+/** One build, or as many as assembler files need for the addresses they use to stay the same. */
+function build(prog: Program, basicOff: boolean, opts: CompileOptions): CompileResult {
+  for (let i = 0; i < 12; i++) {
+    const r = new Gen(prog, basicOff, opts).run();
+    if (!r.again) return r;
+    opts = { ...opts, before: r.again };
+  }
+  throw new UBError('The assembler files never settle: how much they fill or align depends on where that puts them', 1, 1);
+}
+
 /** Compile a program that's already been read (a project checks it first). */
 export function compileProgram(prog: Program, opts: CompileOptions = {}): CompileResult {
   prog = withLibrary(prog);
-  let first = new Gen(prog, false, opts).run();
+  let first = build(prog, false, opts);
   // included files with fixed places (a tune at $1000, a character set) are in the way: the code goes after them
-  for (let i = 0; i < 3 && first.moveTo; i++) { opts = { ...opts, org: first.moveTo }; first = new Gen(prog, false, opts).run(); }
+  for (let i = 0; i < 3 && first.moveTo; i++) { opts = { ...opts, org: first.moveTo }; first = build(prog, false, opts); }
   // too big to fit below a bitmap at $2000: the code goes at $4000 (a loader moves it there)
   if (first.needsMove) {
     prog = { ...prog, codeAt: { addr: 0x4000, line: 1, col: 1 } };
-    first = new Gen(prog, false, opts).run();
+    first = build(prog, false, opts);
   }
   // reaching under the BASIC ROM: build again with BASIC switched off while running
-  return first.end > 0xa000 && first.start < 0xc000 ? new Gen(prog, true, opts).run() : first;
+  return first.end > 0xa000 && first.start < 0xc000 ? build(prog, true, opts) : first;
 }
 
 /** Add the library procedures (line, circle, fill...) the program needs. */
@@ -138,7 +155,7 @@ function withLibrary(prog: Program): Program {
   const need = new Set<string>();
   // sqr, distance... give way to the program's own function, list or included file of that name
   const own = new Set(prog.routines.map((r) => r.name));
-  const names = (body: Stmt[]) => walk(body, (s) => { if (s.k === 'dim' || s.k === 'includeFile') own.add(s.name); });
+  const names = (body: Stmt[]) => walk(body, (s) => { if (s.k === 'dim' || (s.k === 'includeFile' && s.name)) own.add(s.name); });
   names(prog.main);
   prog.routines.forEach((r) => names(r.body));
   const later = (e: Expr) => {
@@ -234,6 +251,13 @@ class Gen {
   /** included files at fixed addresses (tunes, character sets) */
   private blobs: { from: number; bytes: Uint8Array; what: string }[] = [];
   private usesTune = false;
+  /** included assembler files, the lines that include them, and the variables they use */
+  private asmFiles?: AsmFiles;
+  private asmLines: (Stmt & { k: 'includeFile' })[] = [];
+  private asmUnits: AsmUnit[] = [];
+  private asmVars = new Set<string>();
+  /** the parts at fixed places are made before the program: its variables aren't known yet */
+  private asmEarly = false;
   /** debugging: breakpoints and watches (labels until linked), debug print values */
   private bps: { label: string; line: number }[] = [];
   private watchList: { name: string; label: string; off: number; size: 1 | 2 }[] = [];
@@ -311,6 +335,7 @@ class Gen {
       this.routine(info);
     }
     a.tap = undefined;
+    this.asmInProgram();
     a.section('end of the program');
     a.label('__end');
     if (this.usesIrq) a.op('JSR', 'abs', this.use('irqoff'));
@@ -371,7 +396,13 @@ class Gen {
       const d = a.labels.get(b.to)! - (b.from + 2);
       if (d < -128 || d > 127) this.err(`This branch is too far from its label (${Math.abs(d)} bytes; up to 127). Branch the other way round a JMP`, b.at);
     }
+    a.lenient = !!this.asmFiles;
     const end = a.link();
+    if (this.asmFiles) {
+      const now = new Map([...a.labels, ...this.asmFiles.fixed, ...[...this.includes.values()].flatMap((i) => (i.fixed === undefined ? [] : [[i.label, i.fixed] as [string, number]]))]);
+      if ([...this.asmFiles.used].some(([l, v]) => now.get(l) !== v)) return { prg: new Uint8Array(0), start: this.org, codeEnd, end, image: new Uint8Array(0), loaderEnd: 0, basicOff: this.basicOff, lineMap: [], labels: [], warnings: [], again: now };
+      this.inAsm(() => this.asmFiles!.checkBranches());
+    }
     const at: Pos = this.prog.codeAt ?? { line: 1, col: 1 };
     // the code mustn't sit on a tune or character set at a fixed place
     // the code mustn't sit on a screen moved with "screen at" either: it goes after it
@@ -416,9 +447,13 @@ class Gen {
       this.warnings.push(new UBError(`The program reaches ${hex4(Math.max(this.org, 0xa000))}-${hex4(Math.min(end, 0xc000) - 1)}, under the BASIC ROM: BASIC is switched off while it runs and back on when it ends`, at.line, at.col));
     }
     for (const [name, pos] of this.globalsRead) {
-      if (this.globalsSet.has(name)) continue;
+      if (this.globalsSet.has(name) || this.asmVars.has(name)) continue;
       const hint = COLOURS[name] !== undefined ? `Did you mean C_${name.toUpperCase()}?` : hintFor(name, this.globalsSet) ?? 'Is it misspelt?';
       this.warnings.push(new UBError(`"${name}" is used but never set, so it's always ${name.endsWith('$') ? 'empty' : '0'}. ${hint}`, pos.line, pos.col));
+    }
+    for (const n of this.asmFiles?.names() ?? []) {
+      if (n.def !== 'label' || !(this.globalsSet.has(n.name) || this.globalsRead.has(n.name))) continue;
+      this.warnings.push(this.asmError(`"${n.name}" is a label here and a variable in the program: they're two different places in memory`, n.at));
     }
     const image = Uint8Array.from(this.prog.codeAt ? a.out : a.out.slice(this.org - ORG));
     let file: number[];
@@ -451,9 +486,11 @@ class Gen {
       const n = this.names.get(l) ?? (l.startsWith('rt_') ? l.slice(3) : l === '__end' ? 'end of program' : l === '__sp' ? 'saved stack' : null);
       if (n) labels.push({ addr, name: n });
     }
+    for (const [l, addr] of this.asmFiles?.fixed ?? []) { const n = this.names.get(l); if (n) labels.push({ addr, name: n }); }
     return {
       prg, start: this.org, codeEnd, end, image, loaderEnd, basicOff: this.basicOff, lineMap: this.lineMap, labels, warnings: this.warnings, bitmap: this.usesBitmap, screen: this.prog.screenAt ? this.a.screen : undefined,
       ...(this.a.sid2 ? { sid2: this.a.sid2 } : {}),
+      ...(this.asmFiles ? { asmMap: this.asmFiles.map } : {}),
       blobs: this.blobs.map((b) => ({ from: b.from, to: b.from + b.bytes.length, what: b.what })),
       breakpoints: this.bps.map((b) => ({ addr: a.labels.get(b.label)!, line: b.line })),
       watches: this.watchList.map((w) => ({ name: w.name, addr: a.labels.get(w.label)! + w.off, size: w.size })),
@@ -561,6 +598,7 @@ class Gen {
     walk(this.prog.main, (s) => { if (s.k === 'includeFile') list.push(s); });
     for (const r of this.prog.routines) walk(r.body, (s) => { if (s.k === 'includeFile') this.err('Include files outside procedures and functions (at the top of a script)', s); });
     for (const s of list) {
+      if (s.kind === 'asm') { this.asmLines.push(s); continue; }
       if (this.includes.has(s.name)) this.err(`Two included files are called "${s.name}"`, s);
       if (this.arrays.has(s.name) || this.routines.has(s.name)) this.err(`"${s.name}" is already a list, procedure or function`, s);
       let data = this.opts.files?.get(s.path);
@@ -626,6 +664,11 @@ class Gen {
       this.includes.set(s.name, inc);
       this.names.set(label, s.name);
     }
+  }
+
+  /** Find the places for what has a fixed one. */
+  private placeIncludes(): void {
+    this.readAsmFiles();
     // character sets: 2 KB places the VIC-II can see (not $1000-$1FFF, where it sees the ROM one)
     for (const inc of this.includes.values()) {
       if (inc.kind !== 'charset') continue;
@@ -641,6 +684,92 @@ class Gen {
       const p = this.blobs[i - 1];
       if (this.blobs[i].from < p.from + p.bytes.length) this.err(`${p.what} and ${this.blobs[i].what} need the same memory (${hex4(this.blobs[i].from)})`, this.prog.codeAt ?? { line: 1, col: 1 });
     }
+  }
+
+  // ------------------------------------------------------------ assembler files
+  /** A mistake in an assembler file, reported at the line that includes it. */
+  private asmError(msg: string, at: { file: string; line: number; col: number }, unit?: number): UBError {
+    const u = unit ?? Math.max(0, this.asmUnits.findIndex((x) => x.path === at.file || x.stmts.some((s) => s.at.file === at.file)));
+    const s = this.asmLines[u], e = new UBError(`${at.file.replace(/^.*\//, '')}, line ${at.line}: ${msg}`, s.line, s.col);
+    e.inFile = { ...at, msg };
+    return e;
+  }
+  private inAsm<T>(f: () => T, unit?: number): T {
+    try { return f(); } catch (e) { if (e instanceof AsmFileError) throw this.asmError(e.message, e.at, unit); throw e; }
+  }
+
+  /** Read them all (they share their labels), and make the parts with a fixed address. */
+  private readAsmFiles(): void {
+    if (!this.asmLines.length) return;
+    this.asmLines.forEach((s, i) => {
+      if (this.asmLines.findIndex((x) => x.path === s.path) !== i) this.err(`"${s.path}" is included twice`, s);
+      if (!this.opts.files?.has(s.path)) this.err(`Can't find the file "${s.path}". Put it next to the program (save the program first), or write its full path`, s);
+      const u = this.inAsm(() => parseAsmFile(s.path, this.opts.files!, i), i);
+      this.asmUnits.push(u);
+      for (const w of u.warnings) this.warnings.push(this.asmError(w.msg, w.at, i));
+    });
+    const files = this.asmFiles = this.inAsm(() => new AsmFiles(this.asmUnits, {
+      consts: this.asmLines[0].consts!,
+      outside: (n) => this.asmOutside(n),
+      placed: (l) => (l.startsWith('inc_') ? this.includes.get(l.slice(4))?.fixed : undefined),
+    }, this.opts.before));
+    for (const n of files.names()) {
+      const what = this.routines.has(n.name) ? 'a procedure or function' : this.arrays.has(n.name) ? 'a list' : this.includes.has(n.name) ? 'an included file' : this.userLabels.has(n.name) ? 'a label' : '';
+      if (what) throw this.asmError(`"${n.name}" is already ${what} in the program: use another name here`, n.at);
+    }
+    for (const [l, n] of files.readable()) this.names.set(l, n);
+    this.asmEarly = true;
+    for (const seg of files.segments) {
+      if (seg.org === null) continue;
+      const m = new Asm(seg.org);
+      m.lenient = true;
+      this.inAsm(() => files.emit(seg, m), seg.unit);
+      m.link();
+      const from = seg.org, to = m.pc, bad = (msg: string): never => { throw this.asmError(msg, seg.at, seg.unit); };
+      if (to === from) continue;
+      if (from >= 0x0801 && from < 0x0900) bad(`This starts at ${hex4(from)}, where the program itself goes: a file that's a program of its own can't be included. Take its "* =" and its BASIC line out, and call its start label from the program`);
+      if (from < 0x0900) bad(`Code can't be loaded at ${hex4(from)}: use $0900 or higher`);
+      if (to > 0xa000 && from < 0xc000) bad(`This is at ${hex4(from)}-${hex4(to - 1)}, under the BASIC ROM ($A000-$BFFF): use $0900-$9FFF or $C000-$CFFF`);
+      if (to > 0xd000) bad(`This is at ${hex4(from)}-${hex4(to - 1)}: use $0900-$9FFF or $C000-$CFFF (the chips and the KERNAL ROM are above)`);
+      this.blobs.push({ from, bytes: Uint8Array.from(m.out), what: `assembler code from ${seg.path.replace(/^.*[\\/]/, '')}` });
+    }
+    this.asmEarly = false;
+  }
+
+  /** The label of something in the program an assembler file names. */
+  private asmOutside(name: string): string | undefined {
+    const inc = this.includes.get(name);
+    if (inc) return inc.kind === 'sample' ? undefined : inc.label;
+    const l = this.arrays.get(name)?.label ?? (this.userLabels.has(name) ? 'u_' + name : undefined) ?? this.routines.get(name)?.label;
+    if (l) return l;
+    if (!this.asmEarly && !this.globalsSet.has(name) && !this.globalsRead.has(name)) return undefined;
+    this.asmVars.add(name);
+    return name.endsWith('$') ? 'tv_' + name.slice(0, -1) : 'v_' + name;
+  }
+
+  /** The assembler code without an address of its own goes in after the program's procedures. */
+  private asmInProgram(): void {
+    for (const seg of this.asmFiles?.segments ?? []) {
+      if (seg.org !== null || !seg.stmts.length) continue;
+      this.a.section(`assembler file ${seg.path.replace(/^.*[\\/]/, '')}`);
+      this.inAsm(() => this.asmFiles!.emit(seg, this.a), seg.unit);
+    }
+  }
+
+  /** A label in an assembler file used as a command: up to three values go in A, X and Y. */
+  private callAsm(name: string, args: Expr[], at: Pos): boolean {
+    if (!this.asmFiles?.names().some((n) => n.name === name && n.def === 'label')) return false;
+    if (args.length > 3) this.err(`${name} is machine code: it takes up to 3 values, in A, X and Y`, at);
+    const a = this.a;
+    args.forEach((x, i) => {
+      if (isText(x)) this.err(`${name} is machine code: it takes numbers, not text`, x);
+      this.ev(x);
+      if (i < args.length - 1) a.op('PHA');
+    });
+    if (args.length === 3) { a.op('TAY'); a.op('PLA'); a.op('TAX'); a.op('PLA'); }
+    if (args.length === 2) { a.op('TAX'); a.op('PLA'); }
+    a.op('JSR', 'abs', this.asmFiles.operand(name)!);
+    return true;
   }
 
   /** zero bytes, and the fixed included files that sit there, up to addr */
@@ -775,6 +904,7 @@ class Gen {
       state.set(name, 2);
     };
     for (const name of this.routines.keys()) visit(name, [name]);
+    this.placeIncludes();
     this.checkRaster();
   }
 
@@ -1538,7 +1668,10 @@ class Gen {
         const n = (args[0] as Expr & { k: 'var' }).name;
         const f = this.includes.get(n);
         const arr = this.arrays.get(n);
-        if (!f && !arr) this.err(`"${n}" isn't an included file or a list`, args[0]);
+        const code = f || arr || e.name === '$size' ? undefined : this.asmFiles?.operand(n);
+        if (typeof code === 'number') { a.op('LDA', 'imm', code & 0xff); a.op('LDX', 'imm', code >> 8); return; }
+        if (typeof code === 'object') { a.op('LDA', 'imm', { ...code, part: 'lo' }); a.op('LDX', 'imm', { ...code, part: 'hi' }); return; }
+        if (!f && !arr) this.err(`"${n}" isn't an included file, a list${this.asmFiles ? ' or a label in an assembler file' : ''}`, args[0]);
         if (e.name === '$size') { const v = f ? f.size : arr!.dims.reduce((m, d) => m * (d + 1), 1) * (n.endsWith('$') ? TEXT_SIZE : 2); a.op('LDA', 'imm', v & 0xff); a.op('LDX', 'imm', v >> 8); return; }
         if (f?.fixed !== undefined) { a.op('LDA', 'imm', f.fixed & 0xff); a.op('LDX', 'imm', f.fixed >> 8); return; }
         const l = f ? f.label : arr!.label;
@@ -2027,6 +2160,7 @@ class Gen {
         if (s.name === 'ub_span' && this.cur?.r.lib) { this.toArgs(s.args); this.jsr('hspan'); return; }
         const r = this.routines.get(s.name);
         if (!r) {
+          if (this.callAsm(s.name, s.args, s)) return;
           if (this.arrays.has(s.name)) this.err(`"${s.name}" is an array: to set a value write ${s.name}(number) = value`, s);
           const own = [...this.routines.values()].filter((x) => !x.r.lib && !x.r.isFunction).map((x) => x.r.name);
           const words = [...own, ...[...RESERVED, ...COMMAND_WORDS, ...LATER_WORDS].filter((x) => !BUILTINS[x])];
@@ -2396,6 +2530,9 @@ class Gen {
       const name = m[1].toLowerCase();
       const inc = this.includes.get(name);
       if (inc?.fixed !== undefined) { const v = inc.fixed + off; return part === 'lo' ? v & 0xff : part === 'hi' ? v >> 8 : v; }
+      const file = own.has(name) || inc || this.arrays.has(name) || this.userLabels.has(name) || this.routines.has(name) ? undefined : this.asmFiles?.operand(name, off);
+      if (typeof file === 'number') return part === 'lo' ? file & 0xff : part === 'hi' ? file >> 8 : file;
+      if (typeof file === 'object') return { ...file, part };
       const l = own.get(name) ?? inc?.label ?? this.arrays.get(name)?.label ?? (this.userLabels.has(name) ? 'u_' + name : undefined) ?? this.routines.get(name)?.label
         ?? (name.endsWith('$') ? this.textLabel(name, at, writes) : this.varLabel(name, at, writes));
       return { l, off, part };
@@ -2412,7 +2549,8 @@ class Gen {
           const v = value(m[0].trim(), at);
           if (kind === 'word') a.word(v);
           else if (typeof v === 'number') { if (v > 255) this.err(`${v} doesn't fit in a byte (0-255): use .word, <${m[0].trim()} or >${m[0].trim()}`, at); a.bytes(v); }
-          else this.err('.byte takes numbers and text; .word takes addresses', at);
+          else if (typeof v === 'object' && v.part) a.byte(v);
+          else this.err(`${m[0].trim()} is an address, which doesn't fit in a byte: use .word, <${m[0].trim()} or >${m[0].trim()}`, at);
         }
         continue;
       }

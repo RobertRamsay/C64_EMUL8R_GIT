@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DM_START } from '../src/core/ubasic/codegen';
-import { includedFiles } from '../src/core/ubasic/parser';
+import { neededFiles } from '../src/core/ubasic/asmfile';
 import { compileProject, readProject } from '../src/core/ubasic/project';
 import { devMachineProject } from '../src/core/ubasic/devmachine';
 
@@ -17,8 +17,13 @@ const file = resolve(input), out = resolve(output);
 if (file === out || !/\.json$/i.test(out)) throw new Error('Choose a separate .json output file');
 const text = readFileSync(file, 'utf8');
 const program = /\.ubp$/i.test(file) ? readProject(text) : { name: basename(file), start: 0, scripts: [{ name: 'main', text }] };
-const paths = includedFiles(program.scripts.map((s) => s.text).join('\n'));
-const files = new Map(paths.map((p) => [p, new Uint8Array(readFileSync(resolve(dirname(file), p)))] as const));
+const files = new Map<string, Uint8Array>();
+for (let more = true; more;) {
+  more = false;
+  for (const { path } of neededFiles(program.scripts.map((s) => s.text).join('\n'), files)) {
+    if (!files.has(path)) { files.set(path, new Uint8Array(readFileSync(resolve(dirname(file), path)))); more = true; }
+  }
+}
 const r = compileProject(program, { files, source: true, devMachine: true });
 const { project, summary } = devMachineProject(r, program.name);
 writeFileSync(out, JSON.stringify(project));

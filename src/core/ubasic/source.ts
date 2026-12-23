@@ -129,6 +129,11 @@ export function toSource(src: ProgramSource, title: string, opt: SourceOptions =
       emit(`    .byte <(${expr(it.arg, true)}),>(${expr(it.arg, true)})`); pc += 2;
       continue;
     }
+    if (it.k === 'half') {
+      if (pc < from) throw new Error('internal: half an address before the start');
+      emit(`    .byte ${expr(it.arg, true)}`); pc++;
+      continue;
+    }
     const code = opcodeFor(it.name, it.mode)!;
     const len = it.mode === 'imp' || it.mode === 'acc' ? 1 : ABS_MODES.has(it.mode) ? 3 : 2;
     if (pc < from) throw new Error('internal: an instruction before the start');

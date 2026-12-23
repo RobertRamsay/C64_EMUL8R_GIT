@@ -18,7 +18,7 @@ const zeros = (k: number) => new Uint8Array(k);
   const kind = (f: string, d: Uint8Array) => { const r = detectAsset(f, d); return 'no' in r ? 'no' : r.kind + (r.sure ? '!' : '?'); };
   is(kind('x.dat', spd), 'sprites!', 'spd by its head'); is(kind('f.64c', zeros(2050)), 'charset!', '64c'); is(kind('p.kla', zeros(10003)), 'picture!', 'koala');
   is(kind('p.kla', zeros(500)), 'no', 'koala of the wrong size'); is(kind('p.png', zeros(500)), 'no', 'png'); is(kind('c.ctm', zeros(500)), 'no', 'ctm');
-  is(kind('m.asm', zeros(500)), 'no', 'asm'); is(kind('x.bin', zeros(0)), 'no', 'empty'); is(kind('x.bin', zeros(70000)), 'no', 'too big');
+  is(kind('m.asm', zeros(500)), 'no', 'asm that is not text'); is(kind('m.asm', new TextEncoder().encode('rts')), 'asm!', 'asm'); is(kind('x.bin', zeros(0)), 'no', 'empty'); is(kind('x.bin', zeros(70000)), 'no', 'too big');
   is(kind('maze.bin', zeros(1000)), 'map?', 'map guess'); is(kind('sprites.bin', zeros(128)), 'sprites?', 'sprite guess'); is(kind('x.bin', zeros(77)), 'data?', 'data guess'); is(kind('x.bin', zeros(2048)), 'charset?', 'charset guess');
   const v5 = spd.slice(); v5[3] = 5; is(kind('new.spd', v5), 'no', 'newer SpritePad');
   is(kind('t.sid', Uint8Array.from('PSID', (c) => c.charCodeAt(0))), 'music!', 'sid'); is(kind('w.wav', zeros(100)), 'no', 'broken wav');
@@ -45,7 +45,7 @@ const zeros = (k: number) => new Uint8Array(k);
   sid.set([0, 2, 0, 0x7c, 0, 0, 0x10, 0, 0x10, 3, 0, 1, 0, 1], 4); sid.set([0, 0x10, 0x60, 0, 0, 0x60], 0x7c);
   const wav = zeros(44 + 64), dv = new DataView(wav.buffer), s4 = (o: number, s: string) => { for (let i = 0; i < 4; i++) wav[o + i] = s.charCodeAt(i); };
   s4(0, 'RIFF'); dv.setUint32(4, 100, true); s4(8, 'WAVE'); s4(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true); dv.setUint32(24, 8000, true); dv.setUint32(28, 8000, true); dv.setUint16(32, 1, true); dv.setUint16(34, 8, true); s4(36, 'data'); dv.setUint32(40, 64, true);
-  const all: [AssetKind, string, Uint8Array][] = [['sprites', 'a.bin', zeros(128)], ['charset', 'b.64c', zeros(2050)], ['picture', 'c.koa', zeros(10003)], ['map', 'd.bin', zeros(1000)], ['music', 'e.sid', sid], ['sample', 'f.wav', wav], ['data', 'g.bin', zeros(9)]];
+  const all: [AssetKind, string, Uint8Array][] = [['sprites', 'a.bin', zeros(128)], ['charset', 'b.64c', zeros(2050)], ['picture', 'c.koa', zeros(10003)], ['map', 'd.bin', zeros(1000)], ['music', 'e.sid', sid], ['sample', 'f.wav', wav], ['data', 'g.bin', zeros(9)], ['asm', 'h.asm', new TextEncoder().encode('go: rts')]];
   for (const [kind, file, data] of all) {
     is(whyNot(kind, file, data), null, `${kind} fits`);
     const src = "' hello\ncls\nprint 1".split('\n');

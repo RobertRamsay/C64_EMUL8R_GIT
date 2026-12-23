@@ -5,7 +5,7 @@
 import type { App } from '../app';
 import { compile } from '../../core/ubasic/codegen';
 import { badScriptName, compileProject, readProject, writeProject, PROJECT_EXT, type Project, type ProjectResult } from '../../core/ubasic/project';
-import { BUILTINS, COLOURS, COMMAND_WORDS, LATER_FUNCS, LATER_WORDS, NAMED, RESERVED, UBError, includedFiles } from '../../core/ubasic/parser';
+import { BUILTINS, COLOURS, COMMAND_WORDS, LATER_FUNCS, LATER_WORDS, NAMED, RESERVED, UBError } from '../../core/ubasic/parser';
 import { KERNAL_NAMES, RUNTIME_NOTES } from '../../core/ubasic/runtime';
 import { disassemble } from '../../core/disasm';
 import { btn, dropdown, h, menuItem, toast } from './dom';
@@ -57,10 +57,13 @@ import ex40 from '../../../examples/emul8r-basic/40-game-shooter.ub';
 import ex41 from '../../../examples/emul8r-basic/41-plasma.ub';
 import ex42 from '../../../examples/emul8r-basic/42-sorting.ub';
 import ex43 from '../../../examples/emul8r-basic/43-ultimate-lights.ub';
+import ex44 from '../../../examples/emul8r-basic/44-assembler-file.ub';
 import { PaletteEditor } from './paletteEditor';
 import { detectAsset, freeAssetName, freeFrames, guessWidth, includeLine, includeSpot, isFullPath, listAssets, pathInside, whyNot, type Asset, type AssetKind } from '../../core/ubasic/assets';
 import { readSpriteFile } from '../../core/sprites';
 import { ARCHIVE_EXTENSIONS } from '../../core/archive';
+import { neededFiles, pathFrom } from '../../core/ubasic/asmfile';
+import { AsmView } from './ubAsmView';
 import { cleanTodo, copyTodo, emptyTodo, isEmptyTodo, joinTodo, splitTodo } from '../../core/ubasic/todo';
 import { UBTodo } from './ubTodo';
 import { askAdd, choose, kindLabel, thumbEl, type AddMode, type PickedFile } from './ubAssets';
@@ -70,15 +73,16 @@ import humWav from '../../../examples/emul8r-basic/hum.wav';
 import mazeBin from '../../../examples/emul8r-basic/maze.bin';
 import coloursBin from '../../../examples/emul8r-basic/colours.bin';
 import rocketBin from '../../../examples/emul8r-basic/rocket.bin';
+import waveAsm from '../../../examples/emul8r-basic/44-wave.asm';
 
 /** files the bundled examples include (found by name while the program isn't saved) */
-const EXAMPLE_FILES: Record<string, Uint8Array> = { 'rocket.bin': rocketBin, 'maze.bin': mazeBin, 'colours.bin': coloursBin, 'boom.wav': boomWav, 'laser.wav': laserWav, 'hum.wav': humWav };
+const EXAMPLE_FILES: Record<string, Uint8Array> = { 'rocket.bin': rocketBin, 'maze.bin': mazeBin, 'colours.bin': coloursBin, 'boom.wav': boomWav, 'laser.wav': laserWav, 'hum.wav': humWav, '44-wave.asm': waveAsm };
 
 const UB_FILTERS = [{ name: 'EMUL8R BASIC program or project', extensions: ['ub', PROJECT_EXT, 'txt'] }];
 const PROGRAM_FILTERS = [{ name: 'EMUL8R BASIC program', extensions: ['ub'] }];
 const PROJECT_FILTERS = [{ name: 'EMUL8R BASIC project', extensions: [PROJECT_EXT] }];
 const PRG_FILTERS = [{ name: 'C64 program', extensions: ['prg'] }];
-const ASSET_FILTERS = [{ name: 'Sprites, characters, pictures, maps, music, samples, data', extensions: ['spd', 'spr', '64c', 'chr', 'koa', 'kla', 'art', 'map', 'sid', 'wav', 'bin', 'raw', 'dat', 'prg'] }, { name: 'All files', extensions: ['*'] }];
+const ASSET_FILTERS = [{ name: 'Sprites, characters, pictures, maps, music, samples, assembler, data', extensions: ['asm', 's', 'a', 'inc', 'spd', 'spr', '64c', 'chr', 'koa', 'kla', 'art', 'map', 'sid', 'wav', 'bin', 'raw', 'dat', 'prg'] }, { name: 'All files', extensions: ['*'] }];
 /** dropped on the editor these still go to the C64, as they do everywhere else */
 const FOR_THE_C64 = ['d64', 'g64', 'tap', 't64', 'crt', 'reu', 'c64s', 'p00', ...ARCHIVE_EXTENSIONS];
 const notThere = (e: unknown) => /ENOENT|os error [23]\b|no such file/i.test(String(e));
@@ -192,6 +196,7 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '41 Plasma: BASIC and machine code', text: ex41 },
   { name: '42 Sorting', text: ex42 },
   { name: '43 Ultimate lights, settings, your own palette', text: ex43 },
+  { name: '44 Assembler files: a wave of colours', text: ex44 },
 ];
 
 /** what well-known addresses are, for the machine code view */
@@ -251,7 +256,16 @@ function opensBlock(line: string): boolean {
   return /^(else|elseif|for|while|forever|function|procedure|select|case|repeat|asm)\b/.test(code);
 }
 
-interface Problem { script: number; line: number; col: number; msg: string; kind: 'err' | 'warn' }
+/** inFile: it's in an included assembler file (script and line are the include line's) */
+interface Problem { script: number; line: number; col: number; msg: string; kind: 'err' | 'warn'; inFile?: { file: string; line: number; col: number; msg: string } }
+
+const NEW_ASM = `; Assembler code for an EMUL8R BASIC program.
+; Its labels are commands in the program: my_code 5 puts 5 in A and comes here.
+
+my_code:
+    sta $d020       ; the border colour
+    rts
+`;
 
 /** A compiled program in a few words, for the Claude link. */
 function summary(r: ProjectResult) {
@@ -338,6 +352,9 @@ export class UBEditor {
   /** included files read so far, by the path written in the program; paths already tried */
   private files = new Map<string, Uint8Array>();
   private tried = new Set<string>();
+  /** assembler files changed here and not saved yet, by the path written in the program */
+  private drafts = new Map<string, string>();
+  private asm: AsmView;
   private mcEl: HTMLElement;
   /** debug print output (shown when there is some) */
   private dbgEl!: HTMLElement;
@@ -367,6 +384,15 @@ export class UBEditor {
       () => (this.isProject ? this.proj.name.replace(/[^a-z0-9 _-]/gi, '').trim() || 'project' : this.baseName()), () => { this.showTodo(false); this.ta.focus(); });
     this.todoBtn = btn('To do', { cls: 'small', title: 'The to-do list for this program: tasks, subtasks and groups, saved with it', onClick: () => { this.showTodo(!s.todoOpen); if (s.todoOpen) this.todo.focus(); } });
     this.sideEl = h('div', { class: 'ub-side' }, this.listEl, this.todo.el);
+    this.asm = new AsmView({
+      highlight: (l, col) => highlightLine(l, col, true),
+      changed: (path, text) => this.asmChanged(path, text),
+      save: () => void this.saveDrafts(true),
+      close: () => { this.closeAsm(); this.ta.focus(); },
+      key: (e) => this.asmKey(e),
+      where: (path, line) => { const m = this.lastGood?.asmMap?.find((x) => x.file === path && x.line === line); return m ? ` · code at ${hex4(m.addr)}` : ''; },
+    });
+    this.drafts = new Map(s.asmDrafts.filter((d) => typeof d?.path === 'string' && typeof d.text === 'string').map((d) => [d.path, d.text]));
     this.problemsEl = h('div', { class: 'ub-problems' });
     this.fileEl = h('span', { class: 'ub-file' });
     this.mcEl = h('div', { class: 'ub-mc' });
@@ -388,6 +414,7 @@ export class UBEditor {
       menuItem(this.isProject ? 'Add a script' : 'Add a script (makes this a project)', () => this.addScript()),
       h('hr'),
       menuItem('Add a file… (sprites, picture, map, music…)', () => void this.pickAsset()),
+      menuItem('New assembler file…', () => void this.newAsm()),
       menuItem('New character set…', () => void this.newCharset()),
       menuItem('New palette…', () => PaletteEditor.open(this.app, 6)),
     ]);
@@ -417,7 +444,7 @@ export class UBEditor {
         h('span', { class: 'tb-spacer' }),
         btn('', { icon: 'close', cls: 'icon small', title: 'Close the editor (Ctrl+E)', onClick: () => this.toggle(false) })),
       this.findBar(),
-      h('div', { class: 'ub-body' }, this.sideEl, this.gutter, this.code),
+      h('div', { class: 'ub-body' }, this.sideEl, this.gutter, this.code, this.asm.el),
       this.assist.hint,
       this.mcEl,
       this.dbgEl,
@@ -481,6 +508,7 @@ export class UBEditor {
 
   /** Show script i. */
   private show(i: number, focus = true): void {
+    this.closeAsm();
     this.cur = Math.max(0, Math.min(i, this.tas.length - 1));
     this.tas.forEach((t, k) => { t.hidden = k !== this.cur; });
     this.assist.switched();
@@ -499,6 +527,7 @@ export class UBEditor {
     s.cur = this.cur;
     s.project = this.isProject ? this.proj.name : '';
     s.todo = this.proj.todo ?? emptyTodo();
+    s.asmDrafts = [...this.drafts].map(([path, text]) => ({ path, text }));
     this.app.persist();
   }
 
@@ -609,24 +638,134 @@ export class UBEditor {
       const from = Number(a.frame);
       const what = a.kind !== 'sprites' ? a.name : !sprites ? 'sprites' : sprites === 1 ? `frame ${a.frame}` : /^\d+$/.test(a.frame ?? '') ? `frames ${from}-${from + sprites - 1}` : `${sprites} from ${a.frame}`;
       const tip = [a.path, `${kindLabel(a.kind)}${data ? `, ${data.length.toLocaleString('en')} bytes` : ''}`, missing ? 'This file is missing' : bad ? `Can't be used: ${bad}` : '',
-        linked ? 'Linked: it isn\'t in the program\'s folder' : '', a.kind === 'charset' ? 'Double-click to edit it' : ''].filter(Boolean).join('\n');
+        linked ? 'Linked: it isn\'t in the program\'s folder' : '', a.kind === 'charset' ? 'Double-click to edit it' : a.kind === 'asm' ? 'Click to edit it' : '', this.drafts.has(a.path) ? 'Changes not saved yet (Run and Save save them)' : ''].filter(Boolean).join('\n');
       const menu = dropdown(btn('⋯', { cls: 'small icon ub-more', title: 'Go to its line, replace or remove' }), () => [
         menuItem('Go to its line', () => this.gotoAsset(a)),
-        a.kind === 'charset' ? menuItem('Edit…', () => this.editAsset(a)) : null,
+        a.kind === 'charset' || a.kind === 'asm' ? menuItem('Edit…', () => this.editAsset(a)) : null,
         menuItem('Replace with another file…', () => void this.replaceAsset(a)),
         linked && data ? menuItem('Copy into the project', () => void this.unlinkAsset(a)) : null,
         h('hr'),
         menuItem('Remove from the program', () => this.removeAsset(a)),
       ]);
-      const row = h('div', { class: 'ub-asset', title: tip,
-        onClick: (e: MouseEvent) => { if (!(e.target as HTMLElement).closest('.dropdown')) this.gotoAsset(a); },
+      const row = h('div', { class: 'ub-asset' + (this.asm.isOpen && this.asm.path === a.path ? ' sel' : ''), title: tip,
+        onClick: (e: MouseEvent) => { if ((e.target as HTMLElement).closest('.dropdown')) return; if (a.kind === 'asm') this.editAsset(a); else this.gotoAsset(a); },
         onDblclick: (e: MouseEvent) => { if (a.kind === 'charset' && !(e.target as HTMLElement).closest('.dropdown')) this.editAsset(a); } },
       thumbEl(this.app, a.kind, a.path, data, a.width),
-      h('span', { class: 'who' }, h('span', { class: 'name' }, file), h('small', {}, linked ? '↗ ' : '', what)),
+      h('span', { class: 'who' }, h('span', { class: 'name' + (this.drafts.has(a.path) ? ' dirty' : '') }, file), h('small', {}, linked ? '↗ ' : '', a.kind === 'asm' ? 'assembler' : what)),
       missing || bad ? h('span', { class: 'mark err' }, '✖') : null,
       menu);
       el.append(row);
+      if (a.kind !== 'asm') continue;
+      // the files it names itself
+      for (const n of neededFiles(`include asm "${a.path}"`, this.files).slice(1)) {
+        const gone = !this.files.has(n.path) && this.tried.has(n.path);
+        el.append(h('div', { class: 'ub-asset under' + (this.asm.isOpen && this.asm.path === n.path ? ' sel' : ''), title: `${n.path}\nNamed in ${n.by}${gone ? '\nThis file is missing' : n.asm ? '\nClick to edit it' : ''}`,
+          onClick: () => { if (n.asm) void this.openAsm(n.path); else void this.openAsm(n.by!); } },
+        h('span', { class: 'who' }, h('span', { class: 'name' + (this.drafts.has(n.path) ? ' dirty' : '') }, n.path.split('/').pop()!)), gone ? h('span', { class: 'mark err' }, '✖') : null));
+      }
     }
+  }
+
+  // ------------------------------------------------------------ assembler files
+  /** Show an assembler file in the place of the program's text. */
+  private async openAsm(path: string, at?: { line: number; col: number }): Promise<void> {
+    const data = this.files.get(path) ?? await this.readInclude(path);
+    if (!data) { toast(`Can't find ${path}`, true, 4000); return; }
+    this.files.set(path, data);
+    this.pane.classList.add('asm-open');
+    this.asm.open(path, this.drafts.get(path) ?? new TextDecoder().decode(data).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'));
+    this.asmMarks();
+    this.drawList();
+    if (at) this.asm.goTo(at.line, at.col);
+  }
+
+  private closeAsm(): void {
+    if (!this.asm.isOpen) return;
+    this.asm.close();
+    this.pane.classList.remove('asm-open');
+    this.drawList();
+  }
+
+  private asmMarks(): void {
+    if (this.asm.isOpen) this.asm.update(this.problems.flatMap((p) => (p.inFile?.file === this.asm.path ? [{ line: p.inFile.line, col: p.inFile.col, kind: p.kind }] : [])), this.drafts.has(this.asm.path));
+  }
+
+  private asmChanged(path: string, text: string): void {
+    this.drafts.set(path, text);
+    this.files.set(path, new TextEncoder().encode(text));
+    this.store();
+    this.asmMarks();
+    clearTimeout(this.checkTimer);
+    this.checkTimer = window.setTimeout(() => this.check(), 350);
+  }
+
+  /** Write the changed assembler files. asked: say so when one can't be yet (its program isn't saved). */
+  private async saveDrafts(asked = false): Promise<boolean> {
+    for (const [path, text] of [...this.drafts]) {
+      const to = await this.hostPathOf(path);
+      if (!to) {
+        if (asked && !(await this.save(false))) return false;
+        if (asked) return true; // saving the program saved them
+        continue;
+      }
+      try {
+        // Windows line ends stay as they were
+        const old = await window.host.readFile(to).catch((e) => { if (notThere(e)) return null; throw e; });
+        await window.host.writeFile(to, new TextEncoder().encode(old && new TextDecoder().decode(old).includes('\r\n') ? text.replace(/\n/g, '\r\n') : text));
+      } catch (e) { toast(`Could not save ${path}: ${(e as Error).message ?? e}`, true, 5000); return false; }
+      if (this.drafts.get(path) === text) this.drafts.delete(path);
+      if (asked) toast(`Saved ${path.split('/').pop()}`, false, 1500);
+    }
+    this.store();
+    this.asmMarks();
+    this.drawList();
+    return true;
+  }
+
+  private asmKey(e: KeyboardEvent): boolean {
+    const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey;
+    if (ctrl && e.shiftKey && (e.key === 'Enter' || e.code === 'KeyU')) { void this.sendToUltimate(); return true; }
+    if ((ctrl && e.key === 'Enter') || e.key === 'F5') { void this.run(); return true; }
+    if (ctrl && e.code === 'KeyP') { this.quickOpen(); return true; }
+    if (ctrl && e.code === 'KeyE') { this.toggle(false); return true; }
+    if (ctrl && e.code === 'KeyO') { void this.open(); return true; }
+    if (e.key === 'Escape') { document.getElementById('screen-wrap')?.focus(); return true; }
+    return false;
+  }
+
+  /** Make an assembler file, include it and open it. */
+  private async newAsm(): Promise<void> {
+    const p = await window.host.saveFile('code.asm', new TextEncoder().encode(NEW_ASM), [{ name: 'Assembler file', extensions: ['asm', 's', 'a'] }]);
+    if (!p) return;
+    const path = await this.includeName(p);
+    this.includeAsset('asm', path, {});
+    await this.openAsm(path);
+  }
+
+  /** An assembler file copied into the project brings the files it names (next to it, as they were). */
+  private async copyAlong(from: string, to: string, dir: string): Promise<void> {
+    const got = new Map<string, Uint8Array>(), tried = new Set<string>(), left: string[] = [];
+    for (let more = true; more;) {
+      more = false;
+      for (const n of neededFiles(`include asm "${from}"`, got)) {
+        if (tried.has(n.path)) continue;
+        tried.add(n.path); more = true;
+        try { got.set(n.path, await window.host.readFile(n.path)); } catch { left.push(n.path); }
+      }
+    }
+    const base = from.replace(/[^/]*$/, '');
+    for (const [p, data] of got) {
+      if (p === from) continue;
+      const rel = pathInside(p, base);
+      if (!rel) { left.push(p); continue; }
+      const dest = await window.host.joinPath(dir, pathFrom(to, rel));
+      try {
+        const old = await window.host.readFile(dest).catch((e) => { if (notThere(e)) return null; throw e; });
+        if (!old) await window.host.writeFile(dest, data);
+        else if (old.length !== data.length || old.some((v: number, i: number) => v !== data[i])) left.push(p);
+      } catch { left.push(p); }
+    }
+    if (left.length) toast(`${to} names files that weren't copied (missing, in another folder, or a different one is there): ${left.map((x) => x.split('/').pop()).join(', ')}. Linking to the original keeps them together`, true, 9000);
   }
 
   /** The asset's line as it is now (the text may have changed since the list was drawn). */
@@ -645,6 +784,7 @@ export class UBEditor {
   private editAsset(a: Asset): void {
     const at = this.findAsset(a);
     if (!at) return;
+    if (at.kind === 'asm') { void this.openAsm(at.path); return; }
     this.show(at.script);
     void this.openCharset(at.path, at.line);
   }
@@ -724,12 +864,18 @@ export class UBEditor {
       toast(`${path} is already in the program`, false, 3000);
       return true;
     }
+    if (kind === 'asm' && !inside && mode === 'copy' && f.path) await this.copyAlong(f.path.replace(/\\/g, '/'), path, await this.home());
+    this.includeAsset(kind, path, { name, frame, width });
+    return true;
+  }
+
+  /** Write the include line, at the top of the start script. */
+  private includeAsset(kind: AssetKind, path: string, o: { name?: string; frame?: number; width?: number }): void {
     this.show(this.proj.start);
-    const at = includeSpot(this.ta.value), line = includeLine(kind, path, { name, frame, width });
+    const at = includeSpot(this.ta.value), line = includeLine(kind, path, o);
     this.replaceLines(at, at, [line]);
     this.reloadInclude(path);
     toast(`Added: ${line}`, false, 3500);
-    return true;
   }
 
   /** Copy a file next to the program, or link to it. Returns how the program names it, or '' (cancelled, or it failed). */
@@ -1057,6 +1203,7 @@ export class UBEditor {
 
   /** A blank scratch buffer is disposable. Projects also hold names, folders and a start script. */
   get hasUnsavedWork(): boolean {
+    if (this.drafts.size) return true;
     if (!this.dirty) return false;
     if (this.isProject || this.app.settings.ub.path || !isEmptyTodo(this.proj.todo)) return true;
     const text = this.allText();
@@ -1100,16 +1247,17 @@ export class UBEditor {
   private check(): ProjectResult | null {
     let result: ProjectResult | null = null;
     try {
-      const inc = includedFiles(this.allText());
-      if (inc.some((p) => !this.files.has(p) && !this.tried.has(p))) void this.loadIncludes(false);
+      const inc = neededFiles(this.allText(), this.files);
+      if (inc.some(({ path: p }) => !this.files.has(p) && !this.tried.has(p))) void this.loadIncludes(false);
       result = compileProject(this.proj, { files: this.files });
-      this.problems = result.warnings.map((w) => ({ script: w.script ?? 0, line: w.line, col: w.col, msg: w.message, kind: 'warn' as const }));
+      this.problems = result.warnings.map((w) => ({ script: w.script ?? 0, line: w.line, col: w.col, msg: w.message, kind: 'warn' as const, inFile: w.inFile }));
     } catch (e) {
       if (!(e instanceof UBError)) { console.error(e); this.problems = [{ script: this.cur, line: 1, col: 1, msg: 'The compiler hit a problem: ' + (e as Error).message, kind: 'err' }]; }
-      else this.problems = [{ script: e.script ?? 0, line: e.line, col: e.col, msg: e.message, kind: 'err' }];
+      else this.problems = [{ script: e.script ?? 0, line: e.line, col: e.col, msg: e.message, kind: 'err', inFile: e.inFile }];
     }
     if (result) this.lastGood = result;
     this.paint();
+    this.asmMarks();
     this.drawList();
     this.showProblems(result);
     this.updateMem(result);
@@ -1245,13 +1393,13 @@ export class UBEditor {
       return;
     }
     for (const p of this.problems) {
-      const where = this.isProject ? `${this.proj.scripts[p.script]?.name}, line ${p.line}` : `Line ${p.line}`;
-      el.append(h('div', { class: p.kind, title: p.msg, onClick: () => { if (p.script !== this.cur) this.show(p.script, false); this.goTo(p.line, p.col); } },
-        `${p.kind === 'err' ? '✖' : '⚠'} ${where}: ${p.msg}`));
+      el.append(h('div', { class: p.kind, title: p.msg, onClick: () => this.jumpTo(p) },
+        `${p.kind === 'err' ? '✖' : '⚠'} ${p.inFile ? p.msg : `${this.where(p)}: ${p.msg}`}`));
     }
   }
 
   private goTo(line: number, col: number): void {
+    this.closeAsm();
     const lines = this.ta.value.split('\n');
     let pos = 0;
     for (let i = 0; i < line - 1 && i < lines.length; i++) pos += lines[i].length + 1;
@@ -1269,16 +1417,24 @@ export class UBEditor {
   /** Read the files the program includes (fresh when `force`, e.g. before running: they may have been edited). */
   private async loadIncludes(force: boolean): Promise<void> {
     let changed = false;
-    for (const p of includedFiles(this.allText())) {
-      if (!force && (this.files.has(p) || this.tried.has(p))) continue;
-      this.tried.add(p);
-      const data = await this.readInclude(p);
-      if (data) { this.files.set(p, data); changed = true; } else if (this.files.delete(p)) changed = true;
+    // an assembler file can name more files: go round until there are no new ones
+    const done = new Set<string>();
+    for (let more = true; more;) {
+      more = false;
+      for (const { path: p } of neededFiles(this.allText(), this.files)) {
+        if (done.has(p) || (!force && (this.files.has(p) || this.tried.has(p)))) continue;
+        done.add(p); more = true;
+        this.tried.add(p);
+        const data = await this.readInclude(p);
+        if (data) { this.files.set(p, data); changed = true; } else if (this.files.delete(p)) changed = true;
+      }
     }
     if (changed && !force) this.check(); else this.drawList(); // a missing file shows in the list
   }
 
   private async readInclude(p: string): Promise<Uint8Array | null> {
+    const draft = this.drafts.get(p);
+    if (draft !== undefined) return new TextEncoder().encode(draft);
     const s = this.app.settings.ub;
     const name = p.split(/[\\/]/).pop()!;
     const absolute = /^([a-z]:)?[\\/]/i.test(p);
@@ -1292,6 +1448,7 @@ export class UBEditor {
   /** Compile and start the program. Returns what was started, or the mistake that stopped it. */
   async run(): Promise<{ result?: ProjectResult; problem?: Problem }> {
     clearTimeout(this.checkTimer);
+    await this.saveDrafts();
     await this.loadIncludes(true);
     const r = this.check();
     const err = this.problems.find((p) => p.kind === 'err');
@@ -1408,7 +1565,7 @@ export class UBEditor {
 
   private where(p: Problem): string { return this.isProject ? `${this.proj.scripts[p.script]?.name}, line ${p.line}` : `Line ${p.line}`; }
 
-  private jumpTo(p: Problem): void { if (p.script !== this.cur) this.show(p.script, false); this.goTo(p.line, p.col); }
+  private jumpTo(p: Problem): void { if (p.inFile) { void this.openAsm(p.inFile.file, p.inFile); return; } if (p.script !== this.cur) this.show(p.script, false); this.goTo(p.line, p.col); }
 
   private baseName(): string {
     const p = this.app.settings.ub.path;
@@ -1637,14 +1794,14 @@ export class UBEditor {
   }
 
   /** Everything needed to put the editor back as it was. */
-  mcpSnapshot(): { proj: Project; isProject: boolean; path: string; saved: string } {
+  mcpSnapshot(): { proj: Project; isProject: boolean; path: string; saved: string; drafts: ReadonlyMap<string, string> } {
     this.flush();
     const s = this.app.settings.ub;
-    return { proj: { ...this.proj, scripts: this.proj.scripts.map((x) => ({ ...x })), todo: copyTodo(this.proj.todo ?? emptyTodo()) }, isProject: this.isProject, path: s.path, saved: s.saved };
+    return { proj: { ...this.proj, scripts: this.proj.scripts.map((x) => ({ ...x })), todo: copyTodo(this.proj.todo ?? emptyTodo()) }, isProject: this.isProject, path: s.path, saved: s.saved, drafts: new Map(this.drafts) };
   }
 
-  async mcpRestore(x: { proj: Project; isProject: boolean; path: string; saved: string }): Promise<void> {
-    await this.replace(x.proj, x.isProject, x.path, 'the program from before', x.saved, false);
+  async mcpRestore(x: { proj: Project; isProject: boolean; path: string; saved: string; drafts: ReadonlyMap<string, string> }): Promise<void> {
+    await this.replace(x.proj, x.isProject, x.path, 'the program from before', x.saved, false, x.drafts);
   }
 
   /** Put a program or project in the editor (the caller has checked for unsaved work). */
@@ -1659,9 +1816,14 @@ export class UBEditor {
     this.flush();
     const proj = given?.proj ?? this.proj, project = given ? given.project : this.isProject;
     const files = new Map<string, Uint8Array>(), missing: string[] = [];
-    for (const p of includedFiles(proj.scripts.map((x) => x.text).join('\n'))) {
-      const d = this.files.get(p) ?? await this.readInclude(p);
-      if (d) files.set(p, d); else missing.push(p);
+    for (let more = true; more;) {
+      more = false;
+      for (const { path: p } of neededFiles(proj.scripts.map((x) => x.text).join('\n'), files)) {
+        if (files.has(p) || missing.includes(p)) continue;
+        more = true;
+        const d = this.files.get(p) ?? await this.readInclude(p);
+        if (d) files.set(p, d); else missing.push(p);
+      }
     }
     try {
       const r = compileProject(proj, { files });
@@ -1694,7 +1856,7 @@ export class UBEditor {
       const back = h('div', { class: 'modal-back' },
         h('div', { class: 'modal notice' },
           h('div', { class: 'modal-head' }, h('h2', {}, 'Unsaved changes'), btn('', { icon: 'close', cls: 'icon small', onClick: () => close(false) })),
-          h('div', { class: 'modal-page' }, h('p', {}, s.path ? `${s.path.split(/[\\/]/).pop()} has changes that aren't saved.` : `${what} isn't saved in a file yet.`)),
+          h('div', { class: 'modal-page' }, h('p', {}, this.drafts.size && !this.dirty ? `${[...this.drafts.keys()].map((p) => p.split('/').pop()).join(', ')} has changes that aren't saved.` : s.path ? `${s.path.split(/[\\/]/).pop()} has changes that aren't saved.` : `${what} isn't saved in a file yet.`)),
           h('div', { class: 'modal-foot' },
             cancel,
             btn('Save first', { onClick: async () => { back.remove(); resolve(await this.save(false)); } }),
@@ -1706,12 +1868,14 @@ export class UBEditor {
   }
 
   /** Edit something else: a program (one script) or a project. `saved` is the file's text when it came from one. */
-  private async replace(p: Project, project: boolean, path: string, what: string, saved = '', ask = true): Promise<boolean> {
+  private async replace(p: Project, project: boolean, path: string, what: string, saved = '', ask = true, drafts: ReadonlyMap<string, string> = new Map()): Promise<boolean> {
     if (ask && !(await this.okToDiscard())) return false;
     const s = this.app.settings.ub;
     s.path = path;
     s.saved = saved;
     this.files.clear(); this.tried.clear();
+    this.drafts = new Map(drafts);
+    this.closeAsm();
     this.isProject = project;
     this.proj = p;
     // a project opens at its start script
@@ -1794,6 +1958,7 @@ export class UBEditor {
     }
     s.saved = text;
     this.remember(s.path);
+    if (!(await this.saveDrafts())) return false;
     this.paint();
     toast(`Saved ${s.path.split(/[\\/]/).pop()}`, false, 1500);
     return true;

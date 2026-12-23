@@ -21,6 +21,11 @@ declare module '*.bin' {
   export default data;
 }
 
+declare module '*.asm' {
+  const data: Uint8Array;
+  export default data;
+}
+
 declare module '*.wav' {
   const data: Uint8Array;
   export default data;

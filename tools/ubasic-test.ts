@@ -9,7 +9,8 @@ import { C64, type MachineConfig } from '../src/core/c64';
 import { D64 } from '../src/core/d64';
 import { attachMedia } from '../src/core/loaders';
 import { compile } from '../src/core/ubasic/codegen';
-import { UBError, includedFiles } from '../src/core/ubasic/parser';
+import { neededFiles } from '../src/core/ubasic/asmfile';
+import { UBError } from '../src/core/ubasic/parser';
 import { noteFreq } from '../src/core/ubasic/sound-rt';
 import { decodeSample, sampleDivider } from '../src/core/ubasic/ultimate-rt';
 import { CATALOGUE, entryFor, expandSnippet } from '../src/core/ubasic/catalogue';
@@ -43,6 +44,13 @@ function screen(c: C64): string {
 }
 
 /** Compile and run for `frames` frames (after the autostart). */
+/** the files an example includes, and the ones its assembler files name */
+function filesOf(text: string, dir: string): Map<string, Uint8Array> {
+  const files = new Map<string, Uint8Array>();
+  for (let n = -1; n !== files.size;) { n = files.size; for (const { path } of neededFiles(text, files)) if (!files.has(path)) files.set(path, new Uint8Array(readFileSync(join(dir, path)))); }
+  return files;
+}
+
 function run(src: string, frames = 60, keys?: string): C64 {
   const r = compile(src);
   const c = new C64();
@@ -106,7 +114,7 @@ end define
 // ------------------------------------------------------------- parts
 // Each part below is on its own. With no --part, this program starts itself once for each part,
 // several side by side, and shows what they say in order.
-const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42'];
+const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files'];
 const EX_PARTS = 14;
 const arg = process.argv.indexOf('--part') < 0 ? '' : process.argv[process.argv.indexOf('--part') + 1];
 const EX_PART = /^examples#\d+$/.test(arg) ? +arg.split('#')[1] : -1;
@@ -593,7 +601,7 @@ if (part('examples as source')) {
   let n = 0;
   for (const f of readdirSync(dir).filter((x) => /\.ubp?$/.test(x)).sort()) {
     const text = readFileSync(join(dir, f), 'utf8');
-    const files = new Map(includedFiles(text).map((p) => [p, new Uint8Array(readFileSync(join(dir, p)))] as [string, Uint8Array]));
+    const files = filesOf(text, dir);
     one(f, text, files); n++;
   }
   one('code at $C000', 'code at $C000\nborder C_RED\nprint "HI"', new Map()); n++;
@@ -612,7 +620,7 @@ if (part('examples')) {
   for (const f of list.filter((_, i) => EX_PART < 0 || i % EX_PARTS === EX_PART)) {
     try {
       const text = readFileSync(join(dir, f), 'utf8');
-      const files = new Map(includedFiles(text).map((p) => [p, new Uint8Array(readFileSync(join(dir, p)))] as [string, Uint8Array]));
+      const files = filesOf(text, dir);
       const runIt = (devMachine: boolean) => {
         const r = compile(text, { files, devMachine });
         const c = new C64();
@@ -903,7 +911,7 @@ if (part('stage 4: the command catalogue')) {
   const bad: string[] = [];
   for (const en of CATALOGUE) {
     if (!en.example) continue;
-    const exFiles = new Map(includedFiles(en.example).map((p) => [p, new Uint8Array(readFileSync(join('examples/emul8r-basic', p)))] as [string, Uint8Array]));
+    const exFiles = filesOf(en.example, 'examples/emul8r-basic');
     try { compile(en.example, { files: exFiles }); } catch (e) { bad.push(`${en.name}: ${e instanceof UBError ? e.message : String(e)}`); }
   }
   check(`every example in the command catalogue compiles (${CATALOGUE.filter((x) => x.example).length} examples)`, bad.length === 0, bad.join('\n'));
@@ -2151,6 +2159,43 @@ if (part('fixes and additions of 0.4.42')) {
   compileError('a range the wrong way round', 'select 3\ncase 9 to 5\nprint 1\nend select', /case 5 to 9/);
   compileError('read in a raster procedure', 'on raster 100 call p\ndata 1\nprocedure p\nread a\nend procedure', /can't read data/);
 }
+}
+
+if (part('assembler files')) {
+  const enc = (t: string) => new TextEncoder().encode(t);
+  const files = new Map([['a.asm', enc('* = $C000\nadd: clc\n adc total\n sta total\n txa\n adc total+1\n sta total+1\n rts\nshow: jmp say\nplay: sta $c100\n stx $c101\n sty $c102\n rts')],
+    ['b.asm', enc('hello: ldx #0\n- lda text,x\n beq +\n jsr $ffd2\n inx\n bne -\n+ inc list+2\n jmp show\ntext: .null "FROM A FILE"\nzp: lda #7\n sta $fb\n sta $57\n rts')]]);
+  const c = boot(`cls
+    dim list(3)
+    total = 1000
+    include asm "a.asm"
+    include asm "b.asm"
+    add 500
+    hello
+    print "T"; total; "L"; list(1)
+    call play(1, 2, 3)
+    print peek($c100); peek($c101); peek($c102)
+    asm
+        lda #5
+        ldx #0
+        jsr add
+    end asm
+    print "N"; total; "A"; address of add
+    on raster 100 call r
+    n = 0
+    for i = 1 to 400
+      n = n + i * 2 - i
+    next
+    print "SUM"; n
+    procedure say
+      print "/BASIC"
+    end procedure
+    procedure r
+      zp
+    end procedure`, files);
+  frames(c, 120);
+  const s = screen(c);
+  for (const want of ['FROM A FILE/BASIC', 'T1500L1', '123', 'N1505A-16384', `SUM${(80200 << 16) >> 16}`]) check(`assembler files: ${want}`, s.includes(want), s);
 }
 
 console.log(failures ? `${failures} test(s) failed in "${arg}"` : `ok: ${arg}`);
