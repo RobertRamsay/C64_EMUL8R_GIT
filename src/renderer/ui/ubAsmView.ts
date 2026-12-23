@@ -201,12 +201,17 @@ export class AsmView {
     if (!(t ? document.execCommand('insertText', false, t) : document.execCommand('delete'))) { this.ta.setRangeText(t, this.ta.selectionStart, this.ta.selectionEnd, 'end'); this.ta.dispatchEvent(new Event('input')); }
   }
 
-  /** Change the lines the selection is on. */
-  private eachLine(f: (l: string) => string): void {
-    const ta = this.ta, v = ta.value, a = v.lastIndexOf('\n', ta.selectionStart - 1) + 1;
+  /** The whole lines the selection (or the cursor) is on: where they start and end. */
+  private linesAt(): [number, number] {
+    const ta = this.ta, v = ta.value;
     let b = ta.selectionEnd;
     if (b > ta.selectionStart && v[b - 1] === '\n') b--;
-    const end = v.indexOf('\n', b) < 0 ? v.length : v.indexOf('\n', b), now = v.slice(a, end).split('\n').map(f).join('\n');
+    return [v.lastIndexOf('\n', ta.selectionStart - 1) + 1, v.indexOf('\n', b) < 0 ? v.length : v.indexOf('\n', b)];
+  }
+
+  /** Change the lines the selection is on. */
+  private eachLine(f: (l: string) => string): void {
+    const ta = this.ta, v = ta.value, [a, end] = this.linesAt(), now = v.slice(a, end).split('\n').map(f).join('\n');
     if (now === v.slice(a, end)) return;
     ta.setSelectionRange(a, end);
     this.insert(now);
@@ -222,7 +227,7 @@ export class AsmView {
     if (ctrl && e.code === 'KeyS') { e.preventDefault(); this.host.save(); return; }
     if (ctrl && (e.key === '/' || e.code === 'Slash')) {
       e.preventDefault();
-      const sel = this.ta.value.slice(this.ta.value.lastIndexOf('\n', this.ta.selectionStart - 1) + 1, Math.max(this.ta.selectionEnd, this.ta.selectionStart + 1)).split('\n');
+      const sel = this.ta.value.slice(...this.linesAt()).split('\n');
       const off = sel.every((l) => !l.trim() || /^\s*\/\//.test(l));
       this.eachLine((l) => (off ? l.replace(/^(\s*)\/\/ ?/, '$1') : l.trim() ? '// ' + l : l));
       return;
