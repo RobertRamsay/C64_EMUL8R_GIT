@@ -65,6 +65,7 @@ if (T && !(window as unknown as { host?: HostApi }).host) {
     closeWindow: () => invoke('close_window'),
     pathForFile: (f: File) => dropPaths.get(f) ?? '',
     onLaunchArgs: (cb) => { void T.event.listen('launch-args', (e) => cb(e.payload)); },
+    onClosing: (cb: () => void) => { void T.event.listen('app-closing', cb); },
     binmonListen: (address: string) => invoke('binmon_listen', { address }),
     binmonSend: (conn: number, data: Uint8Array) => invoke('binmon_send', data, { headers: { 'x-conn': String(conn) } }),
     c64uRequest: async (r) => {

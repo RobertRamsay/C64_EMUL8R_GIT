@@ -56,6 +56,8 @@ export interface Settings {
     keysets: { A: KeySet; B: KeySet };
     gamepad: GamepadMap;
     autofireHz: number;
+    /** devices whose fire button is held down by autofire */
+    autofire: DeviceId[];
   };
   /** device: address of a real C64 Ultimate for "Send to C64 Ultimate" (blank = not set), password: its network password */
   /** needPrompt: what happens when a program touches Ultimate hardware that is off (ask = pop-up, auto = switch on, badge = status bar only) */
@@ -83,6 +85,7 @@ export const DEFAULT_SETTINGS: Settings = {
     },
     gamepad: { fire: [0, 2], up: [1], autofire: [3], button2: [4], deadzone: 0.35, keys: [{ button: 9, key: 'RUNSTOP' }, { button: 8, key: 'SPACE' }, { button: 5, key: 'F1' }] },
     autofireHz: 8,
+    autofire: [],
   },
   ultimate: { browseDir: '', device: '', password: '', needPrompt: 'ask' },
   ub: { open: false, width: 520, text: '', path: '', saved: '', mc: true, scripts: [], start: 0, cur: 0, project: '', recent: [], addFiles: 'ask', todo: { items: [], groups: [] }, todoOpen: false, asmDrafts: [], tabs: [], tab: '', breaks: [] },

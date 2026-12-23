@@ -153,6 +153,8 @@ export class App {
     }
     this.handleLaunch(await window.host.args());
     window.host.onLaunchArgs((a) => this.handleLaunch(a));
+    // the title bar's X, Alt+F4: save first, as our own close button does
+    window.host.onClosing(() => void this.closeApp());
     this.engineNotice();
   }
 
@@ -263,12 +265,18 @@ export class App {
     return hex;
   }
 
+  private shownModel: unknown = null;
+  /** A loaded state can be from the other video standard: fit the picture to it. */
+  private syncVideoModel(): void { if (this.shownModel !== this.c64.vic.model) this.applyVideoSettings(); }
+
   applyVideoSettings(): void {
     const s = this.settings.video;
     this.video.setPalette(this.screenPaletteHex());
     this.video.scale = s.scale;
     this.video.blend = s.blend;
     const m = this.c64.vic.model;
+    this.shownModel = m;
+    this.video.pixelAspect = m.name === 'NTSC' ? 0.75 : 0.936;
     this.video.setGeometry(s.border, m.visibleLines, m.firstVisibleLine);
     document.getElementById('screen')!.classList.toggle('smooth', s.smoothing);
     document.getElementById('screen-wrap')!.style.setProperty('--scan', String(s.scanlines / 100));
@@ -1041,6 +1049,7 @@ export class App {
       toast((autostart ? (debugStart ? `Debug start (${direct === 'auto' ? 'auto' : '$' + hex4(direct)}, nothing typed) ` : 'Autostarting ') : 'Attached ') + desc);
       window.host.setTitle(`C64EMUL8R — ${name}`);
       document.getElementById('screen-wrap')!.focus();
+      if (kind === 'crt' && this.c64.cart && !this.c64.cart.supported) toast(`${name} is a ${this.c64.cart.typeName} cartridge, a type C64EMUL8R doesn't emulate yet: it probably won't run properly`, true, 8000);
       if (autostart) run?.started?.();
     } catch (e) {
       toast((e as Error).message, true, 4000);
@@ -1224,9 +1233,12 @@ export class App {
     void this.flushDisk();
   }
 
+  /** disk writes, one after another; closing the app waits for the last one */
+  private diskWrites: Promise<void> = Promise.resolve();
+
   /** Writes a changed disk back to its .d64 file now. */
   async flushDisk(): Promise<void> {
-    if (!this.diskChanged()) return;
+    if (!this.diskChanged()) return this.diskWrites;
     const img = this.c64.currentDiskImage();
     this.clearDiskChanged();
     if (!img) return;
@@ -1235,8 +1247,22 @@ export class App {
       this.diskHintShown = true;
       return;
     }
-    try { await window.host.writeFile(this.diskPath, img); }
-    catch (e) { toast('Could not write ' + this.diskPath + ': ' + (e as Error).message, true, 6000); }
+    const path = this.diskPath;
+    return (this.diskWrites = this.diskWrites.then(() => this.writeDisk(path, img)));
+  }
+
+  private async writeDisk(path: string, img: Uint8Array): Promise<void> {
+    for (let tries = 1; ; tries++) {
+      try { await window.host.writeFile(path, img); return; }
+      catch (e) {
+        // a virus scanner or cloud folder can hold the file for a moment
+        if (tries < 3) { await new Promise((r) => setTimeout(r, 400)); continue; }
+        // read-only or gone: carry on in memory, and say so
+        if (this.diskPath === path) { this.diskPath = null; this.diskHintShown = true; }
+        toast(`Could not write ${path}: ${(e as Error)?.message ?? e}. What the C64 saved is only in memory: use "Save disk image as…" to keep it`, true, 12000);
+        return;
+      }
+    }
   }
 
   /** A new disk went in: remember the .d64 it came from, if any. */
@@ -1840,6 +1866,7 @@ export class App {
     this.c64.loadState(s);
     this.beamHist = [];
     this.mediaLabel = s.media?.label ?? this.mediaLabel;
+    this.syncVideoModel();
     this.video.draw(this.c64.vic.framebuffer);
     this.debugger.refresh(true);
     this.updateStatus();
@@ -1874,6 +1901,7 @@ export class App {
     if (!s) { toast('Nothing to rewind', true, 1200); return; }
     this.c64.loadState(s);
     this.beamHist = [];
+    this.syncVideoModel();
     this.video.draw(this.c64.vic.framebuffer);
     if (!this.running) this.debugger.refresh(true);
   }

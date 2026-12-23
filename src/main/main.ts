@@ -75,6 +75,7 @@ app.on('second-instance', (_e, argv) => {
   win.webContents.send('launch-args', args);
 });
 
+let closing = false;
 function createWindow(): void {
   win = new BrowserWindow({
     width: 1400, height: 900, minWidth: 800, minHeight: 600,
@@ -92,6 +93,15 @@ function createWindow(): void {
   Menu.setApplicationMenu(process.platform === 'darwin'
     ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
     : null);
+  // the page saves settings and a changed disk before the window goes; a second close, or 5 s, closes it anyway
+  win.on('close', (e) => {
+    if (closing || !win || process.env.C64EMUL8R_CAPTURE || win.webContents.isLoading()) return;
+    e.preventDefault();
+    closing = true;
+    win.webContents.send('app-closing');
+    setTimeout(() => win?.destroy(), 5000);
+  });
+  win.on('closed', () => { win = null; });
   win.loadFile(join(__dirname, '..', 'renderer', 'index.html'));
   win.webContents.on('before-input-event', (_e, input) => {
     if (input.type === 'keyDown' && input.key === 'F12' && input.control && input.shift) win?.webContents.toggleDevTools();
@@ -296,15 +306,22 @@ ipcMain.handle('app:args', () => cliArgs());
 ipcMain.handle('settings:load', async () => {
   try { return JSON.parse(await fs.readFile(settingsFile(), 'utf8')); } catch { return null; }
 });
+let settingsWrites: Promise<void> = Promise.resolve();
 ipcMain.handle('settings:save', async (_e, s: unknown) => {
-  await fs.mkdir(dirname(settingsFile()), { recursive: true });
-  await fs.writeFile(settingsFile(), JSON.stringify(s, null, 2));
+  const text = JSON.stringify(s, null, 2), file = settingsFile();
+  // one at a time, through a second file: a crash halfway must not lose every setting
+  settingsWrites = settingsWrites.catch(() => {}).then(async () => {
+    await fs.mkdir(dirname(file), { recursive: true });
+    await fs.writeFile(file + '.new', text);
+    await fs.rename(file + '.new', file).catch(() => fs.writeFile(file, text));
+  });
+  await settingsWrites;
 });
 
 ipcMain.handle('win:fullscreen', () => { if (win) win.setFullScreen(!win.isFullScreen()); });
 ipcMain.handle('win:set-fullscreen', (_e, on: boolean) => { const was = !!win?.isFullScreen(); if (win && was !== !!on) win.setFullScreen(!!on); return was; });
 ipcMain.handle('win:title', (_e, t: string) => { win?.setTitle(t); });
-ipcMain.handle('win:close', () => { win?.close(); });
+ipcMain.handle('win:close', () => { closing = true; win?.close(); });
 
 // ---------------------------------------------------------------- binary monitor
 // TCP side of the VICE binary monitor: bytes are relayed to the renderer, which

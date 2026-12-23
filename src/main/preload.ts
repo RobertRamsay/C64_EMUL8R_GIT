@@ -61,6 +61,8 @@ const api = {
   /** command line of a second launch (single instance) */
   onLaunchArgs: (cb: (a: { file?: string; reu?: number; reuImage?: string; sid2?: number; ultimateAudio?: boolean; warp?: boolean; attachOnly?: boolean; binmon?: boolean; binmonAddress?: string; debugStart?: boolean; entry?: number }) => void) =>
     ipcRenderer.on('launch-args', (_e, a) => cb(a)),
+  /** the window is about to close: save, then closeWindow() */
+  onClosing: (cb: () => void) => { ipcRenderer.on('app-closing', () => cb()); },
 };
 
 contextBridge.exposeInMainWorld('host', api);

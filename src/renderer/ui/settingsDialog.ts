@@ -190,7 +190,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
           }));
         }
         const auto = h('div', { style: 'margin-top:6px' });
-        for (const d of inp.ports[p]) auto.append(checkbox(app.input.autofireDev.has(d), `Autofire on ${DEVICE_NAMES[d]}`, (x) => { if (x) app.input.autofireDev.add(d); else app.input.autofireDev.delete(d); }));
+        for (const d of inp.ports[p]) auto.append(checkbox(inp.autofire.includes(d), `Autofire on ${DEVICE_NAMES[d]}`, (x) => { inp.autofire = inp.autofire.filter((q) => q !== d); if (x) inp.autofire.push(d); app.persist(); }));
         portCards.append(h('div', { class: 'port-card' },
           h('h4', {}, `Control port ${p}`, h('span', { class: 'tb-spacer' }), h('div', { class: 'joyviz' }, ...cells)),
           h('div', { class: 'hint' }, p === 2 ? 'Most games use port 2.' : 'Used by some games and for 2-player modes.'),

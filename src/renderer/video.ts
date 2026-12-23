@@ -66,6 +66,8 @@ export class Video {
   palette = new Uint32Array(16);
   crop: Crop = { x: 0, y: 0, w: SCREEN_W, h: 272 };
   scale = 0; // 0 = fit
+  /** width / height of a C64 pixel on a TV: PAL 0.936, NTSC 0.75 (its 200 lines fill more of the screen) */
+  pixelAspect = 0.936;
   blend: BlendMode = 'none';
   /** device pixels per C64 pixel used for blending (1 = blending inactive) */
   factor = 1;
@@ -116,8 +118,7 @@ export class Video {
     const pane = this.wrap.parentElement!;
     const pad = this.fill ? 0 : 24;
     const availW = pane.clientWidth - pad, availH = pane.clientHeight - pad;
-    const aspect = 0.936; // PAL pixel aspect ratio (pixels are slightly narrower than tall)
-    const w = this.crop.w * aspect, h = this.crop.h;
+    const w = this.crop.w * this.pixelAspect, h = this.crop.h;
     const fit = this.scale === 0 || this.fill;
     let s = fit ? Math.min(availW / w, availH / h) : this.scale;
     if (fit && s >= 1) s = Math.max(1, s);

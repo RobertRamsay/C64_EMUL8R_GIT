@@ -129,4 +129,5 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 
 ## Known limitations / next steps
 - The SID filter is our own cycle-clocked model rather than a reSID-accurate one.
-- Not implemented yet: 1541 shift register, VIA2 pulse counting, a non-1541 drive (1571/1581), paddles.
+- Not implemented yet: 1541 shift register, VIA2 pulse counting, a non-1541 drive (1571/1581).
+- Cartridges that save to themselves (EasyFlash flash writes, the GMod2 EEPROM) can't save yet. Freezer cartridges (Action Replay, Final Cartridge III) and other types not listed under Media aren't emulated; opening one says so.

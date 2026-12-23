@@ -23,7 +23,7 @@ import { PALETTES, parseVpl } from '../src/core/palettes';
 import { toVpl } from '../src/renderer/ui/paletteEditor';
 import { engineInfo, chromiumYear } from '../src/renderer/perf';
 import { Cartridge } from '../src/core/cartridge';
-import { InputManager } from '../src/renderer/input';
+import { InputManager, hatDirs } from '../src/renderer/input';
 import { DEFAULT_SETTINGS } from '../src/renderer/settings';
 import { mergePads } from '../src/renderer/nativePads';
 import { isMovedOnly, findActors } from '../src/core/framediff';
@@ -767,8 +767,37 @@ if (roms.dos1541) {
     pad.buttons[0].pressed = true; const s2 = state();
     pad.buttons[4].pressed = pad.buttons[0].pressed = false; im.keyDown(key); const s3 = state();
     im.keyUp(key); const s4 = state();
+    // a stick with no standard layout has its D-pad on axis 9; at rest that's 9/7, or 0 before the first report
+    const p = pad as any; p.mapping = ''; p.axes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 3 / 7]; const h1 = state();
+    p.axes[9] = 9 / 7; const h2 = state(); p.axes[9] = 0; const h3 = state();
+    p.mapping = 'standard'; p.axes[9] = -1; const h4 = state(); p.axes = [0, 0];
+    check('hat switch D-pad on a non-standard stick', h1 === '0,6,0,0' && [h2, h3, h4].every((h) => h === s0) && [0, 1, 2, 3, 4, 5, 6, 7].map((n) => hatDirs(n * 2 / 7 - 1)).join() === '1,9,8,10,2,6,4,5', [h1, h2, h3, h4].join(' | '));
+    st.input.autofire = ['gamepad0']; let fired = 0; for (let i = 0; i < 24; i++) { im.poll(); if (c.joy2 & 16) fired++; } st.input.autofire = [];
+    check('autofire from the settings', fired > 4 && fired < 20, String(fired));
+    // German keyboard: AltGr+Q arrives as left Ctrl, right Alt, '@'; the C64 must get @ alone, and a real Ctrl still counts
+    const ev = (code: string, k: string, altGr: boolean) => ({ code, key: k, preventDefault() {}, getModifierState: (m: string) => altGr && m === 'AltGraph' }) as unknown as KeyboardEvent;
+    im.keyDown(ev('ControlLeft', 'Control', false)); const ctrl = [...c.keyboard.matrix].join();
+    im.keyDown(ev('AltRight', 'AltGraph', true)); im.keyDown(ev('KeyQ', '@', true)); const at = [...c.keyboard.matrix].join();
+    im.releaseAll();
+    check('AltGr characters do not hold CTRL', ctrl === '0,0,0,0,0,0,0,4' && at === '0,0,0,0,0,64,0,0', `${ctrl} | ${at}`);
     check('second fire button: pad button and keyset key', s0 === '0,0,0,0' && s1 === '0,0,0,1' && s2 === '0,16,0,1' && s3 === '0,0,1,0' && s4 === s0, [s0, s1, s2, s3, s4].join(' | '));
   } finally { if (oldNav) Object.defineProperty(globalThis, 'navigator', oldNav); else delete (globalThis as any).navigator; }
+}
+
+// ---- a breakpoint set after a snapshot was taken still stops once the snapshot is loaded
+{
+  const b = new C64(); b.loadRoms(roms); b.hardReset(); for (let i = 0; i < 150; i++) b.runFrame();
+  b.ram.set([0x78, 0xea, 0x4c, 0x01, 0x10], 0x1000);
+  const s = deserializeState(serializeState(b.saveState()));
+  b.addBreakpoint('exec', 0x1001);
+  b.loadState(s); b.cpu.pc = 0x1000;
+  let r: any = null;
+  for (let i = 0; i < 5 && !r; i++) r = b.runFrame();
+  check('breakpoints survive loading a snapshot', r?.kind === 'breakpoint' && r.addr === 0x1001, JSON.stringify(r));
+}
+{
+  const t = (n: number) => { const x = new Cartridge(); x.hwType = n; return x.supported; };
+  check('cartridge types that are not emulated are known', t(0) && t(32) && t(60) && !t(1) && !t(3) && !t(86));
 }
 
 // ---- EasyFlash bank decoding: 1 MB wraps at 64 banks, bigger images use 128 / 256 (2 / 4 MB, as on the Ultimate)

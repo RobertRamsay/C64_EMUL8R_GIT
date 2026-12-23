@@ -8,6 +8,9 @@ export const CART_NAMES: Record<number, string> = {
   19: 'Magic Desk / Domark / HES', 32: 'EasyFlash', 51: 'MACH 5', 60: 'GMod2',
 };
 
+/** Types whose bank switching is emulated; any other starts as a plain ROM and mostly won't run. */
+const SUPPORTED = new Set([0, 5, 7, 8, 10, 15, 17, 19, 32, 60]);
+
 export class Cartridge {
   name = '';
   hwType = 0;
@@ -68,6 +71,7 @@ export class Cartridge {
     return c;
   }
 
+  get supported(): boolean { return SUPPORTED.has(this.hwType); }
   get typeName(): string { return CART_NAMES[this.hwType] ?? `Type ${this.hwType}`; }
 
   reset(): void {

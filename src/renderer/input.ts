@@ -7,6 +7,18 @@ import type { DeviceId, JoyDir, Settings } from './settings';
 
 const BIT: Record<JoyDir, number> = { up: 1, down: 2, left: 4, right: 8, fire: 16, fire2: 16, button2: 32 };
 
+/**
+ * A hat switch on axis 9: how Chromium reports the D-pad of a stick it has no standard layout for
+ * (many retro USB joysticks). Eight steps of 2/7 from -1 (up) clockwise to 1 (up-left); at rest the
+ * value is outside that range, or 0 before the first report, so only values on a step count.
+ */
+const HAT_DIRS = [1, 1 | 8, 8, 2 | 8, 2, 2 | 4, 4, 1 | 4];
+export function hatDirs(v: number | undefined): number {
+  if (v === undefined) return 0;
+  const step = (v + 1) * 3.5, n = Math.round(step);
+  return n >= 0 && n < 8 && Math.abs(step - n) < 0.1 ? HAT_DIRS[n] : 0;
+}
+
 export class InputManager {
   /** physical keys currently down (by code) and the mapping used */
   private down = new Map<string, KeyMapping | 'joy'>();
@@ -17,7 +29,6 @@ export class InputManager {
   private prevButtons: boolean[][] = [];
   /** joystick state from devices (bits) */
   devState = new Map<DeviceId, number>();
-  autofireDev = new Set<DeviceId>();
   private frame = 0;
   enabled = true;
   /** temporarily ignore keyset joysticks, so their keys type into the C64 again (not saved) */
@@ -94,6 +105,8 @@ export class InputManager {
     }
     if (!this.enabled) return false;
     if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') this.physShift = true;
+    // Windows sends AltGr as left Ctrl + right Alt: that Ctrl isn't the C64's CTRL (AltGr+Q = @ on a German keyboard)
+    if ((e.key === 'AltGraph' || e.getModifierState?.('AltGraph')) && this.down.get('ControlLeft') !== 'joy' && this.down.delete('ControlLeft')) this.updateMatrix();
     if (this.down.has(e.code)) { e.preventDefault(); return true; } // auto-repeat
     const js = this.keysetFor(e.code);
     if (js) {
@@ -206,6 +219,7 @@ export class InputManager {
       if (ay > gp.deadzone || b(13)) v |= 2;
       if (ax < -gp.deadzone || b(14)) v |= 4;
       if (ax > gp.deadzone || b(15)) v |= 8;
+      if (p.mapping !== 'standard') v |= hatDirs(p.axes[9]);
       if (gp.fire.some(b)) v |= 16;
       if (gp.up.some(b)) v |= 1;
       if (gp.button2.some(b)) v |= BIT.button2;
@@ -230,7 +244,7 @@ export class InputManager {
       let v = 0;
       for (const d of ports[p]) {
         v |= this.devState.get(d) ?? 0;
-        if (this.autofireDev.has(d) && this.autofirePhase()) v |= 16;
+        if (this.settings.input.autofire.includes(d) && this.autofirePhase()) v |= 16;
       }
       if (this.mousePortOverride === p && !ports[p].includes('mouse')) v |= this.devState.get('mouse') ?? 0;
       return v;
