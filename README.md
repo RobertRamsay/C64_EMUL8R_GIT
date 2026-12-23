@@ -111,6 +111,7 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 - VICE binary monitor protocol over TCP for IDE debuggers (`-binarymonitor`)
 - The disassembly **Labels** menu imports VICE and Kick Assembler symbols, remembers a file to load at startup, or loads matching sidecars automatically (for example `demo.lbl` beside `demo.prg`).
 - Viewers for VIC state, sprites, and graphics (charset, screen, bitmap and sprites at any address). **Sprites** > **Screen outlines** shows boxes from the last traced frame. Move over the picture to show the boxes crossing that raster line and a list of those sprites (X, Y, data address), including multiplexed positions.
+- **Graphics** > **Draw**: draw straight into the charset, text screen or bitmap a running program shows, with a pen on each mouse button. **Undo**, **Redo**, and **Revert all**, which puts back every byte you drew over (bytes the program has rewritten since are left alone). A rewind or a quick load takes the history back too; a reset, another program or an opened snapshot starts it afresh. `npm test` covers the drawing; `node tools/pixedit-ui-test.cjs` tries it in the app.
 - SID voice scopes with mute, CIA timers and ports, and 1541 CPU/VIA/head state with drive breakpoints
 
 **Input**

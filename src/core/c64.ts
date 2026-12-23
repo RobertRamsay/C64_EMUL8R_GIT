@@ -90,7 +90,17 @@ export interface Breakpoint {
   log?: () => void;
 }
 
+/** For a tool that remembers bytes of RAM (drawing in the debugger): when they are no longer what it knew. */
+export interface MemoryWatcher {
+  onReset(): void;
+  onStateSaved(state: object): void;
+  onStateLoaded(state: object): void;
+  /** a file was put straight into RAM, not by the CPU */
+  onRamLoaded(addr: number, length: number): void;
+}
+
 export class C64 implements CpuBus, VicMemory {
+  memoryWatcher: MemoryWatcher | null = null;
   config: MachineConfig = { ...DEFAULT_CONFIG };
   ram = new Uint8Array(0x10000);
   colorRam = new Uint8Array(0x400);
@@ -370,6 +380,7 @@ export class C64 implements CpuBus, VicMemory {
   }
 
   reset(): void {
+    this.memoryWatcher?.onReset();
     this.codeMap?.fill(0);
     this.vdrive?.reset();
     this.ultimateUse = { reu: false, turbo: false, uci: false, audio: false };
@@ -1226,6 +1237,7 @@ export class C64 implements CpuBus, VicMemory {
     const load = prg[0] | (prg[1] << 8);
     const data = prg.subarray(2);
     for (let i = 0; i < data.length; i++) this.ram[(load + i) & 0xffff] = data[i];
+    this.memoryWatcher?.onRamLoaded(load, data.length);
     const end = (load + data.length) & 0xffff;
     if (load === 0x0801 || load === (this.ram[0x2b] | (this.ram[0x2c] << 8))) {
       // set BASIC pointers (VARTAB, ARYTAB, STREND)
@@ -1334,6 +1346,7 @@ export class C64 implements CpuBus, VicMemory {
       else this.ram[addr] = data[i];
       addr = (addr + 1) & 0xffff;
     }
+    if (!verify) this.memoryWatcher?.onRamLoaded((addr - (data.length - 2)) & 0xffff, data.length - 2);
     this.ram[0x90] |= 0x40;
     this.ram[0xae] = addr & 0xff; this.ram[0xaf] = addr >> 8;
     cpu.x = addr & 0xff; cpu.y = addr >> 8;
@@ -1422,7 +1435,7 @@ export class C64 implements CpuBus, VicMemory {
 
   // ---------------------------------------------------------------- state
   saveState(): any {
-    return {
+    const state = {
       version: 1,
       config: { ...this.config },
       ram: this.ram.slice(), colorRam: this.colorRam.slice(),
@@ -1440,9 +1453,12 @@ export class C64 implements CpuBus, VicMemory {
       sampler: this.config.ultimateAudio ? this.sampler.saveState() : null,
       vdrive: this.vdrive.saveState(),
     };
+    this.memoryWatcher?.onStateSaved(state);
+    return state;
   }
 
   loadState(s: any): void {
+    this.memoryWatcher?.onStateLoaded(s);
     this.applyConfig(s.config);
     this.ram.set(s.ram); this.colorRam.set(s.colorRam);
     this.cpu.setState(s.cpu); this.cpuPortDir = s.cpuPortDir; this.cpuPortData = s.cpuPortData;

@@ -13,11 +13,12 @@ import { diffRuns, findReferences } from '../../core/xref';
 import { type SearchTest, type ValueSize, NEEDS_BASELINE, NEEDS_VALUE, allAddresses, filterCandidates, readValue } from '../../core/ramsearch';
 import { C64_COLOR_NAMES } from '../../core/palettes';
 import { btn, clear, dropdown, h, menuItem, toast } from './dom';
-import { SpriteEditor, colourPicker, exportMenu, importSprites, vicColours } from './spriteEditor';
+import { SpriteEditor, colourPicker, cssColour, exportMenu, importSprites, inCharRomShadow, vicColours } from './spriteEditor';
 import { PaletteEditor } from './paletteEditor';
 import type { SpriteColours } from '../../core/sprites';
 import type { SpriteSeen } from '../../core/vic';
 import { SidRecorder, buildPsid } from '../../core/sidrecord';
+import { type EditsSnapshot, PixelEdits, type PixelSpot, type PixelView, locatePixel, viewSize, withSpot } from '../../core/pixedit';
 
 type Tab = { id: string; label: string; render: (el: HTMLElement) => void; update: (full: boolean) => void };
 
@@ -50,6 +51,16 @@ export class DebuggerUI {
   private gfxScrAddr: number | null = null;
   private gfxMc = false;
   private gfxDecode: GfxDecode = 'live';
+  /** drawing on the charset / screen / bitmap views, straight into RAM: the L and R button's colour (bit value) */
+  private gfxDraw = false;
+  private gfxPens = [1, 0];
+  private gfxZoom = 1;
+  private gfxEdits = new PixelEdits();
+  private gfxStroke: { button: number; last?: [number, number]; view?: string } | null = null;
+  private gfxHover: PixelSpot | null = null;
+  /** the edits as they were in each saved state (rewind, quick save) */
+  private gfxStates = new WeakMap<object, EditsSnapshot>();
+  private gfxKeysBound = false;
   /** sprite sheet preview colours; null = from the VIC registers */
   private sheetCols: Record<keyof SpriteColours, number | null> = { bg: null, mc1: null, spr: null, mc2: null };
   private sheetCount = 64;
@@ -78,6 +89,14 @@ export class DebuggerUI {
       reset: (hard) => app.reset(hard),
       defaultDir: () => app.settings.ui.lastDir,
     });
+    // drawing belongs to one program: a reset, or a state of unknown memory, starts its history afresh
+    const over = () => { this.gfxStroke = null; };
+    app.c64.memoryWatcher = {
+      onReset: () => { over(); this.gfxEdits.forget(); },
+      onStateSaved: (s) => { this.gfxStates.set(s, this.gfxEdits.snapshot()); },
+      onStateLoaded: (s) => { over(); const e = this.gfxStates.get(s); if (e) this.gfxEdits.restore(e); else this.gfxEdits.forget(); },
+      onRamLoaded: (addr, length) => this.gfxEdits.drop(addr, length),
+    };
     this.buildCpu();
     this.buildDisasm();
     this.rightTabs = [
@@ -1622,7 +1641,156 @@ export class DebuggerUI {
       if (sx < 0 || sy < 0 || sx > 7 || sy > 7) return;
       SpriteEditor.open(this.app, { addr: (this.gfxAddr + (sy * 8 + sx) * 64) & 0xffff, mc: this.gfxMc, cols: this.sheetColours() });
     });
-    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Graphics'), mode, this.els.gfxStep, this.els.gfxScr, mc, this.els.gfxDecode, h('span', { class: 'tb-spacer' }), save), this.els.gfxSpr, h('div', { class: 'panel-body' }, this.els.gfx));
+    this.renderGfxDraw();
+    el.append(h('div', { class: 'panel-head' }, h('h3', {}, 'Graphics'), mode, this.els.gfxStep, this.els.gfxScr, mc, this.els.gfxDecode, h('span', { class: 'tb-spacer' }), this.els.gfxDrawBtn, save), this.els.gfxSpr, this.els.gfxDrawRow, h('div', { class: 'panel-body' }, this.els.gfx));
+  }
+
+  // drawing on the view -------------------------------------------------
+  private renderGfxDraw(): void {
+    const cv = this.els.gfx as HTMLCanvasElement;
+    this.gfxStroke = null; this.gfxEdits.end(); // a stroke cut off when the panel was closed
+    this.els.gfxDrawBtn = btn('Draw', { cls: 'small', title: 'Draw into this charset, screen or bitmap while the program runs. Undo and Revert put the program’s own bytes back', onClick: () => { this.gfxDraw = !this.gfxDraw; this.updateGfx(); } });
+    const pens = [0, 1, 2, 3].map((n) => {
+      const b = h('button', { class: 'cpick gfx-pen' }) as HTMLButtonElement;
+      b.addEventListener('mousedown', (e) => { e.preventDefault(); this.gfxPens[e.button === 2 ? 1 : 0] = n; this.updateGfx(); });
+      b.addEventListener('contextmenu', (e) => e.preventDefault());
+      return b;
+    });
+    this.els.gfxPens = h('span', { class: 'gfx-pens' }, ...pens);
+    this.els.gfxUndo = btn('Undo', { cls: 'small', title: 'Undo the last stroke (Ctrl+Z over the picture)', onClick: () => this.gfxStep(true) });
+    this.els.gfxRedo = btn('Redo', { cls: 'small', title: 'Redo (Ctrl+Y over the picture)', onClick: () => this.gfxStep(false) });
+    this.els.gfxRevert = btn('Revert all', { cls: 'small', title: 'Put back every byte you drew over, as the program had it', onClick: () => {
+      const r = this.gfxEdits.revert(this.app.c64.ram);
+      toast(`${r.done} byte${r.done === 1 ? '' : 's'} put back${r.skipped ? `; ${r.skipped} left alone (the program has changed them since)` : ''}`, false, 3000);
+      this.refresh(true);
+    } });
+    const zoom = btn(`${this.gfxZoom}x`, { cls: 'small', title: 'Bigger pixels (scroll to move around)', onClick: () => { this.gfxZoom = this.gfxZoom >= 4 ? 1 : this.gfxZoom * 2; zoom.textContent = `${this.gfxZoom}x`; this.updateGfx(); } });
+    this.els.gfxInfo = h('span', { class: 'hint gfx-info' });
+    this.els.gfxDrawRow = h('div', { class: 'panel-head sub' }, this.els.gfxPens, this.els.gfxUndo, this.els.gfxRedo, this.els.gfxRevert, zoom, this.els.gfxInfo);
+    cv.tabIndex = 0;
+    cv.addEventListener('contextmenu', (e) => { if (this.gfxDrawing()) e.preventDefault(); });
+    cv.addEventListener('pointerdown', (e) => {
+      if (!this.gfxDrawing() || (e.button !== 0 && e.button !== 2) || this.gfxStroke) return;
+      e.preventDefault();
+      cv.focus({ preventScroll: true });
+      try { cv.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
+      this.gfxStroke = { button: e.button === 2 ? 1 : 0 };
+      this.gfxEdits.begin();
+      this.gfxPaint(e);
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (this.gfxStroke) this.gfxPaint(e);
+      else if (this.gfxDrawing()) { this.gfxHover = this.gfxSpotAt(...this.gfxXY(e)); this.updateGfxDraw(); }
+    });
+    const end = () => { if (this.gfxStroke) { this.gfxStroke = null; this.gfxEdits.end(); this.refresh(true); } };
+    cv.addEventListener('pointerup', end);
+    cv.addEventListener('pointercancel', end);
+    cv.addEventListener('lostpointercapture', end);
+    // Ctrl+Z with the mouse over the picture, or after a click in this panel, undoes drawing; it must not
+    // reach the emulator, where it rewinds the machine
+    if (this.gfxKeysBound) return;
+    this.gfxKeysBound = true;
+    window.addEventListener('keydown', (e) => {
+      if (!this.gfxDrawing() || !(e.ctrlKey || e.metaKey) || e.altKey || document.querySelector('.modal-back')) return;
+      const pic = this.els.gfx, panel = this.els.gfxDrawRow.parentElement, at = document.activeElement;
+      if (!pic.isConnected || !pic.offsetParent || (at && /^(INPUT|TEXTAREA)$/.test(at.tagName))) return;
+      if (!pic.matches(':hover') && !panel?.contains(at)) return;
+      const undo = e.code === 'KeyZ' && !e.shiftKey, redo = e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey);
+      if (!undo && !redo) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      this.gfxStep(undo);
+    }, true);
+  }
+
+  private gfxStep(undo: boolean): void {
+    this.gfxStroke = null;
+    const ram = this.app.c64.ram, r = undo ? this.gfxEdits.undo(ram) : this.gfxEdits.redo(ram);
+    if (!r) toast(`Nothing to ${undo ? 'undo' : 'redo'}`, true, 1200);
+    else if (r.skipped) toast(`${r.skipped} byte${r.skipped === 1 ? '' : 's'} left alone: the program has changed ${r.skipped === 1 ? 'it' : 'them'} since`, true, 2500);
+    this.refresh(true);
+  }
+
+  /** the view as locatePixel wants it; null for the views that can't be drawn on */
+  private gfxView(): PixelView | null {
+    const m = this.gfxMode, r = this.app.c64.vic.regs, base = this.gfxBases();
+    if (m === 'charset' || m === 'charset-vic') return { kind: 'charset', ...base, mc: this.gfxMc, ecm: false };
+    const live = this.gfxDecode === 'live';
+    const ecm = live ? !!(r[0x11] & 0x40) : this.gfxDecode === 'ecm', mc = live ? !!(r[0x16] & 0x10) : this.gfxDecode === 'mc';
+    if (m === 'screen' || m === 'screen-addr') return { kind: 'screen', ...base, mc, ecm };
+    // a forced ECM shows a bitmap as hires (see updateGfx)
+    if (m === 'bitmap' || m === 'bitmap-vic') return { kind: 'bitmap', ...base, mc, ecm: live && ecm };
+    return null;
+  }
+  private gfxDrawing(): boolean { return this.gfxDraw && !!this.gfxView(); }
+
+  private gfxXY(e: PointerEvent): [number, number] {
+    const cv = this.els.gfx as HTMLCanvasElement, r = cv.getBoundingClientRect();
+    return [Math.floor(((e.clientX - r.left) / r.width) * cv.width), Math.floor(((e.clientY - r.top) / r.height) * cv.height)];
+  }
+  private gfxSpotAt(x: number, y: number): PixelSpot | null {
+    const v = this.gfxView();
+    return v && locatePixel(v, x, y, (a) => this.gfxRead(a), this.app.c64.colorRam);
+  }
+  /** the VIC takes characters from its ROM here, so drawing in RAM would show nothing */
+  private gfxInRom(): boolean { const v = this.gfxView(); return !!v && v.kind !== 'bitmap' && inCharRomShadow(v.charset); }
+
+  private gfxPaint(e: PointerEvent): void {
+    const st = this.gfxStroke, v = this.gfxView();
+    if (!st || !v) return;
+    if (this.gfxInRom()) { this.gfxStroke = null; this.gfxEdits.end(); toast('These characters are the C64’s ROM: they can’t be drawn on. Copy them to RAM first, or choose another charset', true, 4000); return; }
+    const [x, y] = this.gfxXY(e), [w, hgt] = viewSize(v);
+    if (x < 0 || y < 0 || x >= w || y >= hgt) { st.last = undefined; return; }
+    // the program switched to other graphics: no line from the old picture into the new one
+    const view = JSON.stringify(v);
+    if (st.view !== view) { st.last = undefined; st.view = view; }
+    // fill the gap since the last sample so fast drags draw a line
+    const [x0, y0] = st.last ?? [x, y], n = Math.max(Math.abs(x - x0), Math.abs(y - y0), 1), ram = this.app.c64.ram;
+    st.last = [x, y];
+    const pen = this.gfxPens[st.button];
+    for (let i = 0; i <= n; i++) {
+      const s = this.gfxSpotAt(Math.round(x0 + ((x - x0) * i) / n), Math.round(y0 + ((y - y0) * i) / n));
+      // a hires cell on a multicolour text screen has one ink: any pen but the background draws it
+      if (s && (v.kind === 'bitmap' || !inCharRomShadow(s.addr))) this.gfxEdits.set(ram, s.addr, withSpot(s, ram[s.addr], s.bits === 1 ? (pen ? 1 : 0) : pen));
+    }
+    this.gfxHover = this.gfxSpotAt(x, y);
+    this.updateGfx();
+  }
+
+  /** what each pen draws in a cell: the C64 colour of every bit value */
+  private gfxPenColours(v: PixelView, cell: number, multi: boolean): number[] {
+    const c = this.app.c64, r = c.vic.regs, col = c.colorRam[cell] & 15, n = (i: number) => r[i] & 15;
+    if (v.kind === 'charset') return multi ? [n(0x21), n(0x22), n(0x23), 1] : [n(0x21), 1];
+    const s = this.gfxRead((v.screen + cell) & 0xffff);
+    if (v.kind === 'bitmap') return multi ? [n(0x21), s >> 4, s & 15, col] : [s & 15, s >> 4];
+    if (v.ecm) return [n(0x21 + (s >> 6)), col];
+    return multi ? [n(0x21), n(0x22), n(0x23), col & 7] : [n(0x21), col];
+  }
+
+  /** the Draw button and its row: pens in the colours of the cell under the mouse, what the pixel is, undo state */
+  private updateGfxDraw(): void {
+    const v = this.gfxView(), on = this.gfxDraw && !!v;
+    this.els.gfxDrawBtn.style.display = v ? '' : 'none';
+    this.els.gfxDrawBtn.classList.toggle('on', on);
+    this.els.gfxDrawRow.style.display = on ? '' : 'none';
+    if (!v || !on) return;
+    const s = this.gfxHover, multi = s ? s.bits === 2 : v.mc, cols = this.gfxPenColours(v, s?.cell ?? 0, multi);
+    if (!v.mc) for (let i = 0; i < 2; i++) if (this.gfxPens[i] > 1) this.gfxPens[i] = 1;
+    [...this.els.gfxPens.children].forEach((x, i) => {
+      const b = x as HTMLElement, c = cols[i] ?? cols[1]; // in a hires cell pens 1-3 draw the same ink
+      b.style.display = i > 1 && !v.mc ? 'none' : '';
+      b.style.background = cssColour(this.app.video.palette[c]);
+      const mark = (this.gfxPens[0] === i ? 'L' : '') + (this.gfxPens[1] === i ? 'R' : '');
+      if (b.textContent !== mark) b.textContent = mark;
+      b.classList.toggle('on', !!mark);
+      b.title = `${i ? `Ink ${v.mc ? i : ''}` : 'Background'} (here ${C64_COLOR_NAMES[c]}): click for the left button, right-click for the right`;
+    });
+    (this.els.gfxUndo as HTMLButtonElement).disabled = !this.gfxEdits.canUndo;
+    (this.els.gfxRedo as HTMLButtonElement).disabled = !this.gfxEdits.canRedo;
+    (this.els.gfxRevert as HTMLButtonElement).disabled = !this.gfxEdits.changed;
+    const where = this.gfxInRom() ? 'Character ROM: can’t be drawn on'
+      : s ? `${s.code !== undefined ? `char $${hex2(s.code)} · ` : ''}$${hex4(s.addr)}${v.kind === 'bitmap' && inCharRomShadow(s.addr) ? ' (won’t show: the C64 sees its character ROM here)' : ''}` : v.kind === 'screen' ? 'Changes a character everywhere it is used' : '';
+    const n = this.gfxEdits.changed;
+    this.els.gfxInfo.textContent = [where, n ? `${n} byte${n === 1 ? '' : 's'} changed` : ''].filter(Boolean).join(' · ');
   }
 
   /** a byte as the VIC sees it at an absolute address (char ROM in banks 0/2) */
@@ -1660,8 +1828,12 @@ export class DebuggerUI {
     this.els.gfxScr.style.display = mode === 'bitmap' ? 'contents' : 'none';
     this.els.gfxMcChk.style.display = mode === 'charset' || mode === 'charset-vic' || sheet ? '' : 'none';
     this.els.gfxDecode.style.display = fullScreen && mode !== 'colour' ? '' : 'none';
-    cv.style.cursor = sheet ? 'crosshair' : '';
+    const drawing = this.gfxDrawing(), zoom = drawing ? this.gfxZoom : 1;
+    cv.style.cursor = sheet || drawing ? 'crosshair' : '';
+    cv.style.touchAction = drawing ? 'none' : '';
+    cv.style.width = `${zoom * 100}%`; cv.style.maxWidth = `${zoom * 640}px`;
     cv.title = sheet ? 'Click a sprite to edit it' : '';
+    this.updateGfxDraw();
     const ctx = cv.getContext('2d')!;
     const img = ctx.createImageData(w, hgt);
     const d = new Uint32Array(img.data.buffer);
