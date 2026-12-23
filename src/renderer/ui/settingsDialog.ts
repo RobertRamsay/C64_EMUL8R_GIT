@@ -177,7 +177,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
     const renderPorts = () => {
       clear(portCards);
       for (const p of [1, 2] as const) {
-        const cells = Array.from({ length: 9 }, (_, i) => h('i', { class: i === 4 ? 'fire' : '' }));
+        const cells = Array.from({ length: 9 }, (_, i) => h('i', { class: i === 4 || i === 8 ? 'fire' : '', title: i === 8 ? 'Button 2' : '' }));
         vizEls[p] = cells;
         const devList = h('div', { style: 'display:flex;flex-direction:column;gap:3px;margin-top:6px' });
         for (const d of devices) {
@@ -219,7 +219,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
         grid.append(h('span', { class: 'muted' }, dirName(dir)), b);
       }
       return h('div', { class: 'port-card' }, h('h4', {}, `Keyset ${id}`), grid,
-        h('div', { class: 'hint', style: 'margin-top:6px' }, 'Click a button, then press the key (Esc keeps the old one). Keys in an active keyset no longer type on the C64.'));
+        h('div', { class: 'hint', style: 'margin-top:6px' }, 'Click a button, then press the key (Esc keeps the old one). Keys in an active keyset no longer type on the C64. Button 2 is the C64GS second fire button, for programs that read it from $D419.'));
     };
 
     const gp = inp.gamepad;
@@ -267,6 +267,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
       h('div', { class: 'port-card' },
         h('div', { class: 'bind-grid' },
           ...gpBind('Fire', gp.fire, 'Buttons that press fire'),
+          ...gpBind('Button 2 (C64GS)', gp.button2, 'Buttons that press the second fire button: $D419 (POTX) reads $00 while held, $FF when not'),
           ...gpBind('Up / jump', gp.up, 'Buttons that push the stick up (handy for jump)'),
           ...gpBind('Autofire', gp.autofire, 'Buttons that fire repeatedly'),
           h('span', { class: 'muted' }, 'Stick deadzone'), range(Math.round(gp.deadzone * 100), 5, 90, (x) => { gp.deadzone = x / 100; app.persist(); }, '%'),
@@ -287,7 +288,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
         const v = p === 1 ? app.c64.joy1 : app.c64.joy2;
         const cells = vizEls[p];
         if (!cells) continue;
-        const on = [false, !!(v & 1), false, !!(v & 4), !!(v & 16), !!(v & 8), false, !!(v & 2), false];
+        const on = [false, !!(v & 1), false, !!(v & 4), !!(v & 16), !!(v & 8), false, !!(v & 2), p === 1 ? app.c64.joy1Button2 : app.c64.joy2Button2];
         cells.forEach((c, i) => c.classList.toggle('on', on[i]));
       }
       if (Math.random() < 0.05) padList();
@@ -356,5 +357,5 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
 };
 
 function dirName(d: JoyDir): string {
-  return { up: 'Up', down: 'Down', left: 'Left', right: 'Right', fire: 'Fire', fire2: 'Fire (alt)' }[d];
+  return { up: 'Up', down: 'Down', left: 'Left', right: 'Right', fire: 'Fire', fire2: 'Fire (alt)', button2: 'Button 2' }[d];
 }

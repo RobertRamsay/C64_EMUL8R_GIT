@@ -79,7 +79,7 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 - SID 6581/8580: cycle-clocked oscillators and ADSR, ring mod, sync, combined waveforms, and a modelled filter. Supports an optional second SID for stereo.
 - Two CIA 6526 chips: timers, TOD, ICR, keyboard matrix and joysticks.
 - 1541 true drive emulation: drive 6502, two VIA chips, IEC bus and GCR disk rotation. It reads and writes, so fast loaders work. A fast virtual drive using KERNAL traps is also available.
-- Media: PRG/P00, D64/G64, T64, TAP (datasette), CRT cartridges (normal, Ocean, Fun Play, Super Games, Epyx FastLoad, System 3, Dinamic, Magic Desk, EasyFlash, GMod2), and SID files.
+- Media: PRG/P00, D64/G64, T64, TAP (datasette), CRT cartridges (normal, Ocean, Fun Play, Super Games, Epyx FastLoad, System 3, Dinamic, Magic Desk, EasyFlash up to 4 MB as on the Ultimate, GMod2), and SID files.
 - Autostart, drag & drop, warp, snapshots, rewind (Ctrl+Z) and clipboard typing.
 
 **C64 Ultimate features**
@@ -116,6 +116,7 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 **Input**
 - Joystick ports, each fed by one or more sources (two keysets, up to four gamepads, a 1351 mouse), with autofire
 - 1351 mouse in proportional mode: plug *1351 mouse* into port 1 or 2 (*Settings → Input*), then click the C64 screen (or press Ctrl+M) to capture the PC mouse; Esc or Ctrl+M lets it go. Movement goes to POTX/POTY (`$D419/$D41A`) while CIA1 port A bits 6/7 select that port; the left button is fire, the right button is up. While the debugger's beam scrub is on, clicks go to the scrub instead.
+- Second fire button (C64GS style) on either port, from a pad button (default B4, the left shoulder) or a keyset key: POTX (`$D419`) reads `$00` while it is held and `$FF` when not, while CIA1 port A bits 6/7 select that port (`$DC00` = `$40` for port 1, `$80` for port 2)
 - Key and pad button redefinition by press-to-bind, and pad buttons mapped to C64 keys
 - Symbolic or positional keyboard mapping
 

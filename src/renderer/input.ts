@@ -5,7 +5,7 @@ import type { C64 } from '../core/c64';
 import { C64Key, KeyMapping, POSITIONAL, SPECIAL_CODES, SYMBOLIC } from '../core/keyboard';
 import type { DeviceId, JoyDir, Settings } from './settings';
 
-const BIT: Record<JoyDir, number> = { up: 1, down: 2, left: 4, right: 8, fire: 16, fire2: 16 };
+const BIT: Record<JoyDir, number> = { up: 1, down: 2, left: 4, right: 8, fire: 16, fire2: 16, button2: 32 };
 
 export class InputManager {
   /** physical keys currently down (by code) and the mapping used */
@@ -208,6 +208,7 @@ export class InputManager {
       if (ax > gp.deadzone || b(15)) v |= 8;
       if (gp.fire.some(b)) v |= 16;
       if (gp.up.some(b)) v |= 1;
+      if (gp.button2.some(b)) v |= BIT.button2;
       const auto = gp.autofire.some(b);
       if (auto && this.autofirePhase()) v |= 16;
       this.devState.set(id, v);
@@ -232,10 +233,13 @@ export class InputManager {
         if (this.autofireDev.has(d) && this.autofirePhase()) v |= 16;
       }
       if (this.mousePortOverride === p && !ports[p].includes('mouse')) v |= this.devState.get('mouse') ?? 0;
-      return v & 0x1f;
+      return v;
     };
-    this.c64.joy1 = portVal(1);
-    this.c64.joy2 = portVal(2);
+    const v1 = portVal(1), v2 = portVal(2);
+    this.c64.joy1 = v1 & 0x1f;
+    this.c64.joy2 = v2 & 0x1f;
+    this.c64.joy1Button2 = !!(v1 & BIT.button2);
+    this.c64.joy2Button2 = !!(v2 & BIT.button2);
     this.c64.mousePort = this.mousePort;
     this.c64.paddlePort = this.paddlePort;
   }

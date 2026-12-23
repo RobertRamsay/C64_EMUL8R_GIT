@@ -22,6 +22,9 @@ import { serializeState, deserializeState } from '../src/core/snapshot';
 import { PALETTES, parseVpl } from '../src/core/palettes';
 import { toVpl } from '../src/renderer/ui/paletteEditor';
 import { engineInfo, chromiumYear } from '../src/renderer/perf';
+import { Cartridge } from '../src/core/cartridge';
+import { InputManager } from '../src/renderer/input';
+import { DEFAULT_SETTINGS } from '../src/renderer/settings';
 import { mergePads } from '../src/renderer/nativePads';
 import { isMovedOnly, findActors } from '../src/core/framediff';
 import { codeOverlap, immediateSource, parseColour, resolveField, rowsToSprite, spriteRows } from '../src/core/inspect';
@@ -740,6 +743,61 @@ if (roms.dos1541) {
   c.mousePort = 0; c.poke(0xdc00, 0x80);
   const [x0] = pot();
   check('1351 mouse: POTX/POTY on the selected port', x2 === 10 && y2 === 12 && x1 === 0xff && y1 === 0xff && x0 === 0xff, [x2, y2, x1, y1, x0].join(' '));
+
+  // C64GS second fire button: POTX reads $00 while held, on its own port only; the joystick lines don't move
+  const potx = (sel: number) => { c.poke(0xdc00, sel); return c.read(0xd419); };
+  const idle = [potx(0x40), potx(0x80)];
+  c.joy2Button2 = true; const b2 = [potx(0x40), potx(0x80), c.read(0xd41a), c.read(0xdc00) & 0x1f];
+  c.joy2Button2 = false; c.joy1Button2 = true; const b1 = [potx(0x40), potx(0x80)];
+  c.joy1Button2 = false;
+  check('second fire button: POTX $00 when held, $FF when not', idle.join() === '255,255' && b2.slice(0, 3).join() === '255,0,255' && b1.join() === '0,255', JSON.stringify([idle, b2, b1]));
+
+  // the same through the app's input code: pad button 4 and a keyset key, one per port
+  const st = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  st.input.ports = { 1: ['keysetB'], 2: ['gamepad0'] };
+  const im = new InputManager(c, st);
+  const pad = { id: 'Pad', index: 0, connected: true, axes: [0, 0], buttons: Array.from({ length: 16 }, () => ({ pressed: false })) };
+  const oldNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { getGamepads: () => [pad] } });
+  try {
+    const key = { code: 'KeyH', key: 'h', preventDefault() {} } as unknown as KeyboardEvent;
+    const state = () => { im.poll(); return [c.joy1, c.joy2, +c.joy1Button2, +c.joy2Button2].join(); };
+    const s0 = state();
+    pad.buttons[4].pressed = true; const s1 = state();
+    pad.buttons[0].pressed = true; const s2 = state();
+    pad.buttons[4].pressed = pad.buttons[0].pressed = false; im.keyDown(key); const s3 = state();
+    im.keyUp(key); const s4 = state();
+    check('second fire button: pad button and keyset key', s0 === '0,0,0,0' && s1 === '0,0,0,1' && s2 === '0,16,0,1' && s3 === '0,0,1,0' && s4 === s0, [s0, s1, s2, s3, s4].join(' | '));
+  } finally { if (oldNav) Object.defineProperty(globalThis, 'navigator', oldNav); else delete (globalThis as any).navigator; }
+}
+
+// ---- EasyFlash bank decoding: 1 MB wraps at 64 banks, bigger images use 128 / 256 (2 / 4 MB, as on the Ultimate)
+{
+  const crt = (banks: number[]): Uint8Array => {
+    const out = new Uint8Array(0x40 + banks.length * 2 * 0x2010), dv = new DataView(out.buffer);
+    const text = (p: number, s: string) => { for (let i = 0; i < s.length; i++) out[p + i] = s.charCodeAt(i); };
+    text(0, 'C64 CARTRIDGE   '); dv.setUint32(0x10, 0x40); dv.setUint16(0x14, 0x100); dv.setUint16(0x16, 32); out[0x18] = 1;
+    let p = 0x40;
+    for (const b of banks) for (const addr of [0x8000, 0xa000]) {
+      text(p, 'CHIP'); dv.setUint32(p + 4, 0x2010); dv.setUint16(p + 8, 2); dv.setUint16(p + 10, b); dv.setUint16(p + 12, addr); dv.setUint16(p + 14, 0x2000);
+      out.fill(b, p + 16, p + 16 + 0x2000); out[p + 17] = addr >> 8; p += 0x2010;
+    }
+    return out;
+  };
+  const all = (n: number) => Array.from({ length: n }, (_, i) => i);
+  const seen = (banks: number[]) => {
+    const c = new C64();
+    c.attachCartridge(Cartridge.parse(crt(banks)));
+    c.write(0xde02, 7); // 16K mode
+    return all(256).map((b) => {
+      c.write(0xde00, b);
+      return c.read(0x8001) === (c.read(0x8000) === 0xff && c.read(0xa001) === 0xff ? 0xff : 0x80) && c.read(0x8000) === c.read(0xa000) ? c.read(0x8000) : -1;
+    });
+  };
+  const wraps = (n: number) => seen(all(n)).every((v, b) => v === b % n);
+  check('EasyFlash: 1, 2 and 4 MB images bank through $DE00', wraps(64) && wraps(128) && wraps(256));
+  const sparse = seen([0, 1, 200]);
+  check('EasyFlash: a bank missing from the image reads $FF', sparse[1] === 1 && sparse[200] === 200 && sparse[2] === 0xff && sparse[72] === 0xff, [sparse[1], sparse[200], sparse[2], sparse[72]].join(' '));
 }
 
 // ---- web engine check (pure)

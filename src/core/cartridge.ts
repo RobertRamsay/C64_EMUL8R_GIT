@@ -19,6 +19,8 @@ export class Cartridge {
   ram = new Uint8Array(256); // EasyFlash RAM at $DF00
   /** Epyx FastLoad capacitor timer */
   private epyxCycles = 0;
+  /** EasyFlash: bank bits decoded. 64 banks (1 MB) on the real cartridge; a bigger image gets 128 or 256 (2 / 4 MB) like the Ultimate. */
+  private efMask = 0x3f;
   disabled = false;
   /** called when EXROM/GAME change */
   onLinesChanged: () => void = () => {};
@@ -49,6 +51,10 @@ export class Cartridge {
       }
       p += len;
     }
+    if (c.hwType === 32) {
+      const banks = Math.max(c.romlBanks.length, c.romhBanks.length);
+      c.efMask = banks > 128 ? 0xff : banks > 64 ? 0x7f : 0x3f;
+    }
     return c;
   }
 
@@ -76,12 +82,13 @@ export class Cartridge {
 
   readRoml(addr: number): number {
     if (this.hwType === 10) { this.epyxCycles = 512; if (this.exrom) { this.exrom = 0; this.onLinesChanged(); } }
-    const b = this.romlBanks[this.bank] ?? this.romlBanks[0];
+    // an EasyFlash bank missing from the image is erased flash, not bank 0
+    const b = this.romlBanks[this.bank] ?? (this.hwType === 32 ? undefined : this.romlBanks[0]);
     return b ? b[addr & 0x1fff] : 0xff;
   }
   readRomh(addr: number): number {
     // Ocean/Dinamic/System3: banks are 8K at $8000 only, but 16K Ocean carts mirror ROMH
-    let b = this.romhBanks[this.bank] ?? this.romhBanks[0];
+    let b = this.romhBanks[this.bank] ?? (this.hwType === 32 ? undefined : this.romhBanks[0]);
     if (this.hwType === 5 && !this.romhBanks[this.bank]) b = this.romlBanks[this.bank];
     return b ? b[addr & 0x1fff] : 0xff;
   }
@@ -119,7 +126,7 @@ export class Cartridge {
         { const ex = v & 0x80 ? 1 : 0; if (ex !== this.exrom) { this.exrom = ex; this.onLinesChanged(); } }
         break;
       case 32: // EasyFlash
-        if ((addr & 2) === 0) this.bank = v & 0x3f;
+        if ((addr & 2) === 0) this.bank = v & this.efMask;
         else {
           // bit2 M: GAME from bit0 (else boot jumper = asserted), bit1 X: EXROM asserted
           this.game = v & 4 ? (v & 1 ? 0 : 1) : 0;

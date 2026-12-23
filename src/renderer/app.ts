@@ -71,7 +71,7 @@ export class App {
   /** beam scrub: a crosshair follows the mouse, left click runs to it, right click goes back a frame */
   beamScrub = false;
   /** while the debugger is open: machine state and picture at the start of each frame and before each scrub */
-  private beamHist: { state: any; fb: Uint8Array; joy1: number; joy2: number }[] = [];
+  private beamHist: { state: any; fb: Uint8Array; joy1: number; joy2: number; b1: boolean; b2: boolean }[] = [];
   private beamMouse: { x: number; y: number } | null = null;
   private beamReadout!: HTMLElement;
   private pauseBtn!: HTMLButtonElement;
@@ -1577,7 +1577,7 @@ export class App {
   // -------------------------------------------------------- beam scrub
   private recordBeamState(): void {
     const c = this.c64;
-    this.beamHist.push({ state: c.saveState(), fb: c.vic.framebuffer.slice(), joy1: c.joy1, joy2: c.joy2 });
+    this.beamHist.push({ state: c.saveState(), fb: c.vic.framebuffer.slice(), joy1: c.joy1, joy2: c.joy2, b1: c.joy1Button2, b2: c.joy2Button2 });
     if (this.beamHist.length > 250) this.beamHist.shift(); // 5 s of PAL frames
   }
 
@@ -1719,7 +1719,7 @@ export class App {
     this.beamHist.length = i + 1;
     c.loadState(h.state);
     c.vic.framebuffer.set(h.fb);
-    c.joy1 = h.joy1; c.joy2 = h.joy2;
+    c.joy1 = h.joy1; c.joy2 = h.joy2; c.joy1Button2 = h.b1; c.joy2Button2 = h.b2;
     this.afterStep(target > c.cycles ? c.runCycles(target - c.cycles) : null);
   }
 

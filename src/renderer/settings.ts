@@ -8,15 +8,17 @@ import type { BlendMode } from './video';
 
 declare global { interface Window { host: HostApi } }
 
-export type JoyDir = 'up' | 'down' | 'left' | 'right' | 'fire' | 'fire2';
-export const JOY_DIRS: JoyDir[] = ['up', 'down', 'left', 'right', 'fire', 'fire2'];
+export type JoyDir = 'up' | 'down' | 'left' | 'right' | 'fire' | 'fire2' | 'button2';
+export const JOY_DIRS: JoyDir[] = ['up', 'down', 'left', 'right', 'fire', 'fire2', 'button2'];
 
-export interface KeySet { up: string; down: string; left: string; right: string; fire: string; fire2: string }
+/** fire2: another key for the same fire button; button2: the C64GS second fire button (POTX) */
+export interface KeySet { up: string; down: string; left: string; right: string; fire: string; fire2: string; button2: string }
 
 export interface GamepadMap {
   fire: number[];        // buttons acting as fire
   up: number[];          // buttons acting as "up" (jump)
   autofire: number[];    // buttons acting as autofire
+  button2: number[];     // buttons acting as the C64GS second fire button (POTX)
   deadzone: number;
   /** extra buttons mapped to C64 keys */
   keys: { button: number; key: C64Key }[];
@@ -73,10 +75,10 @@ export const DEFAULT_SETTINGS: Settings = {
     keyMode: 'symbolic',
     ports: { 1: ['gamepad1'], 2: ['keysetA', 'gamepad0'] },
     keysets: {
-      A: { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', fire: 'ControlRight', fire2: 'Numpad0' },
-      B: { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', fire: 'KeyF', fire2: 'KeyG' },
+      A: { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', fire: 'ControlRight', fire2: 'Numpad0', button2: 'NumpadDecimal' },
+      B: { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', fire: 'KeyF', fire2: 'KeyG', button2: 'KeyH' },
     },
-    gamepad: { fire: [0, 2], up: [1], autofire: [3], deadzone: 0.35, keys: [{ button: 9, key: 'RUNSTOP' }, { button: 8, key: 'SPACE' }, { button: 5, key: 'F1' }] },
+    gamepad: { fire: [0, 2], up: [1], autofire: [3], button2: [4], deadzone: 0.35, keys: [{ button: 9, key: 'RUNSTOP' }, { button: 8, key: 'SPACE' }, { button: 5, key: 'F1' }] },
     autofireHz: 8,
   },
   ultimate: { browseDir: '', device: '', password: '', needPrompt: 'ask' },

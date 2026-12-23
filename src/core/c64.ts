@@ -124,6 +124,8 @@ export class C64 implements CpuBus, VicMemory {
   keyboard = new KeyboardMatrix();
   /** joystick bits: 1 up, 2 down, 4 left, 8 right, 16 fire */
   joy1 = 0; joy2 = 0;
+  /** second fire button (C64GS style) held on each port: it ties POTX to +5V, so $D419 reads $00 */
+  joy1Button2 = false; joy2Button2 = false;
   /**
    * 1351 mouse (proportional mode): the control port it is plugged into (0 = none)
    * and its position counters. The SID's POTX/POTY read bits 1-6 of them while
@@ -610,7 +612,7 @@ export class C64 implements CpuBus, VicMemory {
     return v ?? this.vic.lastBus;
   }
 
-  /** POTX/POTY of the first SID: the mouse or paddles on the port CIA1 port A bits 6/7 select, else nothing ($FF). */
+  /** POTX/POTY of the first SID: the mouse, paddles or second fire button on the port CIA1 port A bits 6/7 select, else nothing ($FF). */
   private updatePots(): void {
     const sel = this.cia1.portAOut() >> 6 & 3; // bit 6 = port 1, bit 7 = port 2
     if (this.mousePort && sel & this.mousePort) {
@@ -620,6 +622,7 @@ export class C64 implements CpuBus, VicMemory {
       this.sid.potX = this.paddleA & 0xff;
       this.sid.potY = this.paddleB & 0xff;
     } else { this.sid.potX = 0xff; this.sid.potY = 0xff; }
+    if ((sel & 1 && this.joy1Button2) || (sel & 2 && this.joy2Button2)) this.sid.potX = 0;
   }
 
   private writeIO(addr: number, v: number): void {
