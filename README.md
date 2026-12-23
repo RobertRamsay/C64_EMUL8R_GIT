@@ -80,6 +80,7 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 - Two CIA 6526 chips: timers, TOD, ICR, keyboard matrix and joysticks.
 - 1541 true drive emulation: drive 6502, two VIA chips, IEC bus and GCR disk rotation. It reads and writes, so fast loaders work. A fast virtual drive using KERNAL traps is also available.
 - Media: PRG/P00, D64/G64, T64, TAP (datasette), CRT cartridges (normal, Ocean, Fun Play, Super Games, Epyx FastLoad, System 3, Dinamic, Magic Desk, EasyFlash up to 4 MB as on the Ultimate, GMod2), and SID files.
+- Cartridge saves: games that store scores and saved games in the cartridge (EasyFlash flash, GMod2 flash and EEPROM) keep them between runs. They go into `cartsaves` in the app's data folder, one file per cartridge image, about a second after the game has stored them; the `.crt` is never changed, and a rebuilt `.crt` starts with nothing saved. Loading a snapshot or rewinding leaves them as they are. *Open → Erase this cartridge's saved games…* starts over.
 - Autostart, drag & drop, warp, snapshots, rewind (Ctrl+Z) and clipboard typing.
 
 **C64 Ultimate features**
@@ -130,4 +131,4 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 ## Known limitations / next steps
 - The SID filter is our own cycle-clocked model rather than a reSID-accurate one.
 - Not implemented yet: 1541 shift register, VIA2 pulse counting, a non-1541 drive (1571/1581).
-- Cartridges that save to themselves (EasyFlash flash writes, the GMod2 EEPROM) can't save yet. Freezer cartridges (Action Replay, Final Cartridge III) and other types not listed under Media aren't emulated; opening one says so.
+- Freezer cartridges (Action Replay, Final Cartridge III) and other types not listed under Media aren't emulated; opening one says so.

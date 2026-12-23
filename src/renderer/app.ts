@@ -12,6 +12,7 @@ import { engineInfo, slowExplanation, type EngineInfo } from './perf';
 import { c64uSend, C64uError } from './c64u';
 import { attachMedia, detectMedia, loadReuImage, parseSid, reuCompanion, siblingReu, startSid, SidInfo, MEDIA_EXTENSIONS } from '../core/loaders';
 import { D64 } from '../core/d64';
+import { crc32 } from '../core/sevenzip';
 import { archiveDir, filterMediaFiles, findArchiveCfg, isArchive, planArchive, shortName, unpackArchiveAll, type ArchiveFile } from '../core/archive';
 import { MemoryUciFs, normUciPath, parseUltimateCfg, type UltimateCfgOverride } from '../core/uci';
 import { parseLabels } from '../core/monitor';
@@ -25,6 +26,7 @@ import { Video } from './video';
 import { InputManager, DEVICE_NAMES } from './input';
 import { Settings, flushSettings, keyLabel, loadSettings, saveSettings, REU_SIZES, TURBO_SPEEDS } from './settings';
 import { btn, dropdown, h, icon, installTooltips, menuItem, toast, clear, hex4 } from './ui/dom';
+import { choose } from './ui/ubAssets';
 import { openSettings } from './ui/settingsDialog';
 import { openUltimateSetup } from './ui/ultimateSetup';
 import { DebuggerUI } from './ui/debugger';
@@ -292,7 +294,7 @@ export class App {
    */
   async closeApp(): Promise<void> {
     try {
-      await Promise.allSettled([flushSettings(this.settings), this.flushDisk(), this.debugger.flushNotes()]);
+      await Promise.allSettled([flushSettings(this.settings), this.flushDisk(), this.flushCart(), this.debugger.flushNotes()]);
     } finally {
       await window.host.closeWindow();
     }
@@ -369,7 +371,8 @@ export class App {
       menuItem('Rewind tape', () => this.c64.tape.rewind(), '', 'rewind'),
       menuItem('Eject tape', () => { this.c64.tape.eject(); this.updateStatus(); }, '', 'eject'),
       h('hr'),
-      menuItem('Remove cartridge', () => { this.c64.attachCartridge(null); this.c64.hardReset(); this.updateStatus(); }, '', 'cart'),
+      ...(this.c64.cart?.canSave && this.cartHasSave ? [menuItem("Erase this cartridge's saved games…", () => void this.eraseCartSave(), '', 'cart')] : []),
+      menuItem('Remove cartridge', () => { void this.flushCart(); this.c64.attachCartridge(null); this.c64.hardReset(); this.updateStatus(); }, '', 'cart'),
       h('hr'),
       h('div', { class: 'menu-title' }, 'Built-in demos'),
       ...DEMOS.map((d) => menuItem(d.name, () => this.attach(d.file, d.data, true), '', 'play')),
@@ -1022,7 +1025,7 @@ export class App {
       if (!fromArchive) await this.prepareFolderSession(name, path);
       if (autostart) { this.programMachine(run?.machine); this.programSid2(ubSid2 ?? (run?.machine?.sid2Address || undefined)); }
       // autostarting other media removes a cartridge that would take over on reset
-      if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) this.c64.attachCartridge(null);
+      if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) { void this.flushCart(); this.c64.attachCartridge(null); }
       this.sidInfo = null;
       const isDisk = kind === 'd64' || kind === 'g64';
       // a file of its own: the disks of an archive opened before are no longer offered
@@ -1031,7 +1034,9 @@ export class App {
       // save the outgoing disk's changes before it is replaced
       if (isDisk) void this.flushDisk();
       const direct = autostart ? run?.direct ?? this.directStartFor(path) : undefined;
+      const saved = kind === 'crt' ? await this.readCartSave(name, data) : null;
       const desc = attachMedia(this.c64, name, data, autostart, direct);
+      if (saved) this.useCartSave(saved);
       // a program started with an REU image of the same name next to it gets that image loaded
       if (autostart && path && kind !== 'bin' && !this.skipSiblingReu) void this.loadSiblingReu(name, path);
       this.skipSiblingReu = false;
@@ -1149,6 +1154,7 @@ export class App {
     this.sidSong = song ?? Math.max(0, info.startSong - 1);
     if (info.sidModel !== 'any') this.c64.applyConfig({ sidModel: info.sidModel });
     if (info.sid2Address) this.c64.applyConfig({ sid2Address: info.sid2Address });
+    void this.flushCart();
     this.c64.attachCartridge(null);
     this.c64.hardReset();
     // let the KERNAL boot, then install the tune
@@ -1251,18 +1257,102 @@ export class App {
     return (this.diskWrites = this.diskWrites.then(() => this.writeDisk(path, img)));
   }
 
-  private async writeDisk(path: string, img: Uint8Array): Promise<void> {
+  /** null when written, else why not */
+  private async tryWrite(path: string, data: Uint8Array): Promise<string | null> {
     for (let tries = 1; ; tries++) {
-      try { await window.host.writeFile(path, img); return; }
+      try { await window.host.writeFile(path, data); return null; }
       catch (e) {
         // a virus scanner or cloud folder can hold the file for a moment
-        if (tries < 3) { await new Promise((r) => setTimeout(r, 400)); continue; }
-        // read-only or gone: carry on in memory, and say so
-        if (this.diskPath === path) { this.diskPath = null; this.diskHintShown = true; }
-        toast(`Could not write ${path}: ${(e as Error)?.message ?? e}. What the C64 saved is only in memory: use "Save disk image as…" to keep it`, true, 12000);
-        return;
+        if (tries >= 3) return String((e as Error)?.message ?? e);
+        await new Promise((r) => setTimeout(r, 400));
       }
     }
+  }
+
+  private async writeDisk(path: string, img: Uint8Array): Promise<void> {
+    const err = await this.tryWrite(path, img);
+    if (err === null) return;
+    // read-only or gone: carry on in memory, and say so
+    if (this.diskPath === path) { this.diskPath = null; this.diskHintShown = true; }
+    toast(`Could not write ${path}: ${err}. What the C64 saved is only in memory: use "Save disk image as…" to keep it`, true, 12000);
+  }
+
+  // -------------------------------------------------------- cartridge saves
+  // What a cartridge stores in its flash or EEPROM goes into a file of its own in
+  // the app's data folder, named after the .crt and its contents. The .crt itself is
+  // never written, and a rebuilt one starts with nothing saved.
+  private cartSavePath: string | null = null;
+  /** changes to the cartridge that are in the file, or on their way */
+  private cartSaved = 0;
+  private cartSeen = 0;
+  private cartQuiet = 0;
+  private cartHasSave = false;
+
+  /** Called every frame: write what was stored once the cartridge has been left alone for a second. */
+  private checkCartSave(): void {
+    const c = this.c64.cart;
+    if (!c?.canSave) return;
+    const n = c.changes;
+    if (n === this.cartSaved) return;
+    if (n !== this.cartSeen) { this.cartSeen = n; this.cartQuiet = 0; } else if (++this.cartQuiet >= 50) void this.flushCart();
+  }
+
+  /** Writes what the cartridge has stored now. */
+  async flushCart(): Promise<void> {
+    const c = this.c64.cart, path = this.cartSavePath;
+    if (!c?.canSave || c.changes === this.cartSaved) return this.diskWrites;
+    this.cartSaved = c.changes;
+    if (!path) return;
+    const data = c.exportSave();
+    this.cartHasSave = true;
+    return (this.diskWrites = this.diskWrites.then(async () => {
+      const err = await this.tryWrite(path, data);
+      if (err !== null) toast(`The cartridge's saved game could not be written to ${path}: ${err}`, true, 12000);
+    }));
+  }
+
+  /** The save file for a cartridge about to go in (data null: there is none yet). */
+  private async readCartSave(name: string, crt: Uint8Array): Promise<{ path: string | null; data: Uint8Array | null }> {
+    const file = `${name.replace(/\.crt$/i, '').replace(/[^\w\- ]+/g, '_').slice(0, 60)}-${crc32(crt).toString(16).padStart(8, '0')}.c64sav`;
+    try {
+      const dir = await window.host.joinPath(await window.host.userDataDir(), 'cartsaves');
+      const path = await window.host.joinPath(dir, file);
+      for (;;) {
+        // the same cartridge may be in now, with something not written yet
+        await this.flushCart();
+        const there = (await window.host.listDir(dir).catch(() => [])).some((f: { name: string }) => f.name === file);
+        let data: Uint8Array | null = null;
+        if (there) {
+          // there but unreadable: play without it, and leave it alone
+          try { data = await window.host.readFile(path); }
+          catch (e) { toast(`${name}: its saved game could not be read (${(e as Error)?.message ?? e}), so nothing will be saved this time`, true, 12000); return { path: null, data: null }; }
+        }
+        if (!this.c64.cart?.canSave || this.c64.cart.changes === this.cartSaved) return { path, data };
+      }
+    } catch { return { path: null, data: null }; }
+  }
+
+  private useCartSave(s: { path: string | null; data: Uint8Array | null }): void {
+    const c = this.c64.cart;
+    this.cartSavePath = s.path; this.cartHasSave = false;
+    if (!c?.canSave) return;
+    if (s.data) {
+      if (c.importSave(s.data)) this.cartHasSave = true;
+      else { this.cartSavePath = null; toast(`The saved game ${s.path} is damaged, so it isn't used and nothing will be saved over it`, true, 12000); }
+    }
+    this.cartSaved = this.cartSeen = c.changes; this.cartQuiet = 0;
+  }
+
+  private async eraseCartSave(): Promise<void> {
+    const path = this.cartSavePath, start = this.lastStart;
+    if (!path || await choose("Erase this cartridge's saved games?", 'High scores and saved games go to the recycle bin, and the cartridge restarts as it came.', [['yes', 'Erase']]) !== 'yes') return;
+    if (this.cartSavePath !== path) return;
+    this.cartSaved = this.c64.cart?.changes ?? 0;
+    await this.diskWrites;
+    try { await window.host.trashPath(path); } catch (e) { toast(`Could not erase ${path}: ${(e as Error)?.message ?? e}`, true, 6000); return; }
+    this.cartHasSave = false;
+    this.c64.attachCartridge(null);
+    if (start && /\.crt$/i.test(start.name)) await this.attach(start.name, start.data, true, start.path); else this.c64.hardReset();
   }
 
   /** A new disk went in: remember the .d64 it came from, if any. */
@@ -2194,6 +2284,7 @@ export class App {
     if (this.frameCap) this.captureFrame();
     if (this.pendingFrameHook && this.pendingFrameHook()) this.pendingFrameHook = null;
     this.checkDiskWriteBack();
+    this.checkCartSave();
     if (this.c64.frameCount % this.rewindEvery === 0) {
       this.rewind.push(this.c64.saveState());
       if (this.rewind.length > 120) this.rewind.shift();

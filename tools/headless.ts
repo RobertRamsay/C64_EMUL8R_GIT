@@ -800,6 +800,57 @@ if (roms.dos1541) {
   check('cartridge types that are not emulated are known', t(0) && t(32) && t(60) && !t(1) && !t(3) && !t(86));
 }
 
+// ---- cartridges that save: flash commands and the GMod2's EEPROM, driven over the CPU's bus
+{
+  const image = (type: number): Uint8Array => {
+    const out = new Uint8Array(0x40 + 0x2010), dv = new DataView(out.buffer);
+    const text = (p: number, s: string) => { for (let i = 0; i < s.length; i++) out[p + i] = s.charCodeAt(i); };
+    text(0, 'C64 CARTRIDGE   '); dv.setUint32(0x10, 0x40); dv.setUint16(0x16, type); out[0x18] = type === 32 ? 1 : 0; out[0x19] = type === 32 ? 0 : 1;
+    text(0x40, 'CHIP'); dv.setUint32(0x44, 0x2010); dv.setUint16(0x4c, 0x8000); dv.setUint16(0x4e, 0x2000); out.fill(0x11, 0x50);
+    return out;
+  };
+  const machine = (type: number): C64 => { const m = new C64(); m.loadRoms(roms); m.attachCartridge(Cartridge.parse(image(type))); m.hardReset(); return m; };
+  const wait = (m: C64, cycles: number) => { const end = m.cycles + cycles; while (m.cycles < end) m.read(0x0400); };
+
+  const m = machine(32);
+  const cmd = (v: number) => { m.write(0x8555, 0xaa); m.write(0x82aa, 0x55); m.write(0x8555, v); };
+  const program = (bank: number, a: number, v: number) => { m.write(0xde00, 0); cmd(0xa0); m.write(0xde00, bank); m.write(a, v); };
+  m.write(0xde02, 5); // Ultimax: writes reach the flash
+  cmd(0x90); const ids = [m.read(0x8000), m.read(0x8001), m.read(0x8002), m.peek(0x8000)]; m.write(0x8000, 0xf0);
+  check('EasyFlash: chip ids, not seen by the debugger', ids.join() === '1,164,0,17' && m.read(0x8000) === 0x11, ids.join());
+  program(9, 0x8123, 0x5a); const prog = m.read(0x8123);
+  m.write(0x8123, 0x77); const plain = m.read(0x8123); // without the command nothing is written
+  program(9, 0x8123, 0xff); const s1 = m.read(0x8123), s2 = m.read(0x8123); m.write(0x8000, 0xf0); // 0 to 1 can't be programmed
+  check('EasyFlash: programs a byte, clears bits only', prog === 0x5a && plain === 0x5a && (s1 ^ s2) === 0x40 && !!(s1 & 0x20) && m.read(0x8123) === 0x5a, [prog, plain, s1, s2].join());
+  const save = m.cart!.exportSave();
+  m.write(0xde00, 0); cmd(0x80); m.write(0x8555, 0xaa); m.write(0x82aa, 0x55); m.write(0xde00, 9); m.write(0x8000, 0x30);
+  const b1 = m.read(0x8123), b2 = m.read(0x8123); wait(m, 500000); const st = m.saveState(); const mid = m.read(0x8123) ^ m.read(0x8123); wait(m, 600000);
+  const erased = m.read(0x8123); m.write(0xde00, 0);
+  check('EasyFlash: sector erase takes its time and leaves the other sectors', (b1 ^ b2) === 0x40 && mid === 0x40 && erased === 0xff && m.read(0x8000) === 0x11, [b1, b2, mid, erased].join());
+  m.loadState(deserializeState(serializeState(st))); const again = m.read(0x8123) ^ m.read(0x8123); wait(m, 600000);
+  check('EasyFlash: a snapshot keeps an erase going', again === 0x40 && m.read(0x8123) === 0xff);
+  const n = machine(32); const ok = n.cart!.importSave(save); n.write(0xde02, 5); n.write(0xde00, 9);
+  check('EasyFlash: the save file brings it back', ok && n.read(0x8123) === 0x5a && n.cart!.changes === 0 && n.cart!.exportSave().join() === save.join());
+  check('cartridge saves: damaged or foreign files are refused', !n.cart!.importSave(save.slice(0, 5000)) && !n.cart!.importSave(new Uint8Array(20)) && n.read(0x8123) === 0x5a);
+
+  const g = machine(60);
+  const cs = 0x40, clk = 0x20, di = 0x10;
+  const send = (v: number, bits: number) => { for (let i = bits - 1; i >= 0; i--) { const d = v >> i & 1 ? di : 0; g.write(0xde00, cs | d); g.write(0xde00, cs | d | clk); } g.write(0xde00, cs); };
+  const op = (v: number, bits: number, data?: number) => { g.write(0xde00, 0); g.write(0xde00, cs); send(v, bits); if (data !== undefined) send(data, 16); g.write(0xde00, 0); g.write(0xde00, cs); const busy = g.read(0xde00) >> 7; wait(g, 3000); return [busy, g.read(0xde00) >> 7].join(''); };
+  const get = (a: number, words = 1) => { g.write(0xde00, 0); g.write(0xde00, cs); send(0b110 << 10 | a, 13); const dummy = g.read(0xde00) >> 7; const r: number[] = []; for (let w = 0; w < words; w++) { let v = 0; for (let i = 0; i < 16; i++) { g.write(0xde00, cs | clk); g.write(0xde00, cs); v = v << 1 | g.read(0xde00) >> 7; } r.push(v); } g.write(0xde00, 0); return dummy ? [-1] : r; };
+  op(0b101 << 10 | 5, 13, 0x1234); const locked = get(5)[0];
+  op(0b10011 << 8, 13); const w = op(0b101 << 10 | 5, 13, 0x1234); op(0b101 << 10 | 6, 13, 0xabcd); const two = get(5, 2).join();
+  op(0b111 << 10 | 5, 13); const er = get(5, 2).join(); op(0b10000 << 8, 13); op(0b101 << 10 | 6, 13, 0); const wds = get(6)[0];
+  check('GMod2 EEPROM: write enable, write, read on, erase, busy', locked === 0xffff && w === '01' && two === '4660,43981' && er === '65535,43981' && wds === 0xabcd, [locked, w, two, er, wds].join(' | '));
+  g.write(0xde00, 0); const rom0 = g.read(0x8000); const ram = g.ram[0xe555];
+  const fl = (bank: number, a: number, v: number) => { g.write(0xde00, 0xc0 | bank); g.write(a, v); };
+  fl(0, 0xe555, 0xaa); fl(0, 0xe2aa, 0x55); fl(0, 0xe555, 0xa0); fl(3, 0xe010, 0x42); g.write(0xde00, 3); const v3 = g.read(0x8010);
+  check('GMod2: ROM at $8000 and flash writes at $E000, RAM untouched', rom0 === 0x11 && v3 === 0x42 && g.ram[0xe555] === ram, [rom0, v3].join());
+  const g2 = machine(60); g2.cart!.importSave(g.cart!.exportSave()); g2.write(0xde00, 3);
+  check('GMod2: the save file holds flash and EEPROM', g2.read(0x8010) === 0x42 && g2.cart!.exportSave().join() === g.cart!.exportSave().join() && !g2.cart!.importSave(save.slice(0, 8 + 6)));
+  g.write(0xde00, 0x40); g.hardReset(); check('GMod2 starts its ROM after a reset', g.read(0x8000) === 0x11);
+}
+
 // ---- EasyFlash bank decoding: 1 MB wraps at 64 banks, bigger images use 128 / 256 (2 / 4 MB, as on the Ultimate)
 {
   const crt = (banks: number[]): Uint8Array => {

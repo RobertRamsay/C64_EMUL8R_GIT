@@ -1,5 +1,7 @@
 // CRT cartridge images and bank switching mappers.
 
+import { Eeprom93C86, Flash040, SavePart, packSave, unpackSave } from './cartsave';
+
 export interface CrtChip { type: number; bank: number; addr: number; data: Uint8Array }
 
 export const CART_NAMES: Record<number, string> = {
@@ -25,6 +27,16 @@ export class Cartridge {
   /** EasyFlash: bank bits decoded. 64 banks (1 MB) on the real cartridge; a bigger image gets 128 or 256 (2 / 4 MB) like the Ultimate. */
   private efMask = 0x3f;
   disabled = false;
+  /** the flash chips at $8000 and $A000/$E000, and the EEPROM, of cartridges that can save */
+  private flashLo: Flash040 | null = null;
+  private flashHi: Flash040 | null = null;
+  private eeprom: Eeprom93C86 | null = null;
+  /** GMod2 with bits 6 and 7 set: writes from $8000 up go to the cartridge as in Ultimax mode, reads don't */
+  flashWrite = false;
+  /** the machine's cycle counter, for how long erasing and writing take */
+  now: () => number = () => 0;
+  /** a read that gave a chip's status or data line, which can differ on the next read */
+  onStatusRead: () => void = () => {};
   /** called when EXROM/GAME change */
   onLinesChanged: () => void = () => {};
 
@@ -57,6 +69,12 @@ export class Cartridge {
     if (c.hwType === 32) {
       const banks = Math.max(c.romlBanks.length, c.romhBanks.length);
       c.efMask = banks > 128 ? 0xff : banks > 64 ? 0x7f : 0x3f;
+      c.flashLo = new Flash040(c.romlBanks, c.efMask + 1, () => c.now());
+      c.flashHi = new Flash040(c.romhBanks, c.efMask + 1, () => c.now());
+    }
+    if (c.hwType === 60) {
+      c.flashLo = new Flash040(c.romlBanks, 64, () => c.now());
+      c.eeprom = new Eeprom93C86(() => c.now());
     }
     return c;
   }
@@ -80,8 +98,56 @@ export class Cartridge {
     this.ram.fill(0);
     if (this.hwType === 32) { this.exrom = 1; this.game = 0; } // EasyFlash boots in Ultimax
     if (this.hwType === 10) { this.exrom = 0; this.game = 1; this.epyxCycles = 0; }
-    if (this.hwType === 19) { this.exrom = 0; this.game = 1; }
+    if (this.hwType === 19 || this.hwType === 60) { this.exrom = 0; this.game = 1; }
+    this.flashWrite = false;
+    this.flashLo?.reset(); this.flashHi?.reset(); this.eeprom?.reset();
     this.onLinesChanged();
+  }
+
+  // ---- saving
+  get canSave(): boolean { return !!this.flashLo; }
+  /** goes up with every change to what the cartridge has stored */
+  get changes(): number {
+    this.flashLo?.settle(); this.flashHi?.settle();
+    return (this.flashLo?.changes ?? 0) + (this.flashHi?.changes ?? 0) + (this.eeprom?.changes ?? 0);
+  }
+  /** Everything stored that isn't in the image, as a save file. */
+  exportSave(): Uint8Array {
+    const parts: SavePart[] = [];
+    [this.flashLo, this.flashHi].forEach((f, kind) => { for (const s of [...f?.touched ?? []].sort((a, b) => a - b)) parts.push({ kind, index: s, data: f!.sector(s) }); });
+    if (this.eeprom?.touched) parts.push({ kind: 2, index: 0, data: this.eeprom.data.slice() });
+    return packSave(parts);
+  }
+  /** Put a save file's contents in; false (and nothing changed) when it isn't one for this cartridge. */
+  importSave(d: Uint8Array): boolean {
+    const parts = unpackSave(d), chips = [this.flashLo, this.flashHi];
+    if (!parts || parts.some((p) => (p.kind === 2 ? !this.eeprom : p.index >= (chips[p.kind]?.sectorCount ?? 0)))) return false;
+    for (const p of parts) if (p.kind === 2) this.eeprom!.load(p.data); else chips[p.kind]!.load(p.index, p.data);
+    return true;
+  }
+  saveState(): any {
+    return { bank: this.bank, exrom: this.exrom, game: this.game, ram: this.ram.slice(), flashWrite: this.flashWrite,
+      lo: this.flashLo?.saveState(), hi: this.flashHi?.saveState(), eeprom: this.eeprom?.saveState() };
+  }
+  loadState(s: any): void {
+    this.bank = s.bank; this.exrom = s.exrom; this.game = s.game; this.ram.set(s.ram); this.flashWrite = !!s.flashWrite;
+    this.flashLo?.loadState(s.lo); this.flashHi?.loadState(s.hi); this.eeprom?.loadState(s.eeprom);
+  }
+
+  /** What the CPU reads: a flash chip busy with a command answers with its status or ids. */
+  cpuRoml(addr: number): number {
+    if (this.flashLo && !this.flashLo.plain) { this.onStatusRead(); return this.flashLo.read(this.bank, addr & 0x1fff); }
+    return this.readRoml(addr);
+  }
+  cpuRomh(addr: number): number {
+    if (this.flashHi && !this.flashHi.plain) { this.onStatusRead(); return this.flashHi.read(this.bank, addr & 0x1fff); }
+    return this.readRomh(addr);
+  }
+  /** Writes the cartridge port sees: $8000-$9FFF and $E000-$FFFF in Ultimax mode. */
+  writeRom(addr: number, v: number): void {
+    if (this.hwType === 60) { if (this.flashWrite && addr >= 0xe000) this.flashLo!.write(this.bank, addr & 0x1fff, v); return; }
+    if (addr < 0xa000) this.flashLo?.write(this.bank, addr & 0x1fff, v);
+    else if (addr >= 0xe000) this.flashHi?.write(this.bank, addr & 0x1fff, v);
   }
 
   readRoml(addr: number): number {
@@ -109,6 +175,12 @@ export class Cartridge {
     if (this.hwType === 15) { this.bank = addr & 0x3f; return undefined; }
     if (this.hwType === 17) { this.bank = addr & 0x0f; return undefined; }
     return undefined;
+  }
+  /** GMod2: the EEPROM's data line, on bit 7 of $DE00 while it is selected; the other bits are open. */
+  readEeprom(bus: number): number | undefined {
+    if (!this.eeprom || !this.exrom) return undefined;
+    this.onStatusRead();
+    return this.eeprom.dataOut << 7 | (bus & 0x7f);
   }
   /** Does this cartridge answer at $DFxx (IO2)? Then writes there are the cartridge's, not an REU's. */
   get usesIO2(): boolean { return this.hwType === 8 || this.hwType === 10 || this.hwType === 32; }
@@ -138,10 +210,11 @@ export class Cartridge {
           this.onLinesChanged();
         }
         break;
-      case 60: { // GMod2: bits 0-5 bank, bit 6 disables ROM (EXROM high)
+      case 60: { // GMod2: bits 0-5 bank, bit 6 disables ROM (EXROM high) and selects the EEPROM (clock bit 5, data in bit 4)
+        this.eeprom?.lines(v >> 6 & 1, v >> 5 & 1, v >> 4 & 1);
         this.bank = v & 0x3f;
-        const ex = v & 0x40 ? 1 : 0;
-        if (ex !== this.exrom) { this.exrom = ex; this.onLinesChanged(); }
+        const ex = v & 0x40 ? 1 : 0, fw = (v & 0xc0) === 0xc0;
+        if (ex !== this.exrom || fw !== this.flashWrite) { this.exrom = ex; this.flashWrite = fw; this.onLinesChanged(); }
         break;
       }
     }

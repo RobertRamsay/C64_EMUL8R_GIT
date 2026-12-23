@@ -170,6 +170,8 @@ export class C64 implements CpuBus, VicMemory {
   cpuPortData = 0x37;
   private readMap = new Uint8Array(16);
   private ultimax = false;
+  /** a GMod2 in flash mode takes writes from $8000 up */
+  private cartWrites = false;
   private vicBankBase = 0;
   private vicCharRom = true;
 
@@ -414,6 +416,7 @@ export class C64 implements CpuBus, VicMemory {
     const m = this.readMap;
     m.fill(M_RAM);
     this.ultimax = !game && !!exrom;
+    this.cartWrites = !!this.cart?.flashWrite;
     if (this.ultimax) {
       for (let i = 1; i < 16; i++) m[i] = M_OPEN;
       m[8] = m[9] = M_ROML;
@@ -433,7 +436,7 @@ export class C64 implements CpuBus, VicMemory {
 
   attachCartridge(c: Cartridge | null): void {
     this.cart = c;
-    if (c) c.onLinesChanged = () => this.updateMap();
+    if (c) { c.onLinesChanged = () => this.updateMap(); c.now = () => this.cycles; c.onStatusRead = () => { this.writes++; }; }
     this.updateMap();
   }
 
@@ -535,7 +538,8 @@ export class C64 implements CpuBus, VicMemory {
     if (addr === 0xff00 && this.reu?.armed) this.reuTransfer();
   }
 
-  private readMem(addr: number): number {
+  /** `peek`: the debugger is looking; a cartridge chip's status must not move on */
+  private readMem(addr: number, peek = false): number {
     if (addr < 2) return addr === 0 ? this.cpuPortDir : this.readPort();
     switch (this.readMap[addr >> 12]) {
       case M_RAM: return this.ram[addr];
@@ -543,8 +547,8 @@ export class C64 implements CpuBus, VicMemory {
       case M_KERNAL: return this.kernal[addr & 0x1fff];
       case M_CHAR: return this.chargen[addr & 0x0fff];
       case M_IO: return this.readIO(addr);
-      case M_ROML: return this.cart ? this.cart.readRoml(addr) : this.ram[addr];
-      case M_ROMH: return this.cart ? this.cart.readRomh(addr) : this.ram[addr];
+      case M_ROML: return this.cart ? (peek ? this.cart.readRoml(addr) : this.cart.cpuRoml(addr)) : this.ram[addr];
+      case M_ROMH: return this.cart ? (peek ? this.cart.readRomh(addr) : this.cart.cpuRomh(addr)) : this.ram[addr];
       default: return this.vic.lastBus;
     }
   }
@@ -565,7 +569,8 @@ export class C64 implements CpuBus, VicMemory {
     }
     const seg = this.readMap[addr >> 12];
     if (seg === M_IO) { this.writeIO(addr, v); return; }
-    if (this.ultimax && seg !== M_RAM) return; // unmapped in ultimax
+    if (this.ultimax && seg !== M_RAM) { this.cart?.writeRom(addr, v); return; } // the cartridge's, or unmapped
+    if (this.cartWrites && addr >= 0x8000) { if (addr >> 12 === 0xd) this.writeIO(addr, v); else this.cart!.writeRom(addr, v); return; }
     this.ram[addr] = v;
   }
 
@@ -606,7 +611,7 @@ export class C64 implements CpuBus, VicMemory {
     if (page === 0xdd) return this.cia2.read(addr);
     if (page === 0xde) {
       if (this.isSid2(addr)) { this.syncSid(); return this.sid2!.read(addr); }
-      const v = this.cart?.readIO1(addr);
+      const v = this.cart?.readIO1(addr) ?? this.cart?.readEeprom(this.vic.lastBus);
       return v ?? this.vic.lastBus;
     }
     // $DFxx
@@ -719,7 +724,7 @@ export class C64 implements CpuBus, VicMemory {
       if (page === 0xdf && this.reu) return this.reu.peek(addr);
       return 0xff;
     }
-    return this.readMem(addr);
+    return this.readMem(addr, true);
   }
   /** Write as the CPU would (including I/O) - used by the monitor. */
   poke(addr: number, v: number): void {
@@ -1445,7 +1450,7 @@ export class C64 implements CpuBus, VicMemory {
       cia1: this.cia1.saveState(), cia2: this.cia2.saveState(),
       drive: this.drive.enabled ? this.drive.saveState() : null,
       reu: this.reu ? { pages: this.reu.savePages() } : null,
-      cart: this.cart ? { bank: this.cart.bank, exrom: this.cart.exrom, game: this.cart.game, ram: this.cart.ram.slice() } : null,
+      cart: this.cart ? this.cart.saveState() : null,
       tape: this.tape.saveState(),
       iec: { ...this.iec },
       turboRegs: { mhz: this.regMhz, badlines: this.regBadlines, on: this.regTurboOn },
@@ -1474,7 +1479,7 @@ export class C64 implements CpuBus, VicMemory {
     if (s.sampler) this.sampler.loadState(s.sampler); else this.sampler.reset();
     this.vdrive.loadState(s.vdrive);
     this.sampler.lastClock = this.cycles;
-    if (s.cart && this.cart) { this.cart.bank = s.cart.bank; this.cart.exrom = s.cart.exrom; this.cart.game = s.cart.game; this.cart.ram.set(s.cart.ram); }
+    if (s.cart && this.cart) this.cart.loadState(s.cart);
     this.tape.loadState(s.tape);
     Object.assign(this.iec, s.iec);
     const t = s.turboRegs ?? { mhz: -1, badlines: null, on: true };
