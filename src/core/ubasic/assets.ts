@@ -186,6 +186,21 @@ export function pathInside(file: string, dir: string): string {
   return same ? f.slice(d.length) : '';
 }
 
+/**
+ * Why an included file can't be found, and what to do about it. folder: where it was looked for ('' = the program
+ * isn't saved, so nowhere); names: the files in there (null = there's no such folder).
+ */
+export function missingFile(path: string, folder: string, names: string[] | null): string {
+  if (!folder) return `Can't find "${path}": this program isn't saved yet, so there's no folder to look in. Save it, and put the file in the same folder`;
+  const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1, name = path.slice(cut).toLowerCase();
+  if (!names) return `Can't find "${path}": there's no folder ${folder}`;
+  // Windows hides the end of names (COWBOY.koa.png shows as COWBOY.koa), and one is easily left out or mixed up
+  const stem = (n: string) => (n.indexOf('.') > 0 ? n.slice(0, n.indexOf('.')) : n), others = names.filter((n) => !/\.ubp?$/i.test(n));
+  const near = [(n: string) => n === name, (n: string) => n.startsWith(name + '.'), (n: string) => stem(n) === stem(name)]
+    .map((like) => others.filter((n) => like(n.toLowerCase()))).find((l) => l.length) ?? [];
+  return `Can't find "${path}" in ${folder}. ${near.length ? `Did you mean ${near.slice(0, 3).map((n) => `"${path.slice(0, cut)}${n}"`).join(' or ')}?` : 'Put the file there, or write its full path'}`;
+}
+
 // ------------------------------------------------------------- little pictures
 /** px: C64 colours, 255 = see-through */
 export interface Thumb { w: number; h: number; px: Uint8Array }

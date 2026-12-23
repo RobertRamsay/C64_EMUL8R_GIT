@@ -1,5 +1,5 @@
 // The list of included files (src/core/ubasic/assets.ts).   node build.mjs --tests && node dist/tests/assetstest.js
-import { assetThumb, badAssetName, detectAsset, freeAssetName, freeFrames, includeLine, includeSpot, listAssets, pathInside, whyNot, type AssetKind } from '../src/core/ubasic/assets';
+import { assetThumb, badAssetName, detectAsset, freeAssetName, freeFrames, includeLine, includeSpot, listAssets, missingFile, pathInside, whyNot, type AssetKind } from '../src/core/ubasic/assets';
 import { compileProject } from '../src/core/ubasic/project';
 import { writeSpd } from '../src/core/sprites';
 
@@ -53,6 +53,14 @@ const zeros = (k: number) => new Uint8Array(k);
     try { compileProject({ name: 'p', start: 0, scripts: [{ name: 'main', text: src.join('\n') }] }, { files: new Map([[file, data]]) }); ok(true, kind); } catch (e) { ok(false, `${kind} compiles`, (e as Error).message); }
     is(listAssets([src.join('\n')]).map((a) => [a.kind, a.path]), [[kind, file]], `${kind} listed`);
   }
+}
+{ // a file that isn't there
+  const m = (p: string, names: string[] | null, dir = 'D:\\g') => missingFile(p, dir, names);
+  ok(/isn't saved yet/.test(m('COWBOY.bitmap', null, '')), 'not saved', m('COWBOY.bitmap', null, ''));
+  ok(/in D:\\g\. Did you mean "COWBOY\.bitmap\.koa"\?$/.test(m('COWBOY.bitmap', ['x.koa', 'COWBOY.bitmap.koa', 'cowboy.ub'])), 'a hidden ending', m('COWBOY.bitmap', ['COWBOY.bitmap.koa']));
+  ok(/"gfx\/cowboy\.koa"\?$/.test(m('gfx/COWBOY.bitmap', ['cowboy.koa'])), 'another ending, in a folder', m('gfx/COWBOY.bitmap', ['cowboy.koa']));
+  ok(/Did you mean "Cowboy\.koa"\?$/.test(m('COWBOY.KOA', ['Cowboy.koa', 'cowboy.koa.bak'])), 'capitals');
+  ok(/Put the file there/.test(m('a.koa', ['cowboy.ub', 'a.ub'])), 'nothing like it'); ok(/no folder D:\\g/.test(m('a.koa', null)), 'no such folder');
 }
 { // little pictures
   const k = zeros(10003); k[2] = 0b00011011; k[8002] = 0x25; k[9002] = 7; k[10002] = 6;

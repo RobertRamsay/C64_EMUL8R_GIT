@@ -59,7 +59,7 @@ import ex42 from '../../../examples/emul8r-basic/42-sorting.ub';
 import ex43 from '../../../examples/emul8r-basic/43-ultimate-lights.ub';
 import ex44 from '../../../examples/emul8r-basic/44-assembler-file.ub';
 import { PaletteEditor } from './paletteEditor';
-import { detectAsset, freeAssetName, freeFrames, guessWidth, includeLine, includeSpot, isFullPath, listAssets, pathInside, whyNot, type Asset, type AssetKind } from '../../core/ubasic/assets';
+import { detectAsset, freeAssetName, freeFrames, guessWidth, includeLine, includeSpot, isFullPath, listAssets, missingFile, pathInside, whyNot, type Asset, type AssetKind } from '../../core/ubasic/assets';
 import { readSpriteFile } from '../../core/sprites';
 import { ARCHIVE_EXTENSIONS } from '../../core/archive';
 import { neededFiles, pathFrom } from '../../core/ubasic/asmfile';
@@ -357,6 +357,8 @@ export class UBEditor {
   /** included files read so far, by the path written in the program; paths already tried */
   private files = new Map<string, Uint8Array>();
   private tried = new Set<string>();
+  /** what to say about the ones that weren't found */
+  private missing = new Map<string, string>();
   /** assembler files changed here and not saved yet, by the path written in the program */
   private drafts = new Map<string, string>();
   private asm: AsmView;
@@ -508,7 +510,7 @@ export class UBEditor {
     this.check();
     this.setOpen(s.open, false);
     if (folderAt) void this.reopen(folderAt);
-    window.addEventListener('focus', () => void this.syncFolder());
+    window.addEventListener('focus', () => { if (this.folder) void this.syncFolder(); else void this.lookAgain(); });
   }
 
   get isOpen(): boolean { return !this.pane.hidden; }
@@ -1353,7 +1355,7 @@ export class UBEditor {
     try {
       const inc = neededFiles(this.allText(), this.files);
       if (inc.some(({ path: p }) => !this.files.has(p) && !this.tried.has(p))) void this.loadIncludes(false);
-      result = compileProject(this.proj, { files: this.files });
+      result = compileProject(this.proj, { files: this.files, missing: this.missing });
       this.problems = result.warnings.map((w) => ({ script: w.script ?? 0, line: w.line, col: w.col, msg: w.message, kind: 'warn' as const, inFile: w.inFile }));
     } catch (e) {
       if (!(e instanceof UBError)) { console.error(e); this.problems = [{ script: this.cur, line: 1, col: 1, msg: 'The compiler hit a problem: ' + (e as Error).message, kind: 'err' }]; }
@@ -1538,10 +1540,29 @@ export class UBEditor {
         done.add(p); more = true;
         this.tried.add(p);
         const data = await this.readInclude(p);
-        if (data) { this.files.set(p, data); changed = true; } else if (this.files.delete(p)) changed = true;
+        if (data) { this.files.set(p, data); this.missing.delete(p); changed = true; continue; }
+        if (this.files.delete(p)) changed = true;
+        const why = await this.whyMissing(p);
+        if (why !== this.missing.get(p)) { this.missing.set(p, why); changed = true; }
       }
     }
     if (changed && !force) this.check(); else this.drawList(); // a missing file shows in the list
+  }
+
+  /** Back from another program: files that weren't there may be now. */
+  private async lookAgain(): Promise<void> {
+    const gone = neededFiles(this.allText(), this.files).filter(({ path: p }) => !this.files.has(p) && this.tried.has(p));
+    if (!gone.length) return;
+    for (const { path: p } of gone) this.tried.delete(p);
+    await this.loadIncludes(false);
+  }
+
+  private async whyMissing(p: string): Promise<string> {
+    const at = await this.hostPathOf(p);
+    if (!at) return missingFile(p, '', null);
+    const dir: string = await window.host.dirname(at);
+    const names: string[] | null = await window.host.listDir(dir).then((l: { name: string; isDir: boolean }[]) => l.filter((x) => !x.isDir).map((x) => x.name), () => null);
+    return missingFile(p, dir, names);
   }
 
   private async readInclude(p: string): Promise<Uint8Array | null> {
@@ -1879,7 +1900,7 @@ export class UBEditor {
     if (err) { toast(`${this.where(err)}: ${err.msg}`, true, 5000); this.jumpTo(err); return null; }
     const title = this.isProject ? this.proj.name : this.baseName();
     try {
-      const r = compileProject(this.proj, { files: this.files, source: true, devMachine: true });
+      const r = compileProject(this.proj, { files: this.files, missing: this.missing, source: true, devMachine: true });
       const out = devMachineProject(r, title);
       return { title, data: new TextEncoder().encode(JSON.stringify(out.project)), summary: out.summary };
     } catch (e) {
@@ -1957,7 +1978,7 @@ export class UBEditor {
       }
     }
     try {
-      const r = compileProject(proj, { files });
+      const r = compileProject(proj, { files, missing: this.missing });
       const warn = (w: UBError) => this.problemOut({ script: w.script ?? 0, line: w.line, col: w.col, msg: w.message, kind: 'warn' }, proj, project);
       return { ok: true, ...summary(r), warnings: r.warnings.map(warn), ...(missing.length ? { missing_files: missing } : {}) };
     } catch (e) {
@@ -2014,7 +2035,7 @@ export class UBEditor {
     const s = this.app.settings.ub;
     s.path = path;
     s.saved = saved;
-    this.files.clear(); this.tried.clear();
+    this.files.clear(); this.tried.clear(); this.missing.clear();
     this.drafts = new Map(drafts);
     this.closeAsm();
     this.isProject = project;
@@ -2097,7 +2118,7 @@ export class UBEditor {
         const p = await window.host.saveFile(`${base}.${this.isProject ? PROJECT_EXT : 'ub'}`, data, this.isProject ? PROJECT_FILTERS : PROGRAM_FILTERS);
         if (!p) return false;
         s.path = p;
-        this.files.clear(); this.tried.clear();
+        this.files.clear(); this.tried.clear(); this.missing.clear();
       }
     } catch (e) {
       toast('Could not save: ' + (e as Error).message, true, 5000);
@@ -2106,7 +2127,7 @@ export class UBEditor {
     s.saved = text;
     this.remember(s.path);
     if (!(await this.saveDrafts())) return false;
-    this.paint();
+    this.check();   // saved in a folder now: included files can be found
     toast(`Saved ${s.path.split(/[\\/]/).pop()}`, false, 1500);
     return true;
   }

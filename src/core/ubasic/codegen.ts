@@ -110,6 +110,8 @@ const hex4 = (v: number) => '$' + v.toString(16).toUpperCase().padStart(4, '0');
 export interface CompileOptions {
   /** the contents of included files, by the path written in the program */
   files?: ReadonlyMap<string, Uint8Array>;
+  /** why a file isn't in `files`, when the caller knows more (see missingFile in assets.ts) */
+  missing?: ReadonlyMap<string, string>;
   /** internal: where the code goes when included files need its usual place */
   org?: number;
   /** internal: every label's address in the build before (see AsmFiles) */
@@ -590,6 +592,7 @@ class Gen {
     return m;
   }
 
+  private missing(path: string): string { return this.opts.missing?.get(path) ?? `Can't find the file "${path}". Put it next to the program (save the program first), or write its full path`; }
   private err(msg: string, at: Pos): never { throw new UBError(msg, at.line, at.col); }
 
   // ------------------------------------------------------------ included files
@@ -602,7 +605,7 @@ class Gen {
       if (this.includes.has(s.name)) this.err(`Two included files are called "${s.name}"`, s);
       if (this.arrays.has(s.name) || this.routines.has(s.name)) this.err(`"${s.name}" is already a list, procedure or function`, s);
       let data = this.opts.files?.get(s.path);
-      if (!data) this.err(`Can't find the file "${s.path}". Put it next to the program (save the program first), or write its full path`, s);
+      if (!data) this.err(this.missing(s.path), s);
       const label = 'inc_' + s.name;
       const inc: Include = { kind: s.kind, label, size: data.length, at: s, width: s.width };
       switch (s.kind) {
@@ -703,7 +706,7 @@ class Gen {
     if (!this.asmLines.length) return;
     this.asmLines.forEach((s, i) => {
       if (this.asmLines.findIndex((x) => x.path === s.path) !== i) this.err(`"${s.path}" is included twice`, s);
-      if (!this.opts.files?.has(s.path)) this.err(`Can't find the file "${s.path}". Put it next to the program (save the program first), or write its full path`, s);
+      if (!this.opts.files?.has(s.path)) this.err(this.missing(s.path), s);
       const u = this.inAsm(() => parseAsmFile(s.path, this.opts.files!, i), i);
       this.asmUnits.push(u);
       for (const w of u.warnings) this.warnings.push(this.asmError(w.msg, w.at, i));
@@ -862,7 +865,7 @@ class Gen {
       if (s.k === 'spriteDefine') addFrame(s.frame, s.data, s);
       else if (s.k === 'includeSprites') {
         const data = this.opts.files?.get(s.path);
-        if (!data) this.err(`Can't find the file "${s.path}". Put it next to the program (save the program first), or write its full path`, s);
+        if (!data) this.err(this.missing(s.path), s);
         let got: Uint8Array[];
         try { got = readSpriteFile(s.path, data).sprites; } catch (e) { this.err(`"${s.path}" isn't a sprite file I can read: ${(e as Error).message}`, s); }
         if (!got.length) this.err(`"${s.path}" has no sprites in it`, s);
