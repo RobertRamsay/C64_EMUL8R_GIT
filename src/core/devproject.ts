@@ -145,7 +145,8 @@ const OPCODES = 'adc and asl bcc bcs beq bit bmi bne bpl brk bvc bvs clc cld cli
 const STATEMENT = new RegExp(`^\\s*(?:$|[.!{}*#]|\\w+:|//|/\\*|(?:${OPCODES.replace(/ /g, '|')})(?:\\.\\w+)?(?:\\s+[^\\s;]+(?:\\s*[-+*/,]\\s*[^\\s;]+)*)?\\s*(?:;|//|$))`, 'i');
 
 /** A source with ; comments (ACME, 64tass, ca65, DASM) with // ones, as KickAssembler has them, and which lines changed.
- *  In KickAssembler a ; goes between two statements: those stay, and so does one in a string, a comment or .for (...). */
+ *  In KickAssembler a ; goes between two statements: "nop; nop" stays, and so does one in a string, a comment or .for (...).
+ *  "nop   ; jmp loop" could be either: it's changed too (a space in front is how comments are written), but isn't in lines. */
 export function kickComments(text: string): { text: string; lines: number[] } {
   const lines: number[] = [];
   let block = false;
@@ -160,8 +161,10 @@ export function kickComments(text: string): { text: string; lines: number[] } {
       else if (c === '/' && l[i + 1] === '*') { block = true; i++; }
       else if (c === '(') depth++;
       else if (c === ')') depth--;
-      else if (c === ';' && depth <= 0 && (!l.slice(0, i).trim() || !STATEMENT.test(l.slice(i + 1)))) {
-        lines.push(n + 1);
+      else if (c === ';' && depth <= 0) {
+        const sure = !l.slice(0, i).trim() || !STATEMENT.test(l.slice(i + 1));
+        if (!sure && (!/\s/.test(l[i - 1]) || !l.slice(i + 1).trim())) continue;
+        if (sure) lines.push(n + 1);
         return l.slice(0, i) + '//' + l.slice(i).replace(/^;+/, '');
       }
     }

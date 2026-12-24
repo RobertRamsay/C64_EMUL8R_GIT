@@ -41,6 +41,16 @@ is(kickComments('; Code; for\n;; two\n  sta $d020   ; the border\n lda #1; sta $
 is(countCode("' hi\n\ncls\nasm\n  ; no\n  lda #1\n  rts\nend asm\nprint 1 ' x\n", false), { basic: 4, asm: 2 }, 'lines of a script');
 is(countCode('// a\n; b\n/* c\n d */ nop\n\nx: .text "/*"\n rts // e\n', true), { basic: 0, asm: 3 }, 'lines of an assembler file');
 
+is(kickComments('nop ; jmp loop\nnop; nop\n;lda #1\n rts ;\n').text, 'nop // jmp loop\nnop; nop\n//lda #1\n rts ;\n', 'code that was commented out stays out');
+is(kickComments('nop ; jmp loop').lines, [], 'which alone is no reason to ask');
+// words that are commands, in comments: they never count, in a file for BASIC, in asm ... end asm, or as a script's own comments
+const words = 'for if .for #import * = $1000 lda #1 : jmp my_code: rts end asm {';
+for (const m of [';', '//']) {
+  const file = `${m} ${words}\n${m}${words}\nmy_code: ${m} ${words}\n  sta $d020 ${m} ${words}\n  rts ${m} jmp my_code\n`, bare = 'my_code:\n  sta $d020\n  rts\n';
+  const made = (asm: string, line = '') => [...compileProject({ name: 'x', start: 0, scripts: [{ name: 'main', text: `include asm "code.asm"\nmy_code 5\nasm\n  nop${line}\nend asm\n` }] }, { files: new Map([['code.asm', new TextEncoder().encode(asm)]]) }).prg];
+  is(made(file, ` ${m} ${words}\n  ${m} ${words}`), made(bare), `${m} comments make no code`);
+}
+
 // ---- options
 is(splitArgs('-define X  -libdir "my lib"'), ['-define', 'X', '-libdir', 'my lib'], 'split'); is(joinArgs(['-libdir', 'my lib']), '-libdir "my lib"', 'joined');
 for (const a of [['-define', 'A1'], [':x=5 6'], ['-libdir', 'lib', '-showmem'], []]) ok(!badKickOption(a), `allowed ${a}`, badKickOption(a));
@@ -88,6 +98,15 @@ if (jar) {
     const d = readDbg(decodeText(readFileSync(prg.replace(/prg$/, 'dbg'))), root, t.main), bytes = readFileSync(prg);
     ok(d.spans.length > 0 && d.spans.every((s) => s.file === t.main || s.file === 'lib/screen.asm'), `${t.id}: lines known`, d.spans.slice(0, 2)); ok(d.labels.some((l) => l.name === 'start'), `${t.id}: labels`); is(startAddress(bytes, d.labels), undefined, `${t.id}: RUN starts it`);
   }
+  // comments full of commands, with the real assembler: // as they are, ; once changed
+  const made = ([';', '//', ''] as const).map((m, k) => {
+    const root = join(dir, `c${k}`), prg = join(root, 'code.prg'), c = m && `${m} ${words}`;
+    mkdirSync(root);
+    writeFileSync(join(root, 'code.asm'), kickComments(`${c}\nmy_code: ${c}\n  sta $d020 ${c}\n  rts ${m && m + ' jmp my_code'}\n`).text);
+    execFileSync('java', kickCommand({ jar, main: join(root, 'code.asm'), build: root, prg, args: [], libdir: (p) => p }), { cwd: root });
+    return [...readFileSync(prg)];
+  });
+  is(made[0], made[2], 'KickAssembler: ; comments, changed, make no code'); is(made[1], made[2], 'KickAssembler: // comments make no code');
 } else console.log('(KICKASS not set: the real assembler was not tried)');
 console.log(fails ? `${fails} of ${n} FAILED` : `project folders: all ${n} passed`);
 process.exit(fails ? 1 : 0);
