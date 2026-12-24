@@ -45,6 +45,8 @@ export class CPU6510 {
   /** Set when an interrupt sequence was just taken (debugger). */
   lastWasInterrupt = 0; // 0 none, 1 irq, 2 nmi
   private skipPoll = false;
+  /** called just before an interrupt's vector is read (a freezer cartridge switches the memory map there) */
+  onVector: ((vector: number) => void) | null = null;
   /** Set by the bus when a read had to wait for BA (VIC DMA), with the IRQ
    *  state sampled on the first waiting cycle. CLI and SEI use it: see exec. */
   stalled = false;
@@ -199,6 +201,7 @@ export class CPU6510 {
     let vec = vector;
     if (vector === 0xfffe && this.nmiPending) { vec = 0xfffa; this.nmiPending = false; }
     this.fi = 1;
+    if (this.onVector) this.onVector(vec);
     this.pc = this.rd(vec) | (this.rd(vec + 1) << 8);
     // the sequence doesn't poll at its end: the handler's first instruction always runs
     this.skipPoll = true;

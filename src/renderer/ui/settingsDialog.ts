@@ -353,7 +353,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
   keys(_app, el) {
     const rows: [string, string][] = [
       ['Ctrl+O', 'Open & autostart'], ['Drag & drop', 'Autostart (hold Shift to only attach)'], ['Ctrl+U', 'Ultimate-style file browser'], ['Ctrl+E', 'EMUL8R BASIC editor (Ctrl+Enter or F5 runs the program, Ctrl+Shift+Enter on a real C64 Ultimate)'], ['Ctrl+F / Ctrl+H / Ctrl+/', 'In the EMUL8R BASIC editor: find / replace / comment lines'], ['Ctrl+Shift+U', 'Send the program to a real C64 Ultimate'],
-      ['F9 / Ctrl+P', 'Pause / resume'], ['Ctrl+R / Ctrl+Shift+R', 'Soft / hard reset'], ['Ctrl+W', 'Warp mode'],
+      ['F9 / Ctrl+P', 'Pause / resume'], ['Ctrl+R / Ctrl+Shift+R', 'Soft / hard reset'], ['Ctrl+W', 'Warp mode'], ['Ctrl+Shift+F', 'Freeze (Action Replay, Final Cartridge III)'],
       ['Ctrl+S / Ctrl+L', 'Quick save / load state'], ['Ctrl+Z (hold)', 'Rewind'], ['Ctrl+J', 'Swap joystick ports'],
       ['Ctrl+Shift+V', 'Type clipboard text'], ['Ctrl+Enter', 'Fullscreen'], ['F12 / Ctrl+D', 'Toggle debugger'],
       ['F10', 'Step over (debugger)'], ['F11 / Shift+F11', 'Step into / step out'],

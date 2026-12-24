@@ -125,6 +125,7 @@ export class App {
     // only the colours change: no re-layout, so dragging a colour picker stays smooth
     this.c64.uci.onPalette = () => { this.video.setPalette(this.screenPaletteHex()); this.video.redraw(); };
     this.ubEditor = new UBEditor(this);
+    this.c64.onFreezeBlocked = () => toast('This program blocks the freeze button (it keeps the NMI line busy). Try again at another moment, or use a snapshot (Ctrl+S)', true, 6000);
     this.buildToolbar();
     this.buildReuStatus();
     document.getElementById('brand-ver')!.textContent = 'v' + __APP_VERSION__;
@@ -382,6 +383,9 @@ export class App {
     main.append(h('span', { class: 'tb-sep' }));
     this.pauseBtn = btn('', { icon: 'pause', title: 'Pause / resume (F9)', onClick: () => this.togglePause() });
     main.append(this.pauseBtn);
+    this.freezeBtn = btn('', { icon: 'freeze', title: "The cartridge's freeze button (Ctrl+Shift+F)", onClick: () => this.freeze() });
+    this.freezeBtn.hidden = true;
+    main.append(this.freezeBtn);
     const reset = btn('', { icon: 'reset', title: 'Reset (Ctrl+R soft, Ctrl+Shift+R hard)' });
     main.append(reset);
     dropdown(reset, () => [
@@ -704,6 +708,7 @@ export class App {
       else if (ctrl && e.shiftKey && e.code === 'KeyU') void this.sendToUltimate();
       else if (ctrl && e.code === 'KeyU') this.ultimate.toggle();
       else if (ctrl && e.code === 'KeyS') this.quickSave();
+      else if (ctrl && e.shiftKey && e.code === 'KeyF') { if (!e.repeat) this.freeze(); }
       else if (ctrl && e.code === 'KeyF') void this.toggleFrameCapture();
       else if (ctrl && e.code === 'KeyL') void this.quickLoad();
       else if (ctrl && e.code === 'KeyD') this.setDebugger(!this.settings.ui.debugger);
@@ -1025,7 +1030,11 @@ export class App {
       if (!fromArchive) await this.prepareFolderSession(name, path);
       if (autostart) { this.programMachine(run?.machine); this.programSid2(ubSid2 ?? (run?.machine?.sid2Address || undefined)); }
       // autostarting other media removes a cartridge that would take over on reset
-      if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) { void this.flushCart(); this.c64.attachCartridge(null); }
+      if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) {
+        // a freezer stays in, switched off, so its button works on the program
+        if (this.c64.cart.canFreeze) this.c64.cart.startOff = true;
+        else { void this.flushCart(); this.c64.attachCartridge(null); }
+      }
       this.sidInfo = null;
       const isDisk = kind === 'd64' || kind === 'g64';
       // a file of its own: the disks of an archive opened before are no longer offered
@@ -1376,6 +1385,16 @@ export class App {
   }
 
   // -------------------------------------------------------------- control
+  private freezeBtn!: HTMLButtonElement;
+  /** Press the freeze button of the Action Replay or Final Cartridge III. */
+  freeze(): void {
+    if (!this.c64.cart?.canFreeze) { toast('Freezing needs an Action Replay or Final Cartridge III: open its .crt first, then the program', true, 5000); return; }
+    this.input.releaseAll(); // the shortcut's own keys are not for the freezer's menu
+    this.c64.freeze();
+    if (!this.running) this.resume();
+    document.getElementById('screen-wrap')!.focus();
+  }
+
   reset(hard: boolean): void {
     this.sidInfo = null;
     if (hard) this.c64.hardReset(); else this.c64.reset();
@@ -2396,6 +2415,7 @@ export class App {
     const warp = this.warpActive;
     st.textContent = !this.c64.hasRoms ? 'NO ROMS' : this.running ? (warp ? 'WARP' : 'RUNNING') : 'PAUSED';
     st.className = 'st-pill ' + (this.running ? (warp ? 'warp' : 'run') : 'pause');
+    if (this.freezeBtn) this.freezeBtn.hidden = !this.c64.cart?.canFreeze;
     const media: string[] = [];
     if (this.mediaLabel) media.push(this.mediaLabel);
     if (this.c64.cart) media.push(`Cart: ${this.c64.cart.name || this.c64.cart.typeName}`);

@@ -797,7 +797,73 @@ if (roms.dos1541) {
 }
 {
   const t = (n: number) => { const x = new Cartridge(); x.hwType = n; return x.supported; };
-  check('cartridge types that are not emulated are known', t(0) && t(32) && t(60) && !t(1) && !t(3) && !t(86));
+  check('cartridge types that are not emulated are known', t(0) && t(32) && t(60) && t(1) && t(3) && !t(9) && !t(86));
+}
+
+// ---- freezers: Action Replay and Final Cartridge III, with ROMs made here
+{
+  // handler: save A, show it ran, end the freeze and go back
+  const rom = (type: number): Uint8Array => {
+    const fc = type === 3, size = fc ? 0x4000 : 0x2000, out = new Uint8Array(0x40 + 4 * (size + 0x10)), dv = new DataView(out.buffer);
+    const text = (p: number, s: string) => { for (let i = 0; i < s.length; i++) out[p + i] = s.charCodeAt(i); };
+    text(0, 'C64 CARTRIDGE   '); dv.setUint32(0x10, 0x40); dv.setUint16(0x16, type);
+    for (let b = 0; b < 4; b++) {
+      const p = 0x40 + b * (size + 0x10), d = p + 0x10, hi = fc ? 0x2000 : 0;
+      text(p, 'CHIP'); dv.setUint32(p + 4, size + 0x10); dv.setUint16(p + 10, b); dv.setUint16(p + 12, 0x8000); dv.setUint16(p + 14, size);
+      out.fill(0xa0 + b, d, d + size);
+      // $E100: PHA / INC $0300 / STA into the cartridge's RAM / JMP $0340 (the way out runs from C64 RAM)
+      out.set([0x48, 0xee, 0x00, 0x03, 0x8d, 0x10, 0x80, 0x4c, 0x40, 0x03], d + hi + 0x100);
+      out.set([0x00, 0xe1, 0x00, 0xe1, 0x00, 0xe1], d + hi + 0x1ffa);
+    }
+    return out;
+  };
+  const out = { 1: [0xa9, 0x46, 0x8d, 0x00, 0xde, 0x68, 0x40], 3: [0xa9, 0xf0, 0x8d, 0xff, 0xdf, 0x68, 0x40] } as Record<number, number[]>;
+  // the program: SEI, KERNAL off, counts in $0400 and copies $8000 (its own RAM) to $0401
+  const start = (type: number, reuSize = 0): C64 => {
+    const m = new C64(); m.loadRoms(roms); m.applyConfig({ reuSize }); const k = Cartridge.parse(rom(type)); m.attachCartridge(k); k.startOff = true; m.hardReset();
+    for (let i = 0; i < 150; i++) m.runFrame();
+    m.ram.set([0x78, 0xa9, 0x35, 0x85, 0x01, 0xa9, 0x77, 0xee, 0x00, 0x04, 0xae, 0x00, 0x80, 0x8e, 0x01, 0x04, 0x4c, 0x07, 0x10], 0x1000);
+    m.ram.set(out[type], 0x0340); m.ram[0x8000] = 0x5c; m.ram[0x8010] = 0x33; m.ram[0x0300] = 0; m.cpu.pc = 0x1000; m.runFrame();
+    return m;
+  };
+  for (const type of [1, 3]) for (const reu of [0, 512]) {
+    const m = start(type, reu), name = `${m.cart!.typeName}${reu ? ' with an REU' : ''}`;
+    const ready = m.atReadyPrompt !== undefined && m.cart!.disabled && m.ram[0x401] === 0x5c && (reu ? (m.write(0xdf02, 0x12), m.read(0xdf02) === 0x12) : true);
+    const seen: number[] = []; let bad = 0; m.onFreezeBlocked = () => { bad++; };
+    for (let n = 1; n <= 3; n++) {
+      m.freeze(); for (let i = 0; i < 3; i++) m.runFrame();
+      const c0 = m.ram[0x400]; m.runFrame(); seen.push(m.ram[0x300], +(m.ram[0x400] !== c0), m.cpu.a);
+    }
+    check(`${name}: freezes a program and lets it go on, three times`, ready && !bad && seen.join() === '1,1,119,2,1,119,3,1,119' && m.ram[0x401] === 0x5c && m.ram[0x8010] === 0x33, `${ready} ${bad} ${seen.join()} ${m.ram[0x8010]}`);
+  }
+  // frozen, saved, loaded: the way back still works
+  for (const type of [1, 3]) {
+    const m = start(type); m.ram.set([0x4c, 0x40, 0x03], 0x0340); m.freeze(); m.runFrame();
+    const s = deserializeState(serializeState(m.saveState())); const n = start(type); n.loadState(s);
+    const held = n.ram[0x300] === 1 && !n.cart!.disabled && n.cart!.game === 0 && n.cart!.exrom === 1 && n.cart!.nmi;
+    n.ram.set(out[type], 0x0340); n.runFrame(); const c0 = n.ram[0x400]; n.runFrame();
+    check(`${n.cart!.typeName}: a snapshot taken while frozen`, held && !n.cart!.nmi && n.ram[0x400] !== c0, `${held}`);
+  }
+  // the program holds the NMI line (a CIA 2 timer it never acknowledges): nothing happens, and it is said
+  {
+    const m = start(1); let blocked = 0; m.onFreezeBlocked = () => { blocked++; };
+    m.ram.set([0x40], 0x0380); m.ram.set([0x80, 0x03], 0xfffa); m.write(0xdd04, 10); m.write(0xdd05, 0); m.write(0xdd0d, 0x81); m.write(0xdd0e, 0x19); m.runFrame();
+    m.freeze(); for (let i = 0; i < 5; i++) m.runFrame(); const c0 = m.ram[0x400]; m.runFrame();
+    check('freezing a program that blocks NMIs does no harm', blocked === 1 && m.cart!.disabled && m.ram[0x300] === 0 && m.ram[0x400] !== c0, `${blocked}`);
+  }
+  // registers
+  {
+    const m = new C64(); m.loadRoms(roms); m.attachCartridge(Cartridge.parse(rom(1))); m.hardReset();
+    const r0 = m.read(0x8000); m.write(0xde00, 0x08); const r1 = [m.read(0x8000), m.read(0xdf00)];
+    m.write(0xde00, 0x20); m.write(0x8005, 0x99); m.write(0xdf07, 0x98); const r2 = [m.read(0x8005), m.ram[0x8005], m.read(0x9f07)];
+    m.write(0xde00, 0x09); const hi = m.read(0xa000);
+    m.write(0xde00, 0x06); m.write(0xde00, 0x00); const off = m.read(0x8005);
+    check('Action Replay: banks, RAM, 16K mode, switching off', r0 === 0xa0 && r1.join() === '161,161' && r2.join() === '153,153,152' && hi === 0xa1 && off === 0x99 && m.cart!.disabled, [r0, ...r1, ...r2, hi, off].join());
+    const f = new C64(); f.loadRoms(roms); f.attachCartridge(Cartridge.parse(rom(3))); f.hardReset();
+    const f0 = [f.read(0x8000), f.read(0xa000)]; f.write(0xdfff, 0x42); const f1 = [f.read(0x8000), f.read(0xde10), f.read(0xdf10)];
+    f.write(0xdfff, 0xf0); f.write(0xdfff, 0x40); f.ram[0x8000] = 0x21;
+    check('Final Cartridge III: banks, I/O pages, hidden register', f0.join() === '160,160' && f1.join() === '162,162,162' && f.read(0x8000) === 0x21 && f.read(0xde10) === 0xa0, [...f0, ...f1].join());
+  }
 }
 
 // ---- cartridges that save: flash commands and the GMod2's EEPROM, driven over the CPU's bus

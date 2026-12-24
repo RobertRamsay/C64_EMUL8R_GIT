@@ -170,6 +170,12 @@ export class C64 implements CpuBus, VicMemory {
   cpuPortData = 0x37;
   private readMap = new Uint8Array(16);
   private ultimax = false;
+  /** Ultimax as the VIC sees it */
+  private vicUltimax = false;
+  /** the freeze button is down and its NMI hasn't been taken yet: frames left until it's let go */
+  private freezeWait = 0;
+  /** the program keeps the NMI line busy, so the freeze button did nothing */
+  onFreezeBlocked: () => void = () => {};
   /** a GMod2 in flash mode takes writes from $8000 up */
   private cartWrites = false;
   private vicBankBase = 0;
@@ -393,7 +399,7 @@ export class C64 implements CpuBus, VicMemory {
     this.vic.reset();
     this.sid.reset(); this.sid2?.reset();
     this.reu?.reset();
-    this.cart?.reset();
+    this.cart?.reset(); this.freezeWait = 0; this.cpu.onVector = null;
     this.uci.reset();
     this.sampler.reset();
     this.clearTurboRegs();
@@ -416,6 +422,7 @@ export class C64 implements CpuBus, VicMemory {
     const m = this.readMap;
     m.fill(M_RAM);
     this.ultimax = !game && !!exrom;
+    this.vicUltimax = this.ultimax && !this.cart!.vicSeesRam;
     this.cartWrites = !!this.cart?.flashWrite;
     if (this.ultimax) {
       for (let i = 1; i < 16; i++) m[i] = M_OPEN;
@@ -436,8 +443,31 @@ export class C64 implements CpuBus, VicMemory {
 
   attachCartridge(c: Cartridge | null): void {
     this.cart = c;
-    if (c) { c.onLinesChanged = () => this.updateMap(); c.now = () => this.cycles; c.onStatusRead = () => { this.writes++; }; }
+    if (c) { c.onLinesChanged = () => this.updateMap(); c.now = () => this.cycles; c.onStatusRead = () => { this.writes++; }; c.onNmi = (a) => this.setNmi(4, a); c.hostRam = this.ram; }
+    this.freezeWait = 0; this.setNmi(4, false);
     this.updateMap();
+  }
+
+  /** The freeze button of an Action Replay or Final Cartridge III. False when no freezer is in. */
+  freeze(): boolean {
+    if (!this.cart?.canFreeze) return false;
+    if (this.freezeWait || this.cart.nmi) return true;
+    this.freezeWait = 3;
+    this.setNmi(4, true);
+    this.cpu.onVector = (vec) => {
+      if (vec !== 0xfffa || !this.freezeWait) return;
+      // the map changes only now: the program's last instruction and the stack writes see its own memory
+      this.freezeWait = 0; this.cpu.onVector = null;
+      if (this.cart) { this.cart.nmi = true; this.cart.freeze(); }
+    };
+    return true;
+  }
+  /** once a frame: an NMI that never comes (the line is held low by another source) is given up */
+  private checkFreeze(): void {
+    if (!this.freezeWait || --this.freezeWait) return;
+    this.cpu.onVector = null;
+    this.setNmi(4, false);
+    this.onFreezeBlocked();
   }
 
   get kernalMapped(): boolean { return this.readMap[0xf] === M_KERNAL; }
@@ -453,12 +483,12 @@ export class C64 implements CpuBus, VicMemory {
   // VIC memory interface
   vicAbs(addr: number): number {
     addr &= 0x3fff;
-    if (!this.ultimax && this.vicCharRom && (addr & 0x3000) === 0x1000) return -1;
+    if (!this.vicUltimax && this.vicCharRom && (addr & 0x3000) === 0x1000) return -1;
     return this.vicBankBase | addr;
   }
   vicRead(addr: number): number {
     addr &= 0x3fff;
-    if (this.ultimax) {
+    if (this.vicUltimax) {
       if ((addr & 0x3000) === 0x3000 && this.cart) return this.cart.readRomh(addr | 0x1000);
     } else if (this.vicCharRom && (addr & 0x3000) === 0x1000) {
       return this.chargen[addr & 0x0fff];
@@ -570,6 +600,7 @@ export class C64 implements CpuBus, VicMemory {
     const seg = this.readMap[addr >> 12];
     if (seg === M_IO) { this.writeIO(addr, v); return; }
     if (this.ultimax && seg !== M_RAM) { this.cart?.writeRom(addr, v); return; } // the cartridge's, or unmapped
+    if (seg === M_ROML && this.cart!.hwType === 1) this.cart!.writeRom(addr, v); // reaches an Action Replay's RAM as well as the C64's
     if (this.cartWrites && addr >= 0x8000) { if (addr >> 12 === 0xd) this.writeIO(addr, v); else this.cart!.writeRom(addr, v); return; }
     this.ram[addr] = v;
   }
@@ -585,9 +616,12 @@ export class C64 implements CpuBus, VicMemory {
     if (d3 > 0) { if (this.config.ultimateAudio) this.sampler.clock(d3); this.sampler.lastClock = this.cycles; }
   }
 
+  /** Nothing in the cartridge port answers at $DExx/$DFxx: no cartridge, or a freezer that is switched off. */
+  private get portFree(): boolean { return !this.cart || this.cart.disabled; }
+
   /** Ultimate Audio registers at this address? (only without a cartridge, like the UCI) */
   private isSampler(addr: number): boolean {
-    return this.config.ultimateAudio && !this.cart && addr >= 0xdf20;
+    return this.config.ultimateAudio && this.portFree && addr >= 0xdf20;
   }
 
   private isSid2(addr: number): boolean {
@@ -611,17 +645,17 @@ export class C64 implements CpuBus, VicMemory {
     if (page === 0xdd) return this.cia2.read(addr);
     if (page === 0xde) {
       if (this.isSid2(addr)) { this.syncSid(); return this.sid2!.read(addr); }
-      const v = this.cart?.readIO1(addr) ?? this.cart?.readEeprom(this.vic.lastBus);
+      const v = this.cart?.readIO1(addr, this.vic.lastBus) ?? this.cart?.readEeprom(this.vic.lastBus);
       return v ?? this.vic.lastBus;
     }
     // $DFxx
-    if (this.config.uci && !this.cart && addr >= 0xdf1c && addr <= 0xdf1f) {
+    if (this.config.uci && this.portFree && addr >= 0xdf1c && addr <= 0xdf1f) {
       this.writes++; // reading the response queues consumes them, so a polling loop isn't idle
       return this.uci.read(addr);
     }
     if (this.isSid2(addr)) { this.syncSid(); return this.sid2!.read(addr); }
     // looking for Ultimate Audio: its version byte (EMUL8R BASIC checks these two before it plays a sample)
-    if ((addr === 0xdf2b || addr === 0xdf3f) && !this.cart) this.ultimateUse.audio = true;
+    if ((addr === 0xdf2b || addr === 0xdf3f) && this.portFree) this.ultimateUse.audio = true;
     if (this.isSampler(addr)) { this.syncSid(); return this.sampler.read(addr); }
     if (this.reu && !this.cart?.usesIO2) return this.reu.read(addr); // a cartridge that answers here comes before the REU, here and for writes
     const v = this.cart?.readIO2(addr);
@@ -679,13 +713,13 @@ export class C64 implements CpuBus, VicMemory {
     if (addr <= 0xdf1d && !this.cart?.usesIO2) {
       if (addr >= 0xdf02 && addr <= 0xdf0a) this.ultimateUse.reu = true;
       else if (addr >= 0xdf1c) this.ultimateUse.uci = true;
-    } else if (addr >= 0xdf20 && !this.cart && !this.isSid2(addr)) {
+    } else if (addr >= 0xdf20 && this.portFree && !this.isSid2(addr)) {
       // playing a sample: a channel's start address set in REU memory ($01xxxxxx), then its gate on
       const ch = 1 << ((addr >> 5) & 7), reg = addr & 0x1f;
       if (reg === 4) this.samplerArmed = v === 1 ? this.samplerArmed | ch : this.samplerArmed & ~ch;
       else if (reg === 0 && v & 1 && this.samplerArmed & ch) this.ultimateUse.audio = true;
     }
-    if (this.config.uci && !this.cart && addr >= 0xdf1c && addr <= 0xdf1f) { this.uci.write(addr, v); return; }
+    if (this.config.uci && this.portFree && addr >= 0xdf1c && addr <= 0xdf1f) { this.uci.write(addr, v); return; }
     if (this.isSid2(addr)) { this.syncSid(); this.sid2!.write(addr, v); return; }
     if (this.isSampler(addr)) { this.syncSid(); this.sampler.write(addr, v); return; }
     if (this.reu && !this.cart?.usesIO2) {
@@ -1116,6 +1150,7 @@ export class C64 implements CpuBus, VicMemory {
 
   private endOfFrame(): void {
     this.frameCount++;
+    this.checkFreeze();
     if (this.freezes.size) for (const [a, v] of this.freezes) this.ram[a] = v;
     this.kernalDiskLoad = this.kernalLoadSamples * 2 > this.loadSamples;
     this.loadSamples = this.kernalLoadSamples = 0;
@@ -1480,7 +1515,8 @@ export class C64 implements CpuBus, VicMemory {
     if (s.sampler) this.sampler.loadState(s.sampler); else this.sampler.reset();
     this.vdrive.loadState(s.vdrive);
     this.sampler.lastClock = this.cycles;
-    if (s.cart && this.cart) this.cart.loadState(s.cart);
+    if (s.cart && this.cart) { this.cart.loadState(s.cart); if (this.cart.nmi) this.setNmi(4, true); }
+    this.freezeWait = 0; this.cpu.onVector = null;
     this.tape.loadState(s.tape);
     Object.assign(this.iec, s.iec);
     const t = s.turboRegs ?? { mhz: -1, badlines: null, on: true };

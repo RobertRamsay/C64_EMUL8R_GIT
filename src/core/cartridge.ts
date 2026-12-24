@@ -11,7 +11,7 @@ export const CART_NAMES: Record<number, string> = {
 };
 
 /** Types whose bank switching is emulated; any other starts as a plain ROM and mostly won't run. */
-const SUPPORTED = new Set([0, 5, 7, 8, 10, 15, 17, 19, 32, 60]);
+const SUPPORTED = new Set([0, 1, 3, 5, 7, 8, 10, 15, 17, 19, 32, 60]);
 
 export class Cartridge {
   name = '';
@@ -26,7 +26,22 @@ export class Cartridge {
   private epyxCycles = 0;
   /** EasyFlash: bank bits decoded. 64 banks (1 MB) on the real cartridge; a bigger image gets 128 or 256 (2 / 4 MB) like the Ultimate. */
   private efMask = 0x3f;
+  /** Action Replay, Final Cartridge III: off the bus until the freeze button or a reset brings it back */
   disabled = false;
+  /** the next reset leaves a freezer switched off, so a program starts as if it wasn't there */
+  startOff = false;
+  /** Action Replay: 8 KB of RAM, shown at $8000 and $DF00 instead of the ROM */
+  private arRam = new Uint8Array(0x2000);
+  private arReg = 0;
+  /** Final Cartridge III: its register at $DFFF is hidden */
+  private fcHidden = false;
+  /** frozen by a Final Cartridge III: the VIC still sees the C64's memory */
+  vicSeesRam = false;
+  /** the cartridge pulls the NMI line */
+  nmi = false;
+  onNmi: (active: boolean) => void = () => {};
+  /** the C64's RAM (Action Replay register value $22 puts it and the cartridge's on the bus together) */
+  hostRam: Uint8Array | null = null;
   /** the flash chips at $8000 and $A000/$E000, and the EEPROM, of cartridges that can save */
   private flashLo: Flash040 | null = null;
   private flashHi: Flash040 | null = null;
@@ -99,9 +114,39 @@ export class Cartridge {
     if (this.hwType === 32) { this.exrom = 1; this.game = 0; } // EasyFlash boots in Ultimax
     if (this.hwType === 10) { this.exrom = 0; this.game = 1; this.epyxCycles = 0; }
     if (this.hwType === 19 || this.hwType === 60) { this.exrom = 0; this.game = 1; }
+    if (this.hwType === 1 || this.hwType === 3) {
+      this.disabled = this.startOff;
+      this.exrom = this.disabled ? 1 : 0; this.game = this.disabled || this.hwType === 1 ? 1 : 0;
+      this.arReg = 0; this.fcHidden = this.disabled; this.vicSeesRam = false; this.nmi = false;
+    }
+    this.startOff = false;
     this.flashWrite = false;
     this.flashLo?.reset(); this.flashHi?.reset(); this.eeprom?.reset();
     this.onLinesChanged();
+  }
+
+  // ---- freezing
+  get canFreeze(): boolean { return this.hwType === 1 || this.hwType === 3; }
+  /** The freeze button's NMI is being taken: the cartridge comes in, in Ultimax mode, so the vector is its own. */
+  freeze(): void {
+    this.disabled = false;
+    this.exrom = 1; this.game = 0;
+    if (this.hwType === 1) { this.bank = 0; this.arReg = 0x23; } else { this.fcHidden = false; this.vicSeesRam = true; }
+    this.onLinesChanged();
+  }
+  private setNmi(v: boolean): void { if (v !== this.nmi) { this.nmi = v; this.onNmi(v); } }
+  private get arRamOn(): boolean { return this.hwType === 1 && !!(this.arReg & 0x20); }
+  /** Action Replay's register, all of $DE00-$DEFF: GAME, EXROM (inverted), off, bank (2), RAM, end of freeze. */
+  private writeAr(v: number): void {
+    if (this.disabled) return;
+    this.arReg = v;
+    this.bank = v >> 3 & 3;
+    const both = (v & 0x23) === 0x22; // a fault of the hardware: works as an 8K cartridge with both RAMs on the bus
+    this.game = !both && v & 1 ? 0 : 1;
+    this.exrom = !both && v & 2 ? 1 : 0;
+    if (v & 4) this.disabled = true;
+    this.onLinesChanged();
+    if (v & 0x40) { this.nmi = false; this.onNmi(false); }
   }
 
   // ---- saving
@@ -127,10 +172,15 @@ export class Cartridge {
   }
   saveState(): any {
     return { bank: this.bank, exrom: this.exrom, game: this.game, ram: this.ram.slice(), flashWrite: this.flashWrite,
+      ...(this.canFreeze ? { disabled: this.disabled, arRam: this.arRam.slice(), arReg: this.arReg, fcHidden: this.fcHidden, vicSeesRam: this.vicSeesRam, nmi: this.nmi } : {}),
       lo: this.flashLo?.saveState(), hi: this.flashHi?.saveState(), eeprom: this.eeprom?.saveState() };
   }
   loadState(s: any): void {
     this.bank = s.bank; this.exrom = s.exrom; this.game = s.game; this.ram.set(s.ram); this.flashWrite = !!s.flashWrite;
+    if (this.canFreeze) {
+      this.disabled = !!s.disabled; this.arReg = s.arReg ?? 0; this.fcHidden = !!s.fcHidden; this.vicSeesRam = !!s.vicSeesRam; this.nmi = !!s.nmi;
+      if (s.arRam) this.arRam.set(s.arRam);
+    }
     this.flashLo?.loadState(s.lo); this.flashHi?.loadState(s.hi); this.eeprom?.loadState(s.eeprom);
   }
 
@@ -145,6 +195,7 @@ export class Cartridge {
   }
   /** Writes the cartridge port sees: $8000-$9FFF and $E000-$FFFF in Ultimax mode. */
   writeRom(addr: number, v: number): void {
+    if (this.hwType === 1) { if (addr < 0xa000 && this.arRamOn) this.arRam[addr & 0x1fff] = v; return; }
     if (this.hwType === 60) { if (this.flashWrite && addr >= 0xe000) this.flashLo!.write(this.bank, addr & 0x1fff, v); return; }
     if (addr < 0xa000) this.flashLo?.write(this.bank, addr & 0x1fff, v);
     else if (addr >= 0xe000) this.flashHi?.write(this.bank, addr & 0x1fff, v);
@@ -152,6 +203,7 @@ export class Cartridge {
 
   readRoml(addr: number): number {
     if (this.hwType === 10) { this.epyxCycles = 512; if (this.exrom) { this.exrom = 0; this.onLinesChanged(); } }
+    if (this.arRamOn) return this.arRam[addr & 0x1fff] | ((this.arReg & 0x23) === 0x22 && this.hostRam ? this.hostRam[addr] : 0);
     // an EasyFlash bank missing from the image is erased flash, not bank 0
     const b = this.romlBanks[this.bank] ?? (this.hwType === 32 ? undefined : this.romlBanks[0]);
     return b ? b[addr & 0x1fff] : 0xff;
@@ -159,7 +211,7 @@ export class Cartridge {
   readRomh(addr: number): number {
     // Ocean/Dinamic/System3: banks are 8K at $8000 only, but 16K Ocean carts mirror ROMH
     let b = this.romhBanks[this.bank] ?? (this.hwType === 32 ? undefined : this.romhBanks[0]);
-    if (this.hwType === 5 && !this.romhBanks[this.bank]) b = this.romlBanks[this.bank];
+    if ((this.hwType === 5 || this.hwType === 1) && !this.romhBanks[this.bank]) b = this.romlBanks[this.bank];
     return b ? b[addr & 0x1fff] : 0xff;
   }
 
@@ -170,7 +222,10 @@ export class Cartridge {
     }
   }
 
-  readIO1(addr: number): number | undefined {
+  readIO1(addr: number, bus = 0xff): number | undefined {
+    // Action Replay doesn't look at read/write: a read puts what is on the bus into the register
+    if (this.hwType === 1) { this.writeAr(bus); return undefined; }
+    if (this.hwType === 3) return this.disabled ? undefined : this.romlBanks[this.bank]?.[0x1e00 | (addr & 0xff)];
     if (this.hwType === 10) { this.epyxCycles = 512; if (this.exrom) { this.exrom = 0; this.onLinesChanged(); } return undefined; }
     if (this.hwType === 15) { this.bank = addr & 0x3f; return undefined; }
     if (this.hwType === 17) { this.bank = addr & 0x0f; return undefined; }
@@ -183,9 +238,10 @@ export class Cartridge {
     return this.eeprom.dataOut << 7 | (bus & 0x7f);
   }
   /** Does this cartridge answer at $DFxx (IO2)? Then writes there are the cartridge's, not an REU's. */
-  get usesIO2(): boolean { return this.hwType === 8 || this.hwType === 10 || this.hwType === 32; }
+  get usesIO2(): boolean { return (this.canFreeze && !this.disabled) || this.hwType === 8 || this.hwType === 10 || this.hwType === 32; }
 
   readIO2(addr: number): number | undefined {
+    if (this.canFreeze) return this.disabled ? undefined : (this.arRamOn ? this.arRam : this.romlBanks[this.bank])?.[0x1f00 | (addr & 0xff)];
     if (this.hwType === 10) { const b = this.romlBanks[0]; return b ? b[0x1f00 | (addr & 0xff)] : undefined; }
     if (this.hwType === 32) return this.ram[addr & 0xff];
     return undefined;
@@ -193,6 +249,7 @@ export class Cartridge {
 
   writeIO1(addr: number, v: number): void {
     switch (this.hwType) {
+      case 1: this.writeAr(v); break;
       case 4: break;
       case 5: this.bank = v & 0x3f; break; // Ocean
       case 7: this.bank = ((v >> 3) & 7) | ((v & 1) << 3); break; // Fun Play
@@ -220,6 +277,16 @@ export class Cartridge {
     }
   }
   writeIO2(addr: number, v: number): void {
+    if (this.hwType === 1) { if (this.arRamOn && !this.disabled) this.arRam[0x1f00 | (addr & 0xff)] = v; return; }
+    if (this.hwType === 3) { // register at $DFFF: bank, EXROM, GAME and NMI lines, hide
+      if ((addr & 0xff) !== 0xff || this.fcHidden) return;
+      this.bank = v & (this.romlBanks.length > 4 ? 15 : 3);
+      this.exrom = v >> 4 & 1; this.game = v >> 5 & 1;
+      this.fcHidden = !!(v & 0x80); this.vicSeesRam = false;
+      this.onLinesChanged();
+      this.setNmi(!(v & 0x40));
+      return;
+    }
     if (this.hwType === 8) { // Super Games
       this.bank = v & 3;
       if (v & 4) { this.exrom = 1; this.game = 1; } else { this.exrom = 0; this.game = 0; }

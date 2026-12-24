@@ -79,7 +79,8 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 - SID 6581/8580: cycle-clocked oscillators and ADSR, ring mod, sync, combined waveforms, and a modelled filter. Supports an optional second SID for stereo.
 - Two CIA 6526 chips: timers, TOD, ICR, keyboard matrix and joysticks.
 - 1541 true drive emulation: drive 6502, two VIA chips, IEC bus and GCR disk rotation. It reads and writes, so fast loaders work. A fast virtual drive using KERNAL traps is also available.
-- Media: PRG/P00, D64/G64, T64, TAP (datasette), CRT cartridges (normal, Ocean, Fun Play, Super Games, Epyx FastLoad, System 3, Dinamic, Magic Desk, EasyFlash up to 4 MB as on the Ultimate, GMod2), and SID files.
+- Media: PRG/P00, D64/G64, T64, TAP (datasette), CRT cartridges (normal, Action Replay 4.2/5/6, Final Cartridge III, Ocean, Fun Play, Super Games, Epyx FastLoad, System 3, Dinamic, Magic Desk, EasyFlash up to 4 MB as on the Ultimate, GMod2), and SID files.
+- Freezers: open an Action Replay (4.2, 5, 6) or Final Cartridge III `.crt`, and its menu comes up as on the real one. A program started afterwards runs with the freezer in the port but switched off; the snowflake button (or Ctrl+Shift+F) freezes it. A reset brings the freezer's menu back. *Open → Remove cartridge* takes it out.
 - Cartridge saves: games that store scores and saved games in the cartridge (EasyFlash flash, GMod2 flash and EEPROM) keep them between runs. They go into `cartsaves` in the app's data folder, one file per cartridge image, about a second after the game has stored them; the `.crt` is never changed, and a rebuilt `.crt` starts with nothing saved. Loading a snapshot or rewinding leaves them as they are. *Open → Erase this cartridge's saved games…* starts over.
 - Autostart, drag & drop, warp, snapshots, rewind (Ctrl+Z) and clipboard typing.
 
@@ -131,4 +132,4 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 ## Known limitations / next steps
 - The SID filter is our own cycle-clocked model rather than a reSID-accurate one.
 - Not implemented yet: 1541 shift register, VIA2 pulse counting, a non-1541 drive (1571/1581).
-- Freezer cartridges (Action Replay, Final Cartridge III) and other types not listed under Media aren't emulated; opening one says so.
+- Cartridge types not listed under Media aren't emulated; opening one says so.
