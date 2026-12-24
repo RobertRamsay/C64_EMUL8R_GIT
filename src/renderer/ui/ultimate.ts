@@ -46,6 +46,7 @@ export class UltimateMenu {
   async open(): Promise<void> {
     if (!this.app.c64.hasRoms) { toast('Load ROMs first', true); return; }
     this.isOpen = true;
+    this.app.ubEditor.setFull(false);   // it's on the C64's screen
     this.canvas.hidden = false;
     this.app.input.releaseAll();
     if (!this.path) this.path = this.app.settings.ultimate.browseDir || (await window.host.homeDir());

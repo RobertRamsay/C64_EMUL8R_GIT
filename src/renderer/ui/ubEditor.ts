@@ -66,7 +66,7 @@ import { neededFiles, pathFrom } from '../../core/ubasic/asmfile';
 import { AsmView } from './ubAsmView';
 import { cleanTodo, copyTodo, emptyTodo, isEmptyTodo, joinTodo, splitTodo } from '../../core/ubasic/todo';
 import { UBTodo } from './ubTodo';
-import { badFileName, badKickOption, BUILD_DIR, CONFIG, decodeText, encodeText, guessMain, isAsm, isBasic, isConfigPath, kickCommand, kickMessages, kickWrote, lineAddresses, looksText, newConfig, prgName, readConfig, readDbg, shiftLines, sourceAt, startAddress, writeConfig, type DebugInfo } from '../../core/devproject';
+import { badFileName, badKickOption, BUILD_DIR, CONFIG, countCode, kickComments, decodeText, encodeText, guessMain, isAsm, isBasic, isConfigPath, kickCommand, kickMessages, kickWrote, lineAddresses, looksText, newConfig, prgName, readConfig, readDbg, shiftLines, sourceAt, startAddress, writeConfig, type DebugInfo } from '../../core/devproject';
 import { templateFiles } from '../../core/devtemplates';
 import { C64 } from '../../core/c64';
 import { askMain, askTemplate, drawTabs, drawTree, ProjectFolder, projectSettings, RUNS, setupKick } from './ubFolder';
@@ -83,6 +83,7 @@ import waveAsm from '../../../examples/emul8r-basic/44-wave.asm';
 /** files the bundled examples include (found by name while the program isn't saved) */
 const EXAMPLE_FILES: Record<string, Uint8Array> = { 'rocket.bin': rocketBin, 'maze.bin': mazeBin, 'colours.bin': coloursBin, 'boom.wav': boomWav, 'laser.wav': laserWav, 'hum.wav': humWav, '44-wave.asm': waveAsm };
 
+const CODE_TITLE = 'EMUL8R Code: write a program in EMUL8R BASIC (plain English), assembler or both, and run it (Ctrl+E)';
 const UB_FILTERS = [{ name: 'EMUL8R BASIC program or project', extensions: ['ub', PROJECT_EXT, 'txt', 'json', 'asm', 's', 'a'] }];
 const PROGRAM_FILTERS = [{ name: 'EMUL8R BASIC program', extensions: ['ub'] }];
 const PROJECT_FILTERS = [{ name: 'EMUL8R BASIC project', extensions: [PROJECT_EXT] }];
@@ -264,11 +265,12 @@ function opensBlock(line: string): boolean {
 /** inFile: it's in an included assembler file (script and line are the include line's) */
 interface Problem { script: number; line: number; col: number; msg: string; kind: 'err' | 'warn'; inFile?: { file: string; line: number; col: number; msg: string }; /** an assembler's message: nothing in the scripts to point at */ built?: boolean }
 
-const NEW_ASM = `; Assembler code for an EMUL8R BASIC program.
-; Its labels are commands in the program: my_code 5 puts 5 in A and comes here.
+// "//" comments: KickAssembler doesn't take ; ones, and this file can become a KickAssembler project's
+const NEW_ASM = `// Assembler code for an EMUL8R BASIC program.
+// Its labels are commands in the program: my_code 5 puts 5 in A and comes here.
 
 my_code:
-    sta $d020       ; the border colour
+    sta $d020       // the border colour
     rts
 `;
 
@@ -388,11 +390,16 @@ export class UBEditor {
   private findCount!: HTMLElement;
   private assist: UBAssist;
   readonly button: HTMLButtonElement;
+  private titleEl: HTMLElement;
+  private fullBtn: HTMLButtonElement;
 
   constructor(private app: App) {
     this.pane = document.getElementById('ub-pane')!;
     const s = app.settings.ub;
-    this.button = btn('EMUL8R BASIC', { icon: 'code', title: 'EMUL8R BASIC: write a program in plain English and run it (Ctrl+E)', onClick: () => this.toggle() });
+    this.button = btn('EMUL8R Code', { icon: 'code', title: CODE_TITLE, onClick: () => this.toggle() });
+    this.titleEl = h('span', { class: 'ub-title', title: CODE_TITLE }, 'EMUL8R Code');
+    for (const el of [this.button, this.titleEl]) el.addEventListener('mouseenter', () => void this.countLines());
+    this.fullBtn = btn('Full size', { icon: 'full', cls: 'small ub-full', onClick: () => { this.setFull(!this.isFull); this.edit.focus(); } });
 
     this.pre = h('pre', { 'aria-hidden': 'true' });
     this.gutter = h('div', { class: 'ub-gutter', 'aria-hidden': 'true' });
@@ -471,7 +478,7 @@ export class UBEditor {
 
     this.pane.append(
       h('div', { class: 'ub-bar' },
-        h('span', { class: 'ub-title' }, 'EMUL8R BASIC'),
+        this.titleEl,
         btn('Run', { icon: 'play', cls: 'small primary', title: 'Compile and run (Ctrl+Enter or F5)', onClick: () => void this.run() }),
         btn('Run on Ultimate', { icon: 'ultimate', cls: 'small', title: 'Compile and run on a real C64 Ultimate on your network (Ctrl+Shift+Enter). Its address is in Settings > Ultimate', onClick: () => void this.sendToUltimate() }),
         newMenu, openMenu, saveMenu, examplesMenu,
@@ -481,6 +488,7 @@ export class UBEditor {
         this.drawBtn,
         this.fileEl,
         h('span', { class: 'tb-spacer' }),
+        this.fullBtn,
         btn('', { icon: 'close', cls: 'icon small', title: 'Close the editor (Ctrl+E)', onClick: () => this.toggle(false) })),
       this.tabsEl,
       this.findBar(),
@@ -506,6 +514,9 @@ export class UBEditor {
     this.buildTextareas();
     this.pane.style.width = `${s.width}px`;
     this.setMc(s.mc);
+    this.setFull(false);
+    // the keyboard goes to the C64 (Run, Esc, a program opened): it has to be in view
+    document.getElementById('screen-wrap')!.addEventListener('focus', () => this.setFull(false));
     resize.addEventListener('mousedown', (e) => this.startResize(e));
     this.check();
     this.setOpen(s.open, false);
@@ -517,7 +528,45 @@ export class UBEditor {
 
   toggle(on = !this.isOpen): void { this.setOpen(on, true); }
 
+  get isFull(): boolean { return this.pane.classList.contains('full'); }
+
+  /** The editor over the whole window, or beside the C64 screen. */
+  setFull(on: boolean): void {
+    this.pane.classList.toggle('full', on);
+    this.fullBtn.classList.toggle('on', on);
+    this.fullBtn.lastChild!.textContent = on ? 'Show the C64' : 'Full size';
+    this.fullBtn.title = on ? 'Show the C64 screen beside the code again (Ctrl+Shift+E)' : 'Use the whole window for the code (Ctrl+Shift+E). Run shows the C64 screen again';
+  }
+
+  /** Ctrl+Shift+E, from anywhere: opens the editor when it's closed. */
+  toggleFull(): void {
+    const on = !this.isOpen || !this.isFull;
+    if (!this.isOpen) this.setOpen(true, false);
+    this.setFull(on);
+    this.edit.focus();
+  }
+
+  /** The hover text of the name: how much of the program is BASIC and how much assembler. */
+  private async countLines(): Promise<void> {
+    const f = this.folder, n = { basic: 0, asm: 0 };
+    this.flush();
+    const add = (text: string, asm: boolean) => { const c = countCode(text, asm); n.basic += c.basic; n.asm += c.asm; };
+    if (!f?.blank) for (const x of this.proj.scripts) add(x.text, false);
+    const paths = f ? [...new Set([...f.files.map((x) => x.path), ...this.drafts.keys()])].filter((p) => isAsm(p) && !p.startsWith(`${BUILD_DIR}/`))
+      : neededFiles(this.allText(), this.files).filter((x) => x.asm).map((x) => x.path);
+    for (const p of paths) {
+      const typed = this.drafts.get(p), d = typed === undefined ? (f ? undefined : this.files.get(p)) ?? await this.readInclude(p) : null;
+      if (typed !== undefined) add(typed, true); else if (d && looksText(d)) add(decodeText(d), true);
+    }
+    if (this.folder !== f) return;
+    const all = n.basic + n.asm, row = (what: string, k: number) => `${what}: ${k.toLocaleString('en')} ${k === 1 ? 'line' : 'lines'} (${Math.round(k * 100 / all)}%)`;
+    const said = all ? `${row('EMUL8R BASIC', n.basic)}\n${row('Assembler', n.asm)}\nEmpty lines and comments aren't counted` : 'No code yet';
+    this.titleEl.title = said;
+    this.button.title = `${CODE_TITLE}\n\n${said}`;
+  }
+
   private setOpen(on: boolean, focus: boolean): void {
+    if (!on) this.setFull(false);
     this.pane.hidden = !on;
     this.button.classList.toggle('on', on);
     if (this.app.settings.ub.open !== on) { this.app.settings.ub.open = on; this.app.persist(); }
@@ -531,7 +580,7 @@ export class UBEditor {
   private get edit(): HTMLTextAreaElement { return this.asm.isOpen ? this.asm.ta : this.ta; }
 
   private makeTextarea(text: string): HTMLTextAreaElement {
-    const ta = h('textarea', { spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', wrap: 'off', 'aria-label': 'EMUL8R BASIC program' }) as HTMLTextAreaElement;
+    const ta = h('textarea', { spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', wrap: 'off', 'aria-label': 'Program' }) as HTMLTextAreaElement;
     ta.value = text;
     ta.hidden = true;
     ta.setSelectionRange(0, 0);
@@ -814,7 +863,7 @@ export class UBEditor {
     if (ctrl && e.shiftKey && (e.key === 'Enter' || e.code === 'KeyU')) { void this.sendToUltimate(); return true; }
     if ((ctrl && e.key === 'Enter') || e.key === 'F5') { void this.run(); return true; }
     if (ctrl && e.code === 'KeyP') { this.quickOpen(); return true; }
-    if (ctrl && e.code === 'KeyE') { this.toggle(false); return true; }
+    if (ctrl && e.code === 'KeyE') { if (e.shiftKey) this.toggleFull(); else this.toggle(false); return true; }
     if (ctrl && e.code === 'KeyO') { void this.open(); return true; }
     if (ctrl && (e.code === 'KeyF' || e.code === 'KeyH')) { this.openFind(e.code === 'KeyH'); return true; }
     if (e.key === 'F3') { if (this.findIn.value) this.findNext(e.shiftKey ? -1 : 1); else this.openFind(false); return true; }
@@ -2640,8 +2689,28 @@ export class UBEditor {
     void this.syncFolder();
     this.check();
     const first = this.problems.find((p) => p.kind === 'err');
-    if (first) { toast(first.inFile ? `${first.inFile.file}, line ${first.inFile.line}: ${first.msg}` : first.msg, true, 5000); this.jumpTo(first); }
+    if (first) { toast(first.inFile ? `${first.inFile.file}, line ${first.inFile.line}: ${first.msg}` : first.msg, true, 5000); this.jumpTo(first); void this.offerComments(f); }
     return out;
+  }
+
+  /** Mistakes on lines with ; comments (as other assemblers have them): offer to make them //. */
+  private async offerComments(f: ProjectFolder): Promise<void> {
+    const paths = [...new Set(this.problems.flatMap((p) => (p.kind === 'err' && p.inFile ? [p.inFile] : [])).filter((at) => {
+      const l = this.drafts.get(at.file) ?? f.base.get(at.file);
+      return l !== undefined && kickComments(l).lines.includes(at.line);
+    }).map((at) => at.file))];
+    if (!paths.length || document.querySelector('.modal-back')) return;
+    const a = await choose('Comments that start with ;', `KickAssembler's comments start with //, and ${paths.join(', ')} ${paths.length === 1 ? 'has' : 'have'} comments that start with ;. Change them to //?`, [['yes', 'Change them']]);
+    if (this.folder !== f) return;
+    if (a) for (const path of paths) {
+      const was = this.drafts.get(path) ?? f.base.get(path);
+      if (was === undefined) continue;
+      const { text } = kickComments(was);
+      this.asm.reload(path, text);
+      this.asmChanged(path, text, was);
+    }
+    if (a) { this.problems = []; this.check(); toast('Changed. Run it again', false, 3000); }
+    this.edit.focus();
   }
 
   private async runBuilt(): Promise<{ problem?: Problem }> {
@@ -2710,7 +2779,7 @@ export class UBEditor {
     if (ctrl && e.code === 'KeyS') { e.preventDefault(); void this.save(e.shiftKey); return; }
     if (ctrl && e.code === 'KeyO') { e.preventDefault(); void this.open(); return; }
     if (ctrl && e.code === 'KeyP') { e.preventDefault(); this.quickOpen(); return; }
-    if (ctrl && e.code === 'KeyE') { e.preventDefault(); this.toggle(false); return; }
+    if (ctrl && e.code === 'KeyE') { e.preventDefault(); if (e.shiftKey) this.toggleFull(); else this.toggle(false); return; }
     if (ctrl && e.code === 'KeyW' && this.folder) { e.preventDefault(); void this.closeTab(this.folder.active); return; }
     if (e.key === 'Escape') { e.preventDefault(); document.getElementById('screen-wrap')?.focus(); return; }
     if (e.key === 'Tab' && !ctrl && !e.altKey) { e.preventDefault(); this.indent(e.shiftKey); return; }

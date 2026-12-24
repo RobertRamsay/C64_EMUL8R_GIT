@@ -252,10 +252,10 @@ export function openUltimateSetup(app: App, start = app.settings.ultimate.device
       go, state,
       h('h4', {}, 'From now on'),
       h('ul', { class: 'us-steps' },
-        h('li', {}, 'In the EMUL8R BASIC editor, ', menuName('Run on Ultimate'), ' (Ctrl+Shift+Enter) compiles your program and starts it there.'),
+        h('li', {}, 'In EMUL8R Code, ', menuName('Run on Ultimate'), ' (Ctrl+Shift+Enter) compiles your program and starts it there.'),
         h('li', {}, 'Ctrl+Shift+U sends whatever runs in the emulator: games, demos, SID tunes and disks.'),
         h('li', {}, 'Examples 30, 32, 33 and 43 in the editor show what only an Ultimate can do.')),
-      btn('Open the EMUL8R BASIC editor', { icon: 'code', onClick: () => { close(); app.ubEditor.toggle(true); } }));
+      btn('Open EMUL8R Code', { icon: 'code', onClick: () => { close(); app.ubEditor.toggle(true); } }));
   }
 
   show(start);

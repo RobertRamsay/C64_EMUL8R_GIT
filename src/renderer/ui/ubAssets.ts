@@ -101,7 +101,7 @@ export function askAdd(app: App, f: PickedFile, o: { kind: AssetKind; name: stri
       h('div', { class: 'modal-head' }, h('h2', {}, `Add ${f.name}`), btn('', { icon: 'close', cls: 'icon small', title: 'Close', onClick: () => close(null) })),
       h('div', { class: 'modal-page ub-add' },
         h('div', { class: 'ub-add-top' }, pic, h('div', { class: 'ub-add-fields' }, row('What it is', kind, `${f.data.length.toLocaleString('en')} bytes`), nameRow, frameRow, widthRow)),
-        o.place ? h('div', { class: 'ub-add-place' }, copy.el, link.el, h('label', { class: 'chk' }, remember, 'Remember my choice (Settings > EMUL8R BASIC changes it)')) : null,
+        o.place ? h('div', { class: 'ub-add-place' }, copy.el, link.el, h('label', { class: 'chk' }, remember, 'Remember my choice (Settings > EMUL8R Code changes it)')) : null,
         why),
       h('div', { class: 'modal-foot' }, btn('Cancel', { onClick: () => close(null) }), add)));
     back.addEventListener('input', draw);

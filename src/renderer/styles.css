@@ -498,11 +498,14 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 #app.pure #screen-wrap.ultimate { box-shadow: none !important; }
 
 /* ------------------------------------------------------------ EMUL8R BASIC editor */
-#work-row { display: flex; min-height: 0; }
+#work-row { position: relative; display: flex; min-height: 0; }
 #work-row > #workspace { flex: 1; min-width: 0; }
 #app.pure #ub-pane { display: none; }
 #ub-pane { position: relative; display: flex; flex-direction: column; flex: none; min-width: 300px; max-width: 70vw; margin: 6px 0 6px 6px; background: var(--bg1); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 #ub-pane[hidden] { display: none; }
+#ub-pane.full { position: absolute; inset: 0; z-index: 20; width: auto !important; max-width: none; margin: 6px; }
+#ub-pane.full .ub-resize { display: none; }
+.ub-title { cursor: default; }
 .ub-bar { display: flex; align-items: center; gap: 4px; padding: 5px 6px; border-bottom: 1px solid var(--line); background: var(--bg2); flex-wrap: wrap; }
 .ub-title { font-weight: 600; letter-spacing: .04em; margin-right: 6px; white-space: nowrap; }
 .ub-file { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }

@@ -14,7 +14,7 @@ type Page = 'machine' | 'video' | 'audio' | 'input' | 'roms' | 'ultimate' | 'bas
 
 const PAGES: [Page, string][] = [
   ['machine', 'Machine'], ['video', 'Video'], ['audio', 'Audio'], ['input', 'Input & joysticks'],
-  ['roms', 'ROMs'], ['ultimate', 'Ultimate'], ['basic', 'EMUL8R BASIC'], ['keys', 'Shortcuts'],
+  ['roms', 'ROMs'], ['ultimate', 'Ultimate'], ['basic', 'EMUL8R Code'], ['keys', 'Shortcuts'],
 ];
 
 export function openSettings(app: App, start: Page = 'machine'): void {
@@ -29,7 +29,7 @@ export function openSettings(app: App, start: Page = 'machine'): void {
     clear(root);
     app.persist();
     app.applySettings();
-    document.getElementById('screen-wrap')!.focus();
+    if (!app.ubEditor.isFull) document.getElementById('screen-wrap')!.focus();
   };
   const back = h('div', { class: 'modal-back', onMousedown: (e: MouseEvent) => { if (e.target === back) close(); } },
     h('div', { class: 'modal' },
@@ -344,7 +344,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
   basic(app, el) {
     const s = app.settings.ub;
     el.append(
-      h('div', { class: 'page-title' }, 'EMUL8R BASIC'),
+      h('div', { class: 'page-title' }, 'EMUL8R Code'),
       field('Files added to a program', select(s.addFiles, [['ask', 'Ask each time'], ['copy', 'Copy into the project'], ['link', 'Link to the original']], (v) => { s.addFiles = v; app.persist(); }),
         'For sprites, pictures, maps, music and other files from outside the program\u2019s folder. A copy keeps working when you move or share the project; a link uses the file where it is, with any changes made to it. Files already in the program\u2019s folder are used as they are.'),
     );
@@ -352,7 +352,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
 
   keys(_app, el) {
     const rows: [string, string][] = [
-      ['Ctrl+O', 'Open & autostart'], ['Drag & drop', 'Autostart (hold Shift to only attach)'], ['Ctrl+U', 'Ultimate-style file browser'], ['Ctrl+E', 'EMUL8R BASIC editor (Ctrl+Enter or F5 runs the program, Ctrl+Shift+Enter on a real C64 Ultimate)'], ['Ctrl+F / Ctrl+H / Ctrl+/', 'In the EMUL8R BASIC editor: find / replace / comment lines'], ['Ctrl+Shift+U', 'Send the program to a real C64 Ultimate'],
+      ['Ctrl+O', 'Open & autostart'], ['Drag & drop', 'Autostart (hold Shift to only attach)'], ['Ctrl+U', 'Ultimate-style file browser'], ['Ctrl+E', 'EMUL8R Code editor (Ctrl+Enter or F5 runs the program, Ctrl+Shift+Enter on a real C64 Ultimate)'], ['Ctrl+Shift+E', 'EMUL8R Code over the whole window, or beside the C64 screen'], ['Ctrl+F / Ctrl+H / Ctrl+/', 'In EMUL8R Code: find / replace / comment lines'], ['Ctrl+Shift+U', 'Send the program to a real C64 Ultimate'],
       ['F9 / Ctrl+P', 'Pause / resume'], ['Ctrl+R / Ctrl+Shift+R', 'Soft / hard reset'], ['Ctrl+W', 'Warp mode'], ['Ctrl+Shift+F', 'Freeze (Action Replay, Final Cartridge III)'],
       ['Ctrl+S / Ctrl+L', 'Quick save / load state'], ['Ctrl+Z (hold)', 'Rewind'], ['Ctrl+J', 'Swap joystick ports'],
       ['Ctrl+Shift+V', 'Type clipboard text'], ['Ctrl+Enter', 'Fullscreen'], ['F12 / Ctrl+D', 'Toggle debugger'],

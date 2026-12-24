@@ -447,7 +447,7 @@ export class App {
     // registers), the file browser, and sending to a real Ultimate
     this.ultimateBtn = btn('Ultimate', { icon: 'ultimate', title: 'C64 Ultimate: Ultimate 64 mode, REU, file browser (Ctrl+U), send to a real Ultimate' });
     main.append(this.ultimateBtn);
-    // EMUL8R BASIC: the editor pane beside the screen
+    // EMUL8R Code: the editor pane beside the screen
     main.append(this.ubEditor.button);
     dropdown(this.ultimateBtn, () => {
       const m = this.settings.machine;
@@ -704,6 +704,7 @@ export class App {
       else if (ctrl && e.code === 'KeyJ') this.swapPorts();
       else if (ctrl && e.code === 'KeyK') this.setKeyJoystickOff(!this.input.keysetsOff);
       else if (ctrl && e.code === 'KeyM') this.grabMouse(!this.mouseGrabbed);
+      else if (ctrl && e.shiftKey && e.code === 'KeyE') this.ubEditor.toggleFull();
       else if (ctrl && e.code === 'KeyE') this.ubEditor.toggle();
       else if (ctrl && e.shiftKey && e.code === 'KeyU') void this.sendToUltimate();
       else if (ctrl && e.code === 'KeyU') this.ultimate.toggle();
@@ -1681,6 +1682,7 @@ export class App {
   }
 
   setDebugger(on: boolean, persist = true): void {
+    if (on) this.ubEditor.setFull(false);
     this.settings.ui.debugger = on;
     document.getElementById('app')!.classList.toggle('debug', on);
     document.getElementById('app')!.classList.toggle('no-debug', !on);

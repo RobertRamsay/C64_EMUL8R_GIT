@@ -140,6 +140,62 @@ export function badKickOption(args: string[]): string | null {
   return null;
 }
 
+const OPCODES = 'adc and asl bcc bcs beq bit bmi bne bpl brk bvc bvs clc cld cli clv cmp cpx cpy dec dex dey eor inc inx iny jmp jsr lda ldx ldy lsr nop ora pha php pla plp rol ror rti rts sbc sec sed sei sta stx sty tax tay tsx txa txs tya';
+/** what can follow a ; between two statements on a line: an instruction with its operand, a directive, a label, a bracket */
+const STATEMENT = new RegExp(`^\\s*(?:$|[.!{}*#]|\\w+:|//|/\\*|(?:${OPCODES.replace(/ /g, '|')})(?:\\.\\w+)?(?:\\s+[^\\s;]+(?:\\s*[-+*/,]\\s*[^\\s;]+)*)?\\s*(?:;|//|$))`, 'i');
+
+/** A source with ; comments (ACME, 64tass, ca65, DASM) with // ones, as KickAssembler has them, and which lines changed.
+ *  In KickAssembler a ; goes between two statements: those stay, and so does one in a string, a comment or .for (...). */
+export function kickComments(text: string): { text: string; lines: number[] } {
+  const lines: number[] = [];
+  let block = false;
+  const out = text.split('\n').map((l, n) => {
+    let depth = 0;
+    for (let i = 0; i < l.length; i++) {
+      if (block) { const e = l.indexOf('*/', i); if (e < 0) return l; i = e + 1; block = false; continue; }
+      const c = l[i];
+      if (c === '"') { const e = l.indexOf('"', i + 1); if (e < 0) return l; i = e; }
+      else if (c === "'" && l[i + 2] === "'") i += 2;
+      else if (c === '/' && l[i + 1] === '/') return l;
+      else if (c === '/' && l[i + 1] === '*') { block = true; i++; }
+      else if (c === '(') depth++;
+      else if (c === ')') depth--;
+      else if (c === ';' && depth <= 0 && (!l.slice(0, i).trim() || !STATEMENT.test(l.slice(i + 1)))) {
+        lines.push(n + 1);
+        return l.slice(0, i) + '//' + l.slice(i).replace(/^;+/, '');
+      }
+    }
+    return l;
+  });
+  return { text: out.join('\n'), lines };
+}
+
+/** Lines of code in a file: not the empty ones, nor those with only a comment. asm ... end asm in a script counts as assembler. */
+export function countCode(text: string, asm: boolean): { basic: number; asm: number } {
+  const n = { basic: 0, asm: 0 };
+  let inAsm = asm, block = false;
+  for (const line of text.split('\n')) {
+    let l = line;
+    if (asm) {
+      // block comments, which can go over lines
+      l = '';
+      for (let i = 0; i < line.length; i++) {
+        if (block) { const e = line.indexOf('*/', i); if (e < 0) break; i = e + 1; block = false; continue; }
+        if (line[i] === '"') { const e = line.indexOf('"', i + 1); l += '"'; if (e < 0) break; i = e; continue; }
+        if (line[i] === ';' || line.startsWith('//', i)) break;
+        if (line.startsWith('/*', i)) { block = true; i++; continue; }
+        l += line[i];
+      }
+    }
+    l = l.trim();
+    if (!asm && /^end\s+asm\b/i.test(l)) { inAsm = false; n.basic++; continue; }
+    if (!l || l.startsWith('//') || l.startsWith(inAsm ? ';' : "'")) continue;
+    if (inAsm) n.asm++; else n.basic++;
+    if (!asm && /^asm\s*(('|\/\/|;).*)?$/i.test(l)) inAsm = true;
+  }
+  return n;
+}
+
 /** The program made from a main file: build/main.prg. */
 export const prgName = (main: string) => main.split('/').pop()!.replace(/\.[^.]*$/, '') + '.prg';
 

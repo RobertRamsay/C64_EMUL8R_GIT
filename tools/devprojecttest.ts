@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { badFileName, badKickOption, cleanMachine, decodeText, encodeText, guessMain, insidePath, joinArgs, kickCommand, kickMessages, kickWrote, lineAddresses, newConfig, prgName, readConfig, readDbg, shiftLines, sourceAt, splitArgs, startAddress, writeConfig, CONFIG } from '../src/core/devproject';
+import { badFileName, badKickOption, cleanMachine, countCode, decodeText, encodeText, guessMain, insidePath, joinArgs, kickCommand, kickComments, kickMessages, kickWrote, lineAddresses, newConfig, prgName, readConfig, readDbg, shiftLines, sourceAt, splitArgs, startAddress, writeConfig, CONFIG } from '../src/core/devproject';
 import { TEMPLATES, templateFiles } from '../src/core/devtemplates';
 import { compileProject } from '../src/core/ubasic/project';
 
@@ -34,6 +34,12 @@ is(guessMain(['a.asm', 'game.s'], 'Game'), 'game.s', 'named like the folder'); i
 const l1 = Uint8Array.from([0x3b, 0xe9, 13, 10, 0x61]);
 is(decodeText(l1), ';é\na', 'old letters read'); is([...encodeText(';éb\na', l1)], [0x3b, 0xe9, 0x62, 13, 10, 0x61], 'and written as they were');
 is([...encodeText('é\n', new TextEncoder().encode('ö\n'))], [0xc3, 0xa9, 10], 'UTF-8 stays'); is([...encodeText('a', Uint8Array.from([0xef, 0xbb, 0xbf, 0x62]))], [0xef, 0xbb, 0xbf, 0x61], 'and its mark');
+
+// ---- ; comments for KickAssembler, and lines of code
+is(kickComments('; Code; for\n;; two\n  sta $d020   ; the border\n lda #1; sta $d020\n .text "a;b" ; and then more\n.for (var i=0;i<3;i++) { nop; nop }\n// a ; b\n/* x ; y\n; z */\n lda #\';\' ; semi\n rts;'),
+  { text: '// Code; for\n// two\n  sta $d020   // the border\n lda #1; sta $d020\n .text "a;b" // and then more\n.for (var i=0;i<3;i++) { nop; nop }\n// a ; b\n/* x ; y\n; z */\n lda #\';\' // semi\n rts;', lines: [1, 2, 3, 5, 10] }, 'only comments are changed');
+is(countCode("' hi\n\ncls\nasm\n  ; no\n  lda #1\n  rts\nend asm\nprint 1 ' x\n", false), { basic: 4, asm: 2 }, 'lines of a script');
+is(countCode('// a\n; b\n/* c\n d */ nop\n\nx: .text "/*"\n rts // e\n', true), { basic: 0, asm: 3 }, 'lines of an assembler file');
 
 // ---- options
 is(splitArgs('-define X  -libdir "my lib"'), ['-define', 'X', '-libdir', 'my lib'], 'split'); is(joinArgs(['-libdir', 'my lib']), '-libdir "my lib"', 'joined');
