@@ -1053,6 +1053,24 @@ fn main() {
             send_launch(app, parse_args(argv.get(1..).unwrap_or(&[])));
         }));
     }
+    // The stock Quit (Cmd+Q) ends the app on the spot. Ours closes the window, so the page saves first.
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::menu::{Menu, MenuItem, MenuItemKind};
+        builder = builder
+            .menu(|app| {
+                let menu = Menu::default(app)?;
+                if let Some(MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
+                    let n = first.items()?.len();
+                    if n > 0 { first.remove_at(n - 1)?; }
+                    first.append(&MenuItem::with_id(app, "quit-saved", "Quit C64EMUL8R", true, Some("Cmd+Q"))?)?;
+                }
+                Ok(menu)
+            })
+            .on_menu_event(|app, e| {
+                if e.id().as_ref() == "quit-saved" { if let Some(w) = app.get_webview_window("main") { let _ = w.close(); } }
+            });
+    }
     builder
         .plugin(tauri_plugin_dialog::init())
         .manage(Shell::default())
