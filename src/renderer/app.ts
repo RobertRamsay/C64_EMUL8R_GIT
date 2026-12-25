@@ -1065,6 +1065,7 @@ export class App {
       window.host.setTitle(`C64EMUL8R — ${name}`);
       document.getElementById('screen-wrap')!.focus();
       if (kind === 'crt' && this.c64.cart && !this.c64.cart.supported) toast(`${name} is a ${this.c64.cart.typeName} cartridge, a type C64EMUL8R doesn't emulate yet: it probably won't run properly`, true, 8000);
+      if (this.c64.cart?.mpe?.error) toast(`${name} can't run in C64EMUL8R yet. ${this.c64.cart.mpe.error}`, true, 8000);
       if (autostart) run?.started?.();
     } catch (e) {
       toast((e as Error).message, true, 4000);

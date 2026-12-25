@@ -1,5 +1,7 @@
 // CRT cartridge images and bank switching mappers.
 
+import { MpeHost } from './mpe/host';
+import { isMpe, MpePackage } from './mpe/package';
 import { Eeprom93C86, Flash040, SavePart, packSave, unpackSave } from './cartsave';
 
 export interface CrtChip { type: number; bank: number; addr: number; data: Uint8Array }
@@ -46,6 +48,12 @@ export class Cartridge {
   private flashLo: Flash040 | null = null;
   private flashHi: Flash040 | null = null;
   private eeprom: Eeprom93C86 | null = null;
+  /** TeensyROM+ with a program for its ARM (.mpe) */
+  mpe: MpeHost | null = null;
+  /** clock() is needed every cycle */
+  clocked = false;
+  /** the C64's clock, in MHz */
+  mhz: () => number = () => 0.985248;
   /** GMod2 with bits 6 and 7 set: writes from $8000 up go to the cartridge as in Ultimax mode, reads don't */
   flashWrite = false;
   /** the machine's cycle counter, for how long erasing and writing take */
@@ -81,7 +89,13 @@ export class Cartridge {
       }
       p += len;
     }
-    if (c.hwType === 32) {
+    c.clocked = c.hwType === 10;
+    if (isMpe(data)) {
+      const pkg = new MpePackage(data);
+      c.name = pkg.title || c.name;
+      c.mpe = new MpeHost(pkg, c.ram, () => c.now(), () => c.mhz());
+      c.clocked = true;
+    } else if (c.hwType === 32) {
       const banks = Math.max(c.romlBanks.length, c.romhBanks.length);
       c.efMask = banks > 128 ? 0xff : banks > 64 ? 0x7f : 0x3f;
       c.flashLo = new Flash040(c.romlBanks, c.efMask + 1, () => c.now());
@@ -105,12 +119,13 @@ export class Cartridge {
   }
 
   get supported(): boolean { return SUPPORTED.has(this.hwType); }
-  get typeName(): string { return CART_NAMES[this.hwType] ?? `Type ${this.hwType}`; }
+  get typeName(): string { return this.mpe ? 'TeensyROM+' : CART_NAMES[this.hwType] ?? `Type ${this.hwType}`; }
 
   reset(): void {
     this.bank = 0;
     this.disabled = false;
     this.ram.fill(0);
+    this.mpe?.reset();
     if (this.hwType === 32) { this.exrom = 1; this.game = 0; } // EasyFlash boots in Ultimax
     if (this.hwType === 10) { this.exrom = 0; this.game = 1; this.epyxCycles = 0; }
     if (this.hwType === 19 || this.hwType === 60) { this.exrom = 0; this.game = 1; }
@@ -173,7 +188,7 @@ export class Cartridge {
   saveState(): any {
     return { bank: this.bank, exrom: this.exrom, game: this.game, ram: this.ram.slice(), flashWrite: this.flashWrite,
       ...(this.canFreeze ? { disabled: this.disabled, arRam: this.arRam.slice(), arReg: this.arReg, fcHidden: this.fcHidden, vicSeesRam: this.vicSeesRam, nmi: this.nmi } : {}),
-      lo: this.flashLo?.saveState(), hi: this.flashHi?.saveState(), eeprom: this.eeprom?.saveState() };
+      mpe: this.mpe?.saveState(), lo: this.flashLo?.saveState(), hi: this.flashHi?.saveState(), eeprom: this.eeprom?.saveState() };
   }
   loadState(s: any): void {
     this.bank = s.bank; this.exrom = s.exrom; this.game = s.game; this.ram.set(s.ram); this.flashWrite = !!s.flashWrite;
@@ -181,6 +196,7 @@ export class Cartridge {
       this.disabled = !!s.disabled; this.arReg = s.arReg ?? 0; this.fcHidden = !!s.fcHidden; this.vicSeesRam = !!s.vicSeesRam; this.nmi = !!s.nmi;
       if (s.arRam) this.arRam.set(s.arRam);
     }
+    if (s.mpe) this.mpe?.loadState(s.mpe);
     this.flashLo?.loadState(s.lo); this.flashHi?.loadState(s.hi); this.eeprom?.loadState(s.eeprom);
   }
 
@@ -215,8 +231,9 @@ export class Cartridge {
     return b ? b[addr & 0x1fff] : 0xff;
   }
 
-  /** Called every cycle (only needed for Epyx FastLoad). */
+  /** Called every cycle, when `clocked`. */
   clock(): void {
+    if (this.mpe) { this.mpe.clock(); return; }
     if (this.hwType === 10 && this.epyxCycles > 0 && --this.epyxCycles === 0) {
       this.exrom = 1; this.onLinesChanged();
     }
@@ -243,6 +260,7 @@ export class Cartridge {
   readIO2(addr: number): number | undefined {
     if (this.canFreeze) return this.disabled ? undefined : (this.arRamOn ? this.arRam : this.romlBanks[this.bank])?.[0x1f00 | (addr & 0xff)];
     if (this.hwType === 10) { const b = this.romlBanks[0]; return b ? b[0x1f00 | (addr & 0xff)] : undefined; }
+    if (this.mpe) this.onStatusRead(); // it changes on its own
     if (this.hwType === 32) return this.ram[addr & 0xff];
     return undefined;
   }
@@ -259,7 +277,8 @@ export class Cartridge {
         { const ex = v & 0x80 ? 1 : 0; if (ex !== this.exrom) { this.exrom = ex; this.onLinesChanged(); } }
         break;
       case 32: // EasyFlash
-        if ((addr & 2) === 0) this.bank = v & this.efMask;
+        if (this.mpe && (addr & 2) === 0) this.mpe.bank(v); // a TeensyROM+ shows an .mpe's 16 KB in every bank
+        else if ((addr & 2) === 0) this.bank = v & this.efMask;
         else {
           // bit2 M: GAME from bit0 (else boot jumper = asserted), bit1 X: EXROM asserted
           this.game = v & 4 ? (v & 1 ? 0 : 1) : 0;
@@ -291,7 +310,8 @@ export class Cartridge {
       this.bank = v & 3;
       if (v & 4) { this.exrom = 1; this.game = 1; } else { this.exrom = 0; this.game = 0; }
       this.onLinesChanged();
-    } else if (this.hwType === 32) this.ram[addr & 0xff] = v;
+    } else if (this.mpe) this.mpe.write(addr, v);
+    else if (this.hwType === 32) this.ram[addr & 0xff] = v;
   }
 }
 

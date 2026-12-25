@@ -1,7 +1,29 @@
 # TeensyROM+ / .mpe support: handover (written 2026-12-25, at 0.4.54)
 
-Feasibility only: **nothing is built or decided.** Possible, but a big job, with one closed part and one
-unknown (speed). Two sessions looked at it on 2026-12-25; this note holds both sets of findings.
+**Status (2026-12-25, later): steps 2 and 3 below are done; step 4, the decision, is the user's.** Feasibility part
+first written by two sessions; what was built is right below.
+
+## What works now (prototype, not released)
+
+- `MPE-DEMO.MPE` runs, headless and in the Windows app: its own content check and save check say PASS, joystick and
+  keys reach it, reset, snapshots and rewind work. There is no menu entry and `.mpe` isn't in the Open dialog's list:
+  drag the file onto the window. A package that needs more says so (`NESVM.MPE`: video, Prism+ video).
+- `src/core/mpe/arm.ts`: Cortex-M7 user code (Thumb-2, DSP, FPU single and double), an interpreter that decodes each
+  instruction once. `tools/armtest.ts` compiles `tools/arm/armtest.c` for ARM and for the PC at five optimisation
+  levels: all 695 results are the same. Needs clang with an ARM target (`CLANG=<its bin folder>`).
+- `src/core/mpe/package.ts`: the MGC1 / MVM1 / LZ4 reader with its checksums. `host.ts`: files, clock, packets,
+  writing and memory, and the window at `$DF00`. `tools/mpetest.ts`: the test (`MPE=<file>`).
+- What a program saves lives in memory only (`MpeHost.written`): it's in snapshots, but not kept on disk yet.
+- Guesses, where the specs are silent: `$DFFB` holds the PAL / NTSC value (`$80` / `$81`) while running, folder and
+  save paths under `/@cart`, 1 instruction = 1/600 microsecond, SD card at 20 MB/s.
+
+## The speed (step 3)
+
+Interpreter, on the user's PC, one core, compiled C at -O2: CPU emulator 109, texture columns 92, picture converter 69,
+fixed point 88 million instructions a second. The real chip does about 600 million a second or more. The C64 itself
+takes about a fifth of the core. So: small programs run at full speed, a game that keeps the ARM busy would not. How
+busy real games keep it isn't measured. More speed means compiling the ARM code to WebAssembly (the app's content
+policy allows that).
 
 ## Who asked
 
@@ -48,9 +70,9 @@ client expects has not been found documented. Packages of the players' own games
 
 1. **Ask Mean Hamster** (contact form on their site, or issues on MHS-GAME-SUPPORT): are they happy with an emulator
    running `.mpe`, and would they share or describe the INDEXED_VIDEO part? The user sends it, not Claude.
-2. **Prototype, headless:** container reader with its CRC checks, a Thumb-2 + FPU interpreter in `src/core/`, the base
+2. (done, see above) **Prototype, headless:** container reader with its CRC checks, a Thumb-2 + FPU interpreter in `src/core/`, the base
    services, the packet mailbox at `$DF00-$DFFF` (opened by EasyFlash bank 58). Target: MPE-DEMO.MPE on screen.
-3. **Measure the ARM speed** beside the C64 before anything else. Not measured yet, and the main risk: an interpreter
+3. (done, see above) **Measure the ARM speed** beside the C64 before anything else. Not measured yet, and the main risk: an interpreter
    may be far short of 600 MHz, and a WebAssembly recompiler would be a project of its own.
 4. **Decide.** Only then the DMA transfers, HamsterOS or NES / Doom, and the menu entry.
 

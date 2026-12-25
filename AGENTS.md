@@ -11,10 +11,13 @@ Cycle-accurate **Commodore 64 / C64 Ultimate** emulator with built-in debugger (
 - `tools/` — Headless smoke test (`headless.ts`), benchmarks (`bench.ts`, `framebench.ts`), binary monitor verifier (`binmon_client.py`), macOS/Tauri packagers, and C64 Dev Machine bundlers.
 - `tools/c64-mcp/` — Claude MCP bridge (`bridge.mjs`, stdio) the app links to over ws://127.0.0.1:5175 (Settings > Claude MCP link); app-side commands in `src/renderer/mcp.ts`, pure helpers in `src/core/inspect.ts`. See its README.
 
+- `src/core/mpe/` — TeensyROM+ `.mpe` programs (prototype): `arm.ts` (Cortex-M7 interpreter), `package.ts` (MGC1 / MVM1 files), `host.ts` (the cartridge's services and the packet window at `$DF00`). Status and rules: `docs/teensyrom-mpe-handover.md`.
+
 ## Commands
 - Dev / build: `npm start` (`node build.mjs && electron .`) | `npm run build` | `npm run watch`
 - Typecheck: `npm run typecheck` (`tsc --noEmit -p .`)
 - Headless tests: `npm test` (boot, BASIC, PRG autostart, mid-line sprite regs, binary monitor, fast & true 1541)
+- TeensyROM+: `MPE=<file.mpe> node dist/tests/mpetest.js`; ARM emulation against the PC: `CLANG=<llvm bin folder> node dist/tests/armtest.js` (both after `node build.mjs --tests`)
 - Binary monitor e2e (against running instance): `python tools/binmon_client.py`
 - Package Electron: `npm run package` (Windows → `release/`) | `npm run package:mac` (signed/notarized universal DMG on Mac) or `npm run package:mac:remote` / `package:mac-tauri:remote` (from Windows: builds HEAD on the Mac via `tools/mac/`, copies the .dmg/.zip back)
 - Package Tauri: `npm run tauri:build` (Windows, uses `tools/tauri.mjs` + `rust-lld`) | `npm run package:mac-tauri`

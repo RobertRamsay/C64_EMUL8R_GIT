@@ -443,7 +443,7 @@ export class C64 implements CpuBus, VicMemory {
 
   attachCartridge(c: Cartridge | null): void {
     this.cart = c;
-    if (c) { c.onLinesChanged = () => this.updateMap(); c.now = () => this.cycles; c.onStatusRead = () => { this.writes++; }; c.onNmi = (a) => this.setNmi(4, a); c.hostRam = this.ram; }
+    if (c) { c.onLinesChanged = () => this.updateMap(); c.now = () => this.cycles; c.mhz = () => this.clockHz / 1e6; c.onStatusRead = () => { this.writes++; }; c.onNmi = (a) => this.setNmi(4, a); c.hostRam = this.ram; }
     this.freezeWait = 0; this.setNmi(4, false);
     this.updateMap();
   }
@@ -512,7 +512,7 @@ export class C64 implements CpuBus, VicMemory {
     this.vic.clock();
     this.cia1.clock();
     this.cia2.clock();
-    if (this.cart && this.cart.hwType === 10) this.cart.clock();
+    if (this.cart && this.cart.clocked) this.cart.clock();
     this.cycles++;
     if (this.drive.enabled) {
       this.driveTarget += this.driveRatio;

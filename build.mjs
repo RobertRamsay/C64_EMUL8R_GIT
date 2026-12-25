@@ -33,6 +33,8 @@ if (tests) builds.push({ ...common, entryPoints: ['tools/assetstest.ts'], outfil
 if (tests) builds.push({ ...common, entryPoints: ['tools/todotest.ts'], outfile: 'dist/tests/todotest.js', platform: 'node', format: 'cjs' });
 if (tests) builds.push({ ...common, entryPoints: ['tools/asmfiletest.ts'], outfile: 'dist/tests/asmfiletest.js', platform: 'node', format: 'cjs' });
 if (tests) builds.push({ ...common, entryPoints: ['tools/devprojecttest.ts'], outfile: 'dist/tests/devprojecttest.js', platform: 'node', format: 'cjs' });
+if (tests) builds.push({ ...common, entryPoints: ['tools/mpetest.ts'], outfile: 'dist/tests/mpetest.js', platform: 'node', format: 'cjs' });
+if (tests) builds.push({ ...common, entryPoints: ['tools/armtest.ts'], outfile: 'dist/tests/armtest.js', platform: 'node', format: 'cjs' });
 if (tests) builds.push({ ...common, entryPoints: ['tools/ub-devmachine.ts'], outfile: 'dist/tests/ub-devmachine.js', platform: 'node', format: 'cjs' });
 
 copyStatic();
