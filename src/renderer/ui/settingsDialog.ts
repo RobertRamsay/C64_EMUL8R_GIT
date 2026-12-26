@@ -8,6 +8,7 @@ import { DEVICE_NAMES } from '../input';
 import { JOY_DIRS, JoyDir, REU_SIZES, SID2_ADDRESSES, TURBO_SPEEDS, keyLabel } from '../settings';
 import { openUltimateSetup } from './ultimateSetup';
 import { btn, clear, h, hex4, toast } from './dom';
+import { makeMovable } from './movable';
 import { CRT_LOOK_NAMES, CRT_RANGES, crtParamsOf, type CrtLook, type CrtParams } from '../crt';
 import { DEFAULT_AUDIO_FX, EQ_BANDS, EQ_MAX_DB, EQ_PRESETS, type ReverbKind } from '../../core/audiofx';
 import { c64uPing, C64uError } from '../c64u';
@@ -27,17 +28,20 @@ export function openSettings(app: App, start: Page = 'machine'): void {
   let liveTimer = 0;
   const close = () => {
     clearInterval(liveTimer);
+    movable.stop();
     app.input.capture = null; app.input.gamepadCapture = null;
     clear(root);
     app.persist();
     app.applySettings();
     if (!app.ubEditor.isFull) document.getElementById('screen-wrap')!.focus();
   };
-  const back = h('div', { class: 'modal-back', onMousedown: (e: MouseEvent) => { if (e.target === back) close(); } },
-    h('div', { class: 'modal' },
-      h('div', { class: 'modal-head' }, h('h2', {}, 'Settings'), btn('', { icon: 'close', cls: 'icon small', onClick: close })),
-      h('div', { class: 'modal-body' }, nav, page),
-      h('div', { class: 'modal-foot' }, btn('Done', { cls: 'primary', onClick: close }))));
+  const head = h('div', { class: 'modal-head' }, h('h2', {}, 'Settings'), btn('', { icon: 'close', cls: 'icon small', onClick: close }));
+  const modal = h('div', { class: 'modal settings' }, head,
+    h('div', { class: 'modal-body' }, nav, page),
+    h('div', { class: 'modal-foot' }, btn('Done', { cls: 'primary', onClick: close })));
+  // moved aside, it stays open while the C64 screen is watched: a click there no longer closes it
+  const back = h('div', { class: 'modal-back clear', onMousedown: (e: MouseEvent) => { if (e.target === back && !movable.moved) close(); } }, modal);
+  const movable = makeMovable(modal, head, { w: 520, h: 260 }, app.settings.ui.settingsBox, (b) => { app.settings.ui.settingsBox = b; app.persist(); });
   back.addEventListener('close', close);
   clear(root).append(back);
 

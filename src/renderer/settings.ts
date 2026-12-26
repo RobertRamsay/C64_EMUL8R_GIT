@@ -6,6 +6,7 @@ import type { TurboControl } from '../core/c64';
 import type { HostApi } from '../main/preload';
 import type { TodoList } from '../core/ubasic/todo';
 import type { BlendMode } from './video';
+import type { Box } from './ui/movable';
 import { CRT_LOOK_NAMES, readCrtParams, type CrtLook, type CrtParams } from './crt';
 import { type AudioFxSettings, DEFAULT_AUDIO_FX, readAudioFx } from '../core/audiofx';
 
@@ -70,7 +71,7 @@ export interface Settings {
   /** programs that build projects, on this PC. java '': the one the system finds */
   tools: { java: string; kickass: string };
   /** dbgBottom: height of the debugger's bottom panel in px (0 = default) */
-  ui: { debugger: boolean; lastDir: string; recent: string[]; heatmap: boolean; spriteBounds: boolean; autoSymbols: boolean; symbolPath: string; panelSizes: string; notesWidth: number; history: boolean; binaryMonitor: boolean; mcpLink: boolean; dbgBottom: number; frameDir: string; frameSkipMoved: boolean; frameAutoCrop: boolean; frameIsolate: number; engineNotice: string; joyKeys: boolean; debugStart: boolean; startAddr: string };
+  ui: { debugger: boolean; lastDir: string; recent: string[]; heatmap: boolean; spriteBounds: boolean; autoSymbols: boolean; symbolPath: string; panelSizes: string; notesWidth: number; history: boolean; binaryMonitor: boolean; mcpLink: boolean; dbgBottom: number; frameDir: string; frameSkipMoved: boolean; frameAutoCrop: boolean; frameIsolate: number; engineNotice: string; joyKeys: boolean; debugStart: boolean; startAddr: string; /** where the Settings window was dragged to (null = the middle) */ settingsBox: Box | null };
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -92,7 +93,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ultimate: { browseDir: '', device: '', password: '', needPrompt: 'ask' },
   ub: { open: false, width: 520, text: '', path: '', saved: '', mc: true, scripts: [], start: 0, cur: 0, project: '', recent: [], addFiles: 'ask', todo: { items: [], groups: [] }, todoOpen: false, asmDrafts: [], tabs: [], tab: '', breaks: [] },
   tools: { java: '', kickass: '' },
-  ui: { debugger: false, lastDir: '', recent: [], heatmap: false, spriteBounds: false, autoSymbols: false, symbolPath: '', panelSizes: '', notesWidth: 0, history: true, binaryMonitor: false, mcpLink: false, dbgBottom: 0, frameDir: '', frameSkipMoved: true, frameAutoCrop: false, frameIsolate: 1, engineNotice: '', joyKeys: true, debugStart: false, startAddr: '' },
+  ui: { debugger: false, lastDir: '', recent: [], heatmap: false, spriteBounds: false, autoSymbols: false, symbolPath: '', panelSizes: '', notesWidth: 0, history: true, binaryMonitor: false, mcpLink: false, dbgBottom: 0, frameDir: '', frameSkipMoved: true, frameAutoCrop: false, frameIsolate: 1, engineNotice: '', joyKeys: true, debugStart: false, startAddr: '', settingsBox: null },
 };
 
 // a copy of plain settings data (not structuredClone: macOS WebKit before Safari 15.4 lacks it and startup failed there)
