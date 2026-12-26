@@ -6,6 +6,8 @@ import type { TurboControl } from '../core/c64';
 import type { HostApi } from '../main/preload';
 import type { TodoList } from '../core/ubasic/todo';
 import type { BlendMode } from './video';
+import { CRT_LOOK_NAMES, readCrtParams, type CrtLook, type CrtParams } from './crt';
+import { type AudioFxSettings, DEFAULT_AUDIO_FX, readAudioFx } from '../core/audiofx';
 
 declare global { interface Window { host: HostApi } }
 
@@ -48,8 +50,8 @@ export interface Settings {
     ultimateAudio: boolean;
   };
   romDir: string;
-  video: { palette: string; scale: number; scanlines: number; border: 'full' | 'normal' | 'none'; smoothing: boolean; blend: BlendMode };
-  audio: { volume: number; enabled: boolean; latencyMs: number; sidQuality: 'resample' | 'fast' };
+  video: { palette: string; scale: number; scanlines: number; border: 'full' | 'normal' | 'none'; smoothing: boolean; blend: BlendMode; /** the CRT filter's look, the user's own one, its brightness in per cent and a curved screen */ crtLook: CrtLook; crtCustom: CrtParams | null; crtBright: number; curvature: boolean };
+  audio: { volume: number; enabled: boolean; latencyMs: number; sidQuality: 'resample' | 'fast'; /** Adjust the sound */ fx: AudioFxSettings; /** WAV recordings get the effects too */ fxInRecordings: boolean };
   input: {
     keyMode: 'symbolic' | 'positional';
     ports: { 1: DeviceId[]; 2: DeviceId[] };
@@ -74,8 +76,8 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   machine: { video: 'PAL', sidModel: '6581', sid2Address: 0, sid2Model: '8580', reuSize: 0, turbo: 1, badlines: false, turboControl: 'manual', trueDrive: true, autoWarp: true, uci: true, ultimateAudio: false },
   romDir: '',
-  video: { palette: 'Colodore', scale: 0, scanlines: 25, border: 'normal', smoothing: false, blend: 'none' },
-  audio: { volume: 70, enabled: true, latencyMs: 60, sidQuality: 'resample' },
+  video: { palette: 'Colodore', scale: 0, scanlines: 25, border: 'normal', smoothing: false, blend: 'none', crtLook: 'off', crtCustom: null, crtBright: 100, curvature: false },
+  audio: { volume: 70, enabled: true, latencyMs: 60, sidQuality: 'resample', fx: DEFAULT_AUDIO_FX, fxInRecordings: false },
   input: {
     keyMode: 'symbolic',
     ports: { 1: ['gamepad1'], 2: ['keysetA', 'gamepad0'] },
@@ -106,7 +108,11 @@ function merge<T>(def: T, val: any): T {
 
 export async function loadSettings(): Promise<Settings> {
   const raw = await window.host.loadSettings();
-  return merge(DEFAULT_SETTINGS, raw ?? {});
+  const s = merge(DEFAULT_SETTINGS, raw ?? {});
+  s.audio.fx = readAudioFx(s.audio.fx);
+  s.video.crtCustom = readCrtParams(s.video.crtCustom);
+  if (!CRT_LOOK_NAMES.some(([k]) => k === s.video.crtLook)) s.video.crtLook = 'off';
+  return s;
 }
 
 let saveTimer: number | undefined;

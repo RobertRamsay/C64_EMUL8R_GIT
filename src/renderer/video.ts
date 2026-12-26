@@ -2,6 +2,7 @@
 
 import { SCREEN_W } from '../core/vic';
 import { paletteToU32 } from '../core/palettes';
+import { CrtScreen, curvePoint, type CrtOptions } from './crt';
 
 export interface Crop { x: number; y: number; w: number; h: number }
 
@@ -82,6 +83,9 @@ export class Video {
   cursorY = -1;
   spriteBounds: (() => Int16Array) | null = null;
   spriteRasterRow = -1;
+  /** the CRT filter (null = off) and its canvas, made when first switched on */
+  private crt: CrtOptions | null = null;
+  private crtScreen: CrtScreen | null = null;
 
   constructor(public canvas: HTMLCanvasElement, private wrap: HTMLElement) {
     this.ctx = canvas.getContext('2d', { alpha: false })!;
@@ -89,12 +93,29 @@ export class Video {
 
   setPalette(hex: string[]): void { this.palette = paletteToU32(hex); }
 
+  /** call before setGeometry / layout, which size its canvas and draw */
+  setCrt(o: CrtOptions | null): void {
+    this.crt = o;
+    if (o && !this.crtScreen) {
+      this.crtScreen = new CrtScreen(() => { this.factor = 0; this.layout(); });
+      // over the picture and its scanlines, under the Ultimate menu and the badges
+      document.getElementById('scanlines')!.after(this.crtScreen.canvas);
+    }
+  }
+
+  /** the CRT filter can work here (known once it has been switched on) */
+  get crtOk(): boolean { return !this.crtScreen || this.crtScreen.ok; }
+
+  /** the filter is on, works, and the debugger's sprite outlines (which need the plain pixels) are off */
+  private get crtShown(): boolean { return !!this.crt && !!this.crtScreen?.ok && !this.spriteBounds; }
+
   redraw(): void { if (this.lastFb) this.draw(this.lastFb); }
 
   /** Framebuffer position under a point on screen, or null outside the picture. */
   fbPos(clientX: number, clientY: number): { x: number; y: number } | null {
     const r = this.canvas.getBoundingClientRect();
-    const u = (clientX - r.left) / r.width, v = (clientY - r.top) / r.height;
+    let u = (clientX - r.left) / r.width, v = (clientY - r.top) / r.height;
+    if (this.crtShown && this.crt!.curvature) [u, v] = curvePoint(u, v);
     if (u < 0 || u >= 1 || v < 0 || v >= 1) return null;
     return { x: this.crop.x + Math.floor(u * this.crop.w), y: this.crop.y + Math.floor(v * this.crop.h) };
   }
@@ -130,7 +151,14 @@ export class Video {
     // blending needs room: at least 2 device pixels per C64 pixel in both directions
     const dpr = window.devicePixelRatio || 1;
     const room = Math.floor(Math.min((cw * dpr) / this.crop.w, (ch * dpr) / h));
-    const f = this.blend === 'none' || room < 2 ? 1 : this.blend === 'scale2x' ? 2 : Math.min(MAX_FACTOR, room);
+    const crt = !!this.crt && !!this.crtScreen?.ok; // the filter works on the C64's own pixels
+    const f = crt || this.blend === 'none' || room < 2 ? 1 : this.blend === 'scale2x' ? 2 : Math.min(MAX_FACTOR, room);
+    let redraw = false;
+    if (crt) {
+      const c = this.crtScreen!.canvas, dw = Math.round(cw * dpr), dh = Math.round(ch * dpr);
+      redraw = c.width !== dw || c.height !== dh; // a resized canvas is blank
+      this.crtScreen!.resize(dw, dh);
+    }
     if (f !== this.factor) {
       this.factor = f;
       this.canvas.width = this.crop.w * f;
@@ -138,8 +166,9 @@ export class Video {
       this.img = this.ctx.createImageData(this.canvas.width, this.canvas.height);
       this.u32 = new Uint32Array(this.img.data.buffer);
       this.masks = f > 1 ? cornerMasks(this.blend, f) : [];
-      if (this.lastFb) this.draw(this.lastFb);
+      redraw = true;
     }
+    if (redraw) this.redraw();
   }
 
   /**
@@ -204,6 +233,9 @@ export class Video {
     }
     if (this.factor > 1) this.upscale();
     this.ctx.putImageData(this.img, 0, 0);
+    const crt = this.crtShown;
+    this.wrap.classList.toggle('crt', crt);
+    if (crt) this.crtScreen!.draw(this.u32, w, h, this.crt!);
     if (this.spriteBounds) this.drawSpriteBounds(this.spriteBounds());
   }
 

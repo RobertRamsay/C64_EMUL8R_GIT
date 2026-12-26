@@ -82,6 +82,8 @@ Palettes (`.vpl`) found next to the VICE ROMs are added to the palette list.
 - Media: PRG/P00, D64/G64, T64, TAP (datasette), CRT cartridges (normal, Action Replay 4.2/5/6, Final Cartridge III, Ocean, Fun Play, Super Games, Epyx FastLoad, System 3, Dinamic, Magic Desk, EasyFlash up to 4 MB as on the Ultimate, GMod2), and SID files.
 - Freezers: open an Action Replay (4.2, 5, 6) or Final Cartridge III `.crt`, and its menu comes up as on the real one. A program started afterwards runs with the freezer in the port but switched off; the snowflake button (or Ctrl+Shift+F) freezes it. A reset brings the freezer's menu back. *Open → Remove cartridge* takes it out.
 - Cartridge saves: games that store scores and saved games in the cartridge (EasyFlash flash, GMod2 flash and EEPROM) keep them between runs. They go into `cartsaves` in the app's data folder, one file per cartridge image, about a second after the game has stored them; the `.crt` is never changed, and a rebuilt `.crt` starts with nothing saved. Loading a snapshot or rewinding leaves them as they are. *Open → Erase this cartridge's saved games…* starts over.
+- CRT filter (*Settings → Video → CRT filter*): Commodore monitor, Home TV, Crisp, Studio monitor or Phosphor, with brightness and a curved screen; *Adjust the look* has every part of it on a slider (mask, beams, glow, blur, colour fringe and more). It needs WebGL 2. Screenshots and captured frames stay unfiltered.
+- Sound effects (*Settings → Audio → Adjust the sound*): stereo width for two SIDs, a 5-band equaliser with ready-made curves, echo and reverb. WAV recordings leave them out unless you tick the box.
 - Autostart, drag & drop, warp, snapshots, rewind (Ctrl+Z) and clipboard typing.
 
 **C64 Ultimate features**

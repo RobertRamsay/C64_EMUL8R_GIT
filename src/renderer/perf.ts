@@ -48,7 +48,7 @@ export function slowReasons(app: App): string[] {
   const s = app.settings, c = app.c64, out: string[] = [];
   if (s.ui.debugger) out.push('The debugger is open: it records the machine state every frame (beam history)' +
     (s.ui.history ? ', the CPU history' : '') + (s.ui.heatmap ? ' and the memory heatmap' : '') + '. Close it with F12 while playing.');
-  if (s.video.blend !== 'none') out.push(`Pixel blend "${s.video.blend}" is on: it is drawn by the CPU. Settings > Video > blend: none is cheapest.`);
+  if (s.video.blend !== 'none' && s.video.crtLook === 'off') out.push(`Pixel blend "${s.video.blend}" is on: it is drawn by the CPU. Settings > Video > blend: none is cheapest.`);
   if (c.drive.enabled) out.push('The true 1541 drive is on: it emulates the drive\'s own 6502. The fast virtual drive is lighter once a game has loaded (some fast loaders need the true drive).');
   if (c.cpuMhz > 1) out.push(`The CPU runs at ${c.cpuMhz} MHz: each MHz is another full C64 CPU to emulate.`);
   if (c.config.reuSize) out.push('An REU is on: switch it off if the program does not use one.');

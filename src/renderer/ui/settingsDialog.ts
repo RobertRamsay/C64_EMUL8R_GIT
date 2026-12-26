@@ -8,6 +8,8 @@ import { DEVICE_NAMES } from '../input';
 import { JOY_DIRS, JoyDir, REU_SIZES, SID2_ADDRESSES, TURBO_SPEEDS, keyLabel } from '../settings';
 import { openUltimateSetup } from './ultimateSetup';
 import { btn, clear, h, hex4, toast } from './dom';
+import { CRT_LOOK_NAMES, CRT_RANGES, crtParamsOf, type CrtLook, type CrtParams } from '../crt';
+import { DEFAULT_AUDIO_FX, EQ_BANDS, EQ_MAX_DB, EQ_PRESETS, type ReverbKind } from '../../core/audiofx';
 import { c64uPing, C64uError } from '../c64u';
 
 type Page = 'machine' | 'video' | 'audio' | 'input' | 'roms' | 'ultimate' | 'basic' | 'keys';
@@ -101,10 +103,90 @@ function checkbox(value: boolean, label: string, onChange: (v: boolean) => void)
   return h('label', { class: 'chk' }, i, label);
 }
 
-function range(value: number, min: number, max: number, onChange: (v: number) => void, suffix = ''): HTMLElement {
-  const out = h('span', { class: 'mono muted', style: 'min-width:48px;display:inline-block' }, `${value}${suffix}`);
-  const r = h('input', { type: 'range', min, max, value, onInput: () => { out.textContent = r.value + suffix; onChange(Number(r.value)); } }) as HTMLInputElement;
+function range(value: number, min: number, max: number, onChange: (v: number) => void, suffix = '', step = 1): HTMLElement {
+  const out = h('span', { class: 'mono muted', style: 'min-width:52px;display:inline-block' }, `${value}${suffix}`);
+  const r = h('input', { type: 'range', min, max, step, value, onInput: () => { out.textContent = r.value + suffix; onChange(Number(r.value)); } }) as HTMLInputElement;
   return h('div', { class: 'row' }, r, out);
+}
+
+/** Adjust the look (Settings > Video): sliders for every part of the CRT filter. edit() hands back the
+ *  custom look to change (making it first); the sliders show the look in use. */
+let crtAdjustOpen = false;
+function crtAdjustPanel(k: CrtParams, edit: () => CrtParams, apply: () => void): HTMLElement {
+  const set = <K extends keyof CrtParams>(key: K, val: CrtParams[K]) => { edit()[key] = val; apply(); };
+  /** a slider in the units it shows: scale turns the setting into them (100 for per cent) */
+  const slider = (key: Exclude<keyof CrtParams, 'maskType'>, label: string, scale: number, suffix: string, step: number, hint?: string) => {
+    const [lo, hi] = CRT_RANGES[key];
+    // in whole steps, without float leftovers (0.6000000000000001)
+    const dec = (String(step).split('.')[1] ?? '').length;
+    const show = (x: number) => Number((Math.round(x * scale / step) * step).toFixed(dec));
+    return field(label, range(show(k[key]), show(lo), show(hi), (x) => set(key, x / scale), suffix, step), hint);
+  };
+  const box = h('details', { class: 'adjust', open: crtAdjustOpen }) as HTMLDetailsElement;
+  box.addEventListener('toggle', () => { crtAdjustOpen = box.open; });
+  box.append(
+    h('summary', {}, 'Adjust the look'),
+    h('p', { class: 'hint' }, 'The CRT filter in detail. Changing anything here makes your own look (Custom); picking a look above sets them all again.'),
+    field('Mask', select<CrtParams['maskType']>(k.maskType, [['grille', 'Aperture grille (stripes)'], ['slot', 'Slot mask'], ['dots', 'Phosphor dots (honeycomb)'], ['none', 'None']], (x) => set('maskType', x))),
+    slider('mask', 'Mask strength', 100, '%', 1),
+    slider('dotScale', 'Dot size', 100, '%', 5, 'How big the phosphor dots of the honeycomb mask are (100% is about a third of an C64 pixel).'),
+    slider('sharp', 'Sharpness', 100, '', 1, 'Across the picture: below 0 a TV’s soft blend, above 0 crisp pixels.'),
+    slider('blur', 'Pixel blur', 1, ' px', 0.05, 'A soft Gaussian blur across, in C64 pixels.'),
+    slider('thick', 'Scanline beams', 100, '%', 1, 'How tall each line’s beam is: smaller leaves darker gaps (the Scanlines slider above sets how dark).'),
+    slider('glow', 'Glow', 100, '%', 1, 'Light spread round bright parts.'),
+    slider('fringe', 'Colour fringe', 1, '', 0.05, 'Red and blue a little to either side, as a TV’s colour phasing.'),
+    slider('contrast', 'Contrast', 100, '%', 1),
+    slider('vignette', 'Vignette', 100, '%', 1, 'Darker towards the corners.'),
+    slider('flicker', 'Flicker', 100, '%', 0.5),
+    slider('noise', 'Noise', 100, '%', 0.5),
+  );
+  return box;
+}
+
+/** Adjust the sound (Settings > Audio): stereo width, equaliser, echo, reverb after the SID, recordings */
+let soundAdjustOpen = false;
+function soundAdjustPanel(app: App, rerender: () => void): HTMLElement {
+  const a = app.settings.audio;
+  const apply = () => { app.audioFx.set(a.fx); app.persist(); };
+  const fx = () => a.fx;
+  const presetOf = () => EQ_PRESETS.find(([, , g]) => g.every((x, i) => x === fx().eq[i]))?.[0] ?? 'custom';
+  const presetSel = select<string>(presetOf(), [...EQ_PRESETS.map(([k, l]) => [k, l] as [string, string]), ['custom', 'Custom (your own)']], (k) => {
+    const p = EQ_PRESETS.find(([q]) => q === k);
+    if (!p) return;
+    fx().eq = [...p[2]]; apply(); rerender();
+  });
+  const band = (f: number) => f >= 1000 ? `${f / 1000} kHz` : `${f} Hz`;
+  const box = h('details', { class: 'adjust', open: soundAdjustOpen }) as HTMLDetailsElement;
+  box.addEventListener('toggle', () => { soundAdjustOpen = box.open; });
+  box.append(
+    h('summary', {}, 'Adjust the sound'),
+    h('p', { class: 'hint' }, 'Effects on what you hear, after the SID itself. The program is not changed, and everything off is the plain SID sound.'),
+    field('Stereo width', range(fx().width, 0, 100, (x) => { fx().width = x; apply(); }, '%'),
+      'For stereo tunes on two SIDs, which play fully left and fully right (100%). About 70% is easier on headphones; 0% is mono. One SID is always in the middle.'),
+    h('div', { class: 'sect-title' }, 'Equaliser'),
+    field('Curve', presetSel),
+    ...EQ_BANDS.map((f, i) => field(band(f), range(fx().eq[i], -EQ_MAX_DB, EQ_MAX_DB, (x) => { fx().eq[i] = x; apply(); presetSel.value = presetOf(); }, ' dB'))),
+    h('div', { class: 'sect-title' }, 'Echo'),
+    field('Echo', checkbox(fx().echo, 'On (in stereo, each repeat crosses to the other side)', (x) => { fx().echo = x; apply(); })),
+    field('Delay', range(fx().echoMs, 30, 1000, (x) => { fx().echoMs = x; apply(); }, ' ms', 10)),
+    field('Repeats', range(fx().echoFeedback, 0, 90, (x) => { fx().echoFeedback = x; apply(); }, '%'), 'How much of each echo comes back again.'),
+    field('Echo level', range(fx().echoMix, 0, 100, (x) => { fx().echoMix = x; apply(); }, '%')),
+    h('div', { class: 'sect-title' }, 'Reverb'),
+    field('Reverb', select<ReverbKind>(fx().reverb, [['off', 'Off'], ['room', 'Room'], ['hall', 'Hall'], ['plate', 'Plate (bright, dense)']], (x) => { fx().reverb = x; apply(); })),
+    field('Reverb level', range(fx().reverbMix, 0, 100, (x) => { fx().reverbMix = x; apply(); }, '%')),
+    h('div', { class: 'sect-title' }, 'Recording'),
+    field('Recordings', checkbox(a.fxInRecordings, 'WAV recordings get these effects too', (x) => { a.fxInRecordings = x; app.persist(); }),
+      'Off: recordings keep the sound exactly as the SID made it.'),
+    h('div', { class: 'row', style: 'margin:8px 0 4px' }, btn('Reset the sound', { cls: 'small', icon: 'reset', onClick: () => {
+      a.fx = { ...DEFAULT_AUDIO_FX, eq: [...DEFAULT_AUDIO_FX.eq] }; a.fxInRecordings = false; apply(); rerender();
+    } })),
+  );
+  return box;
+}
+
+/** draws a page again in place, keeping its scroll position */
+function again(app: App, el: HTMLElement, page: Page): () => void {
+  return () => { const top = el.scrollTop; clear(el); renderers[page](app, el); el.scrollTop = top; };
 }
 
 const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)> = {
@@ -136,12 +218,31 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
   video(app, el) {
     const v = app.settings.video;
     const apply = () => { app.persist(); app.applyVideoSettings(); };
+    const rerender = again(app, el, 'video');
+    const lookSel = select<CrtLook>(v.crtLook, CRT_LOOK_NAMES, (x) => {
+      if (x === 'custom' && !v.crtCustom) v.crtCustom = { ...crtParamsOf(v.crtLook, null) ?? crtParamsOf('monitor', null)! };
+      v.crtLook = x; apply(); rerender();
+    });
+    const look = crtParamsOf(v.crtLook, v.crtCustom);
+    /** the custom look, made from the one showing when a slider first moves */
+    const edit = () => {
+      if (v.crtLook !== 'custom') { v.crtCustom = { ...crtParamsOf(v.crtLook, v.crtCustom)! }; v.crtLook = 'custom'; lookSel.value = 'custom'; }
+      return v.crtCustom ??= { ...look! };
+    };
     el.append(
       h('div', { class: 'page-title' }, 'Video'),
       field('Palette', select(v.palette, Object.keys(app.palettes).map((p) => [p, p] as [string, string]), (x) => { v.palette = x; apply(); renderPreview(); })),
       field('Borders', select(v.border, [['normal', 'Normal'], ['full', 'Full (all visible border)'], ['none', 'None (320×200 only)']], (x) => { v.border = x; apply(); })),
       field('Scale', select(v.scale, [[0, 'Fit window'], [1, '1×'], [2, '2×'], [3, '3×'], [4, '4×']], (x) => { v.scale = x; apply(); })),
       field('Scanlines', range(v.scanlines, 0, 80, (x) => { v.scanlines = x; apply(); }, '%')),
+      field('CRT filter', lookSel, look && !app.video.crtOk
+        ? '⚠ The graphics card or its driver does not offer WebGL 2 here, so the plain picture shows.'
+        : 'Draws the picture as a tube would: beams, a mask and glow. Best at 3× size and up, or full screen. It takes the place of Smoothing and Pixel blend.'),
+      ...(look ? [
+        field('CRT brightness', range(v.crtBright, 70, 140, (x) => { v.crtBright = x; apply(); }, '%')),
+        field('Curvature', checkbox(v.curvature, 'A curved screen', (x) => { v.curvature = x; apply(); })),
+        crtAdjustPanel(look, edit, apply),
+      ] : []),
       field('Smoothing', checkbox(v.smoothing, 'Bilinear filtering instead of sharp pixels', (x) => { v.smoothing = x; apply(); })),
       field('Pixel blend', select(v.blend, [['none', 'Off (square pixels)'], ['ang', 'ANG (diagonal edges)'], ['arc', 'ARC (rounded edges)'], ['scale2x', 'SCALE 2X (Scale2x)']], (x) => { v.blend = x; apply(); }),
         'Smooths staircase edges using the extra screen pixels. Only active when the screen is shown at 2× native size or larger.'),
@@ -165,6 +266,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
       field('Latency target', range(a.latencyMs, 30, 200, (x) => { a.latencyMs = x; apply(); }, ' ms'), 'Lower = more responsive, higher = fewer crackles on slow machines.'),
       field('SID engine', select(a.sidQuality, [['resample', 'Accurate — cycle-exact with sinc resampling'], ['fast', 'Fast — cycle-exact, simple averaging']], (x) => { a.sidQuality = x; app.persist(); app.applySettings(); }),
         'Our own reSID-style 6581/8580 model: per-cycle oscillators, envelopes, combined waveforms, non-linear DACs and filter.'),
+      soundAdjustPanel(app, again(app, el, 'audio')),
       field('Sample rate', h('span', { class: 'mono' }, `${app.audio.sampleRate} Hz`)),
     );
   },

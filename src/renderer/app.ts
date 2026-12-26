@@ -23,6 +23,8 @@ import { isMovedOnly, findActors } from '../core/framediff';
 import { SPRITES_ONLY_KEY } from '../core/vic';
 import { AudioOut } from './audio';
 import { Video } from './video';
+import { crtParamsOf } from './crt';
+import { AudioFx } from '../core/audiofx';
 import { InputManager, DEVICE_NAMES } from './input';
 import { Settings, flushSettings, keyLabel, loadSettings, saveSettings, REU_SIZES, TURBO_SPEEDS } from './settings';
 import { btn, dropdown, h, icon, installTooltips, menuItem, toast, clear, hex4 } from './ui/dom';
@@ -244,6 +246,7 @@ export class App {
     this.c64.updateTraps();
     this.applyVideoSettings();
     this.audio.setVolume(s.audio.volume / 100, !s.audio.enabled);
+    this.audioFx.set(s.audio.fx);
     this.c64.sid.quality = s.audio.sidQuality;
     if (this.c64.sid2) this.c64.sid2.quality = s.audio.sidQuality;
     this.c64.heatEnabled = s.ui.debugger && s.ui.heatmap;
@@ -277,6 +280,8 @@ export class App {
     this.video.setPalette(this.screenPaletteHex());
     this.video.scale = s.scale;
     this.video.blend = s.blend;
+    const crt = crtParamsOf(s.crtLook, s.crtCustom);
+    this.video.setCrt(crt && { params: crt, scanlines: s.scanlines / 100, bright: s.crtBright / 100, curvature: s.curvature });
     const m = this.c64.vic.model;
     this.shownModel = m;
     this.video.pixelAspect = m.name === 'NTSC' ? 0.75 : 0.936;
@@ -2317,10 +2322,21 @@ export class App {
     return false;
   }
 
+  /** Settings > Audio > Adjust the sound */
+  audioFx = new AudioFx();
+  private fxGap = false;
   private pushAudio(play: boolean): void {
-    const { left, right } = this.c64.takeAudio();
+    const dry = this.c64.takeAudio();
+    const recFx = !!this.wavRec && this.settings.audio.fxInRecordings;
+    // the effects run only for sound somebody gets; after a gap (warp) no old echo comes back
+    const useFx = play || recFx;
+    if (useFx && this.fxGap) this.audioFx.clear();
+    this.fxGap = !useFx;
+    const wet = useFx ? this.audioFx.process(dry.left, dry.right, this.c64.config.sampleRate) : dry;
+    const { left, right } = wet;
     if (this.wavRec) {
-      this.wavRec.add(left, right); // copies, so do it before push() hands the buffers over
+      const rec = recFx ? wet : dry;
+      this.wavRec.add(rec.left, rec.right); // copies, so do it before push() hands the buffers over
       if (this.wavRec.full) { toast(`WAV recording stopped at the ${WAV_MAX_SECONDS / 60} minute limit`, true, 4000); void this.toggleWav(); }
     }
     if (play) this.audio.push(left, right);
