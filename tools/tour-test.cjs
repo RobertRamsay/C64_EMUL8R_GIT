@@ -48,7 +48,7 @@ async function test(want) {
     check(`${title}: every button is there and lit`, !lost.length, lost);
     [...document.querySelectorAll('.tour-card button')].pop().click();
   }
-  check('seven steps, then it closes', steps === 7 && !$('.modal-back'), steps);
+  check('eight steps, then it closes', steps === 8 && !$('.modal-back'), steps);
   await menu('Quick tour');
   const key = (k) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: k, code: k, bubbles: true, cancelable: true }));
   key('ArrowRight'); check('the right arrow goes on', $('.tour-card small').textContent.startsWith('2'), $('.tour-card small').textContent);

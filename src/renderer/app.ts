@@ -523,6 +523,17 @@ export class App {
     main.append(this.ultimateBtn);
     // EMUL8R Code: the editor pane beside the screen
     main.append(this.ubEditor.button);
+    const help = btn('Help', { icon: 'help', title: 'A quick tour, what is new, the BASIC reference and the shortcuts' });
+    main.append(help);
+    dropdown(help, () => [
+      menuItem('Quick tour', () => startTour(this), '', 'play'),
+      menuItem('What\u2019s new', () => showNews(this)),
+      h('hr'),
+      menuItem('EMUL8R BASIC reference', () => { this.ubEditor.toggle(true); this.ubEditor.reference(); }, '', 'code'),
+      menuItem('Coming from C64 BASIC', () => { this.ubEditor.toggle(true); this.ubEditor.reference(FROM); }),
+      h('hr'),
+      menuItem('Keyboard shortcuts', () => openSettings(this, 'keys'), '', 'keyboard'),
+    ]);
     dropdown(this.ultimateBtn, () => {
       const m = this.settings.machine;
       const tick = (on: boolean) => (on ? '☑ ' : '☐ ');
@@ -593,17 +604,6 @@ export class App {
     this.dbgBtn = btn('Debugger', { icon: 'debug', cls: 'tb-dbg', title: 'Toggle debugger (F12)', onClick: () => this.setDebugger(!this.settings.ui.debugger) });
     right.append(this.dbgBtn);
     const settings = btn('', { icon: 'settings', title: 'Settings', onClick: () => openSettings(this) });
-    const help = btn('Help', { icon: 'help', title: 'A quick tour, what is new, the BASIC reference and the shortcuts' });
-    right.append(help);
-    dropdown(help, () => [
-      menuItem('Quick tour', () => startTour(this), '', 'play'),
-      menuItem('What\u2019s new', () => showNews(this)),
-      h('hr'),
-      menuItem('EMUL8R BASIC reference', () => { this.ubEditor.toggle(true); this.ubEditor.reference(); }, '', 'code'),
-      menuItem('Coming from C64 BASIC', () => { this.ubEditor.toggle(true); this.ubEditor.reference(FROM); }),
-      h('hr'),
-      menuItem('Keyboard shortcuts', () => openSettings(this, 'keys'), '', 'keyboard'),
-    ], true);
     right.append(settings);
     const full = btn('', { icon: 'full', title: 'Full screen, screen only (Alt+Enter). Shift+click or Ctrl+Enter: full screen keeping the toolbar and debugger', onClick: (e) => { if (e.shiftKey) window.host.toggleFullscreen(); else void this.setPure(true); } });
     right.append(full);

@@ -24,7 +24,8 @@ export const TOUR: { title: string; text: string; at: string[] }[] = [
   { title: 'Write your own programs', at: ['code'], text: 'EMUL8R Code opens an editor beside the C64. Type in EMUL8R BASIC, which reads like plain English, or in assembler, and press Run. It has examples to start from and a reference for every command.' },
   { title: 'Look inside the C64', at: ['debugger'], text: 'The debugger shows what the machine is doing: its memory, sprites, sound and the code it is running. You can leave it closed until you need it.' },
   { title: 'C64 Ultimate', at: ['ultimate'], text: 'Extra features of the C64 Ultimate, like more memory and higher speeds. If you have a real one on your network, you can send programs to it from here.' },
-  { title: 'Settings and Help', at: ['settings', 'help'], text: 'Settings has the picture, sound and everything else. Help has this tour, what\u2019s new, the BASIC reference and the keyboard shortcuts, whenever you want them.' },
+  { title: 'Settings', at: ['settings'], text: 'The picture, sound, joysticks and everything else you can change.' },
+  { title: 'Help, whenever you need it', at: ['help'], text: 'This tour is in here, with what\u2019s new, the BASIC reference and the keyboard shortcuts.' },
 ];
 
 let closeTour: (() => void) | null = null;
