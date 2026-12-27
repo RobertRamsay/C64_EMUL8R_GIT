@@ -531,10 +531,21 @@ export class C64 implements CpuBus, VicMemory {
   }
 
   /**
-   * Turbo: the CIAs and IO1/IO2 sit on the 1 MHz bus, so an access to them waits
-   * for the next phi2 cycle (VIC, SID and colour RAM answer at the turbo clock).
+   * Turbo: the CIAs and everything on the cartridge port (its ROM and IO1/IO2) sit
+   * on the 1 MHz bus, so an access to them takes until the end of the phi2 cycle
+   * (VIC, SID and colour RAM answer at the turbo clock). Measured on a C64 Ultimate,
+   * firmware 1.2.1: the cartridge port only takes an access that comes in the first
+   * half of the phi2 cycle, a later one waits for the next. Stores to the RAM under
+   * a cartridge ROM, and reads with the ROM banked out, run at full speed.
    */
   private busWait(): void { this.turboSub = this.turbo - 1; }
+  private cartBusWait(write: boolean): void {
+    const at = this.turboSub * 2;
+    if (at > this.turboMhz || (write && at === this.turboMhz)) {
+      do { this.turboSub = this.turbo - 1; this.cycle(); } while (!write && this.baStall && this.vic.ba);
+    }
+    this.turboSub = this.turbo - 1;
+  }
 
   read(addr: number): number {
     // a read waits while BA is low; in turbo the rest of the phi2 cycle is lost too
@@ -544,7 +555,11 @@ export class C64 implements CpuBus, VicMemory {
       this.cpu.stalled = true; this.cpu.stallIrq = this.cpu.irqSampled;
       while (this.vic.ba) { this.turboSub = this.turbo - 1; this.cycle(); }
     }
-    if (this.turbo > 1 && addr >= 0xdc00 && addr < 0xe000 && this.readMap[0xd] === M_IO) this.busWait();
+    if (this.turbo > 1 && addr >= 0x8000) {
+      const seg = this.readMap[addr >> 12];
+      if (seg === M_ROML || seg === M_ROMH) this.cartBusWait(false);
+      else if (seg === M_IO && addr >= 0xdc00) { if (addr < 0xde00) this.busWait(); else this.cartBusWait(false); }
+    }
     this.cycle();
     if (this.memHooks) {
       if (this.watchActive) this.checkWatch(addr, false, 0);
@@ -555,7 +570,9 @@ export class C64 implements CpuBus, VicMemory {
 
   write(addr: number, v: number): void {
     this.writes++;
-    if (this.turbo > 1 && addr >= 0xdc00 && addr < 0xe000 && this.readMap[0xd] === M_IO) this.busWait();
+    if (this.turbo > 1 && addr >= 0xdc00 && addr < 0xe000 && this.readMap[0xd] === M_IO) {
+      if (addr < 0xde00) this.busWait(); else this.cartBusWait(true);
+    }
     this.cycle();
     if (this.memHooks) {
       if (this.watchActive) this.checkWatch(addr, true, v);

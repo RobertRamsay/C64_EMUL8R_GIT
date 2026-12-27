@@ -471,6 +471,28 @@ function check(name: string, ok: boolean, detail = ''): void {
   check('turbo 64 MHz runs 63x with CIA bus waits', t64 >= 99 && t64 <= 101 && t32 > 190 && t32 < 200, `64 MHz ${t64} ticks, 32 MHz ${t32}`);
 }
 
+// 4g2b. The cartridge port runs at 1 MHz in turbo: phi2 cycles for 256 passes of
+// one access plus n CPU cycles in RAM, as measured on a C64 Ultimate (firmware
+// 1.2.1). An access in the second half of a phi2 cycle waits for the next one.
+{
+  const h = new Uint8Array(0x50 + 0x4000), dv = new DataView(h.buffer);
+  const text = (p: number, s: string) => { for (let i = 0; i < s.length; i++) h[p + i] = s.charCodeAt(i); };
+  text(0, 'C64 CARTRIDGE   '); dv.setUint32(0x10, 0x40); text(0x40, 'CHIP'); dv.setUint32(0x44, 0x4010); dv.setUint16(0x4c, 0x8000); dv.setUint16(0x4e, 0x4000);
+  const c = new C64(); c.loadRoms(roms); c.attachCartridge(Cartridge.parse(h)); c.hardReset();
+  const time = (turbo: number, addr: number, n: number, write = false) => {
+    c.applyConfig({ turbo, badlines: false });
+    c.read(0xdc02); // start on a phi2 cycle
+    const from = c.cycles;
+    for (let i = 0; i < 256; i++) { if (write) c.write(addr, 0); else c.read(addr); for (let k = 0; k < n; k++) c.read(0x0400); }
+    return c.cycles - from;
+  };
+  const got = [time(4, 0x8000, 8), time(16, 0x8000, 8), time(16, 0xa000, 9), time(48, 0x8000, 23), time(48, 0x8000, 25), time(64, 0x8000, 8), time(64, 0x8000, 33),
+    time(16, 0xde00, 8), time(16, 0xde00, 9), time(16, 0xdc02, 15), time(16, 0xe000, 8), time(16, 0x9000, 8, true)];
+  c.write(1, 0x35); got.push(time(16, 0x8000, 8)); // the ROM banked out: RAM
+  const want = [770, 256, 512, 256, 512, 256, 512, 256, 512, 256, 144, 144, 144];
+  check('turbo: cartridge ROM and IO1/IO2 run at 1 MHz', got.every((v, i) => Math.abs(v - want[i]) <= 3), got.join());
+}
+
 // 4g3. turbo colour stores land at the pixel they were made in: alternating
 // $D020 writes every 4 CPU cycles at 64 MHz give several colours per 8 pixels
 {
