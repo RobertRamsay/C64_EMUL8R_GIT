@@ -72,20 +72,28 @@ export function disassemble(peek: (a: number) => number, addr: number, labels?: 
   return { addr, bytes, len, text: info.name + (operand ? ' ' + operand : ''), target, illegal: info.illegal };
 }
 
-/** Find a sensible instruction start a few instructions before `addr`. */
+/**
+ * Find a sensible instruction start a few instructions before `addr`. Reading from a wrong byte can
+ * land on addr too, so starts at several distances are tried: the answer with the fewest illegal
+ * opcodes on the way to addr wins, then the one most of them agree on (reading falls into step).
+ */
 export function findPrevInstr(peek: (a: number) => number, addr: number, count: number): number {
-  // try several starting offsets and pick the one that lands exactly on addr
-  for (let back = count * 3; back >= count; back--) {
+  const found = new Map<number, { votes: number; bad: number }>();
+  for (let back = count; back <= count * 3 + 16; back++) {
     let a = (addr - back) & 0xffff;
     const starts: number[] = [];
-    let guard = 0;
-    while (((addr - a) & 0xffff) > 0 && ((addr - a) & 0xffff) <= back && guard++ < 200) {
+    while (((addr - a) & 0xffff) > 0 && ((addr - a) & 0xffff) <= back) {
       starts.push(a);
       a = (a + opLength(peek(a))) & 0xffff;
     }
-    if (a === addr && starts.length >= count) return starts[starts.length - count];
+    if (a !== addr || starts.length < count) continue;
+    const from = starts[starts.length - count], f = found.get(from);
+    if (f) f.votes++;
+    else found.set(from, { votes: 1, bad: starts.slice(-count).filter((x) => OPS[peek(x) & 0xff].illegal).length });
   }
-  return (addr - count) & 0xffff;
+  let best = (addr - count) & 0xffff, top: { votes: number; bad: number } | null = null;
+  for (const [from, f] of found) if (!top || f.bad < top.bad || (f.bad === top.bad && f.votes > top.votes)) { best = from; top = f; }
+  return best;
 }
 
 // ---------------------------------------------------------------- assembler

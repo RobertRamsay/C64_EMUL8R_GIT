@@ -338,7 +338,7 @@ export class App {
   private setupRightSplitter(): void {
     const right = document.getElementById('dbg-right')!;
     const grip = h('div', { class: 'vsplit', title: 'Drag to resize the screen and the debugger (double-click: default size)' });
-    right.append(grip);
+    right.after(grip);
     this.setRightWidth(this.settings.ui.dbgRight);
     grip.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
@@ -553,7 +553,7 @@ export class App {
       ];
     }, false, 'scroll');
 
-    this.keysBtn = btn('', { icon: 'joystick', onClick: () => this.setKeyJoystickOff(!this.input.keysetsOff) });
+    this.keysBtn = btn('', { icon: 'joykeys', onClick: () => this.setKeyJoystickOff(!this.input.keysetsOff) });
     right.append(this.keysBtn);
     this.paintKeysBtn();
     const joy = btn('Input', { icon: 'joystick', title: 'Joysticks & keyboard setup' });
@@ -617,6 +617,7 @@ export class App {
     if (sig === this.joyKeysSig) return;
     this.joyKeysSig = sig;
     el.hidden = !s;
+    if (this.video.joyPad !== !!s) { this.video.joyPad = !!s; this.video.layout(); }
     clear(el);
     if (!s || !ks) return;
     const st = state[i];
@@ -696,7 +697,7 @@ export class App {
     b.classList.toggle('on', off);
     b.title = off ? 'Keyboard joystick is off: every key types into the C64. Click to turn it back on (Ctrl+K)'
       : 'Keyboard joystick on: keyset keys (like W A S D) steer the joystick. Click to turn it off so you can type (Ctrl+K)';
-    b.querySelector('svg')?.replaceWith(icon(off ? 'joystickoff' : 'joystick'));
+    b.querySelector('svg')?.replaceWith(icon(off ? 'joykeysoff' : 'joykeys'));
   }
 
   // ---------------------------------------------------------------- events

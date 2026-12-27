@@ -739,12 +739,12 @@ export class DebuggerUI {
     if (!el) return;
     const c = this.app.c64;
     const peek = (a: number) => c.peek(a);
-    const rows = Math.max(8, Math.floor((el.clientHeight || 400) / 18) - 1);
+    const rows = Math.max(3, Math.floor(((el.clientHeight || 400) - 12) / 18));
     const pc = c.cpu.pc;
     let start = this.disasmStart;
     if (this.followPc || start < 0) {
       // keep PC visible; re-anchor when it leaves the window
-      if (start < 0 || !this.addrVisible(start, pc, rows - 4)) start = findPrevInstr(peek, pc, Math.min(6, rows >> 2));
+      if (start < 0 || !this.addrVisible(start, pc, rows > 10 ? rows - 4 : rows - 1)) start = findPrevInstr(peek, pc, Math.min(6, rows >> 2));
       this.disasmStart = start;
     }
     const labels = c.labels;
@@ -773,6 +773,9 @@ export class DebuggerUI {
       a = (a + d.len) & 0xffff;
     }
     el.innerHTML = html;
+    // label lines can push it out at the bottom
+    const at = this.followPc ? el.querySelector('.dl.pc') : null;
+    if (at) el.scrollTop = Math.max(0, at.getBoundingClientRect().bottom - el.getBoundingClientRect().top + el.scrollTop + 6 - el.clientHeight);
   }
 
   private addrVisible(start: number, pc: number, rows: number): boolean {

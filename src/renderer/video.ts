@@ -134,13 +134,21 @@ export class Video {
   /** size the canvas element inside its container and pick the blend factor for that size */
   /** full screen with no UI: fill the whole pane, ignoring the fixed scale setting */
   fill = false;
+  /** the joystick keys are drawn over the pane's top right corner */
+  joyPad = false;
 
   layout(): void {
     const pane = this.wrap.parentElement!;
     const pad = this.fill ? 0 : 24;
-    const availW = pane.clientWidth - pad, availH = pane.clientHeight - pad;
+    const availW = pane.clientWidth - pad;
+    let availH = pane.clientHeight - pad;
     const w = this.crop.w * this.pixelAspect, h = this.crop.h;
     const fit = this.scale === 0 || this.fill;
+    // the pad goes under the picture when there's no empty space for it beside or above
+    const full = fit ? Math.min(availW / w, availH / h) : this.scale;
+    const low = this.joyPad && !this.fill && (pane.clientWidth - w * full) / 2 < 118 && (pane.clientHeight - h * full) / 2 < 92;
+    pane.classList.toggle('joy-low', low);
+    if (low) availH -= 26;
     let s = fit ? Math.min(availW / w, availH / h) : this.scale;
     if (fit && s >= 1) s = Math.max(1, s);
     const cw = Math.max(1, Math.floor(w * s)), ch = Math.max(1, Math.floor(h * s));

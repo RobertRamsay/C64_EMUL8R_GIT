@@ -497,7 +497,7 @@ export class UBEditor {
       h('div', { class: 'ub-bar' },
         this.titleEl,
         btn('Run', { icon: 'play', cls: 'small primary', title: 'Compile and run (Ctrl+Enter or F5)', onClick: () => void this.run() }),
-        btn('Run on Ultimate', { icon: 'ultimate', cls: 'small', title: 'Compile and run on a real C64 Ultimate on your network (Ctrl+Shift+Enter). Its address is in Settings > Ultimate', onClick: () => void this.sendToUltimate() }),
+        btn('Run on Ultimate', { icon: 'ultimate', cls: 'small ub-ult-btn', title: 'Compile and run on a real C64 Ultimate on your network (Ctrl+Shift+Enter). Its address is in Settings > Ultimate', onClick: () => void this.sendToUltimate() }),
         newMenu, openMenu, saveMenu, examplesMenu, moreMenu,
         btn('Reference', { icon: 'help', cls: 'small ub-ref-btn', title: 'Every command, with examples (F1 on a word opens its page)', onClick: () => this.reference() }),
         this.mcBtn,

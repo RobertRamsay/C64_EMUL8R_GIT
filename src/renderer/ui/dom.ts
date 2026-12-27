@@ -33,6 +33,8 @@ const ICONS: Record<string, string> = {
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
   keyboard: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
   joystick: '<path d="M12 4v9"/><circle cx="12" cy="4" r="2"/><rect x="5" y="13" width="14" height="7" rx="2"/><path d="M8 13v-1"/>',
+  joykeys: '<rect x="9" y="4" width="6" height="6" rx="1"/><rect x="2" y="13" width="6" height="6" rx="1"/><rect x="9" y="13" width="6" height="6" rx="1"/><rect x="16" y="13" width="6" height="6" rx="1"/>',
+  joykeysoff: '<rect x="9" y="4" width="6" height="6" rx="1"/><rect x="2" y="13" width="6" height="6" rx="1"/><rect x="9" y="13" width="6" height="6" rx="1"/><rect x="16" y="13" width="6" height="6" rx="1"/><path d="M3 3l18 18"/>',
   joystickoff: '<path d="M12 4v9"/><circle cx="12" cy="4" r="2"/><rect x="5" y="13" width="14" height="7" rx="2"/><path d="M8 13v-1"/><path d="M3 3l18 18"/>',
   disk: '<rect x="4" y="3" width="16" height="18" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M8 6h3"/>',
   ultimate: '<path d="M12 3l9 9-9 9-9-9z"/><path d="M12 8l4 4-4 4-4-4z"/>',

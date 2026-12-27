@@ -25,6 +25,7 @@ import { engineInfo, chromiumYear } from '../src/renderer/perf';
 import { Cartridge } from '../src/core/cartridge';
 import { InputManager, hatDirs } from '../src/renderer/input';
 import { DEFAULT_SETTINGS } from '../src/renderer/settings';
+import { findPrevInstr, opLength } from '../src/core/disasm';
 import { mergePads } from '../src/renderer/nativePads';
 import { isMovedOnly, findActors } from '../src/core/framediff';
 import { codeOverlap, immediateSource, parseColour, resolveField, rowsToSprite, spriteRows } from '../src/core/inspect';
@@ -1368,6 +1369,18 @@ async function testUciDos(): Promise<void> {
   check('parseUltimateCfg parses Ultimate 64 .cfg settings',
     cfg.machine.reuSize === 16384 && cfg.machine.uci === true && cfg.machine.ultimateAudio === true &&
     cfg.machine.turboControl === 'registers' && cfg.machine.video === 'PAL' && cfg.mousePort === 1);
+}
+
+{
+  // the debugger's code list: the instructions before an address, in known runs of KERNAL code
+  const k = roms.kernal!, peek = (a: number) => (a >= 0xe000 ? k[a - 0xe000] : 0xea);
+  let wrong = 0;
+  for (const [s, e] of [[0xe5ca, 0xe632], [0xe716, 0xe8c9], [0xea31, 0xeb47], [0xf6bc, 0xf6ec], [0xfe47, 0xfe6e], [0xff48, 0xff58]]) {
+    const at: number[] = [];
+    for (let a = s; a < e; a += opLength(peek(a))) at.push(a);
+    for (let i = 1; i < at.length; i++) for (let n = 1; n <= Math.min(8, i); n++) if (findPrevInstr(peek, at[i], n) !== at[i - n]) wrong++;
+  }
+  check('disassembly finds where earlier instructions start', wrong === 0, `${wrong} wrong`);
 }
 
 testTextMonitor().then(testUciDos).then(() => {
