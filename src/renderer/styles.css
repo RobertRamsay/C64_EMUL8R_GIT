@@ -58,7 +58,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .mono { font-family: var(--mono); }
 [hidden] { display: none !important; }
 
-#app { display: grid; grid-template-rows: auto 1fr auto; height: 100%; }
+/* minmax(0, ...): never wider than the window, or the toolbar's right end goes out of view */
+#app { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto; height: 100%; }
 
 /* ------------------------------------------------------------ toolbar */
 #toolbar {
@@ -147,15 +148,19 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* ------------------------------------------------------------ workspace */
 #workspace { display: grid; min-height: 0; grid-template-columns: 1fr; grid-template-rows: 1fr; }
-#app.debug #workspace { grid-template-columns: minmax(420px, 1fr) minmax(460px, 560px); grid-template-rows: minmax(160px, 1fr) var(--dbg-bottom, minmax(220px, 38%)); }
+#app.debug #workspace { min-width: min(620px, calc(100vw - 320px)); grid-template-columns: minmax(160px, 1fr) var(--dbg-right, clamp(300px, 45%, 560px)); grid-template-rows: minmax(160px, 1fr) var(--dbg-bottom, minmax(220px, 38%)); }
 #app.no-debug .dbg { display: none; }
 #screen-pane { position: relative; display: flex; align-items: center; justify-content: center; min-height: 0; min-width: 0; padding: 14px; overflow: hidden; }
 #app.debug #screen-pane { grid-column: 1; grid-row: 1; padding: 8px; }
-#dbg-right { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-direction: column; gap: 6px; padding: 6px 6px 6px 0; min-height: 0; }
+#dbg-right { position: relative; min-width: 0; grid-column: 2; grid-row: 1 / span 2; display: flex; flex-direction: column; gap: 6px; padding: 6px 6px 6px 0; min-height: 0; }
 #dbg-bottom { grid-column: 1; grid-row: 2; display: flex; padding: 0 0 6px 6px; min-height: 0; min-width: 0; position: relative; }
 /* drag handle on the bottom panel's top edge: resizes the screen / debugger split */
 .hsplit { position: absolute; left: 6px; right: 0; top: -6px; height: 10px; cursor: row-resize; z-index: 5; touch-action: none; }
 .hsplit::after { content: ''; position: absolute; left: 50%; top: 3px; width: 56px; height: 4px; margin-left: -28px; border-radius: 2px; background: var(--line2); opacity: .7; transition: background .12s, opacity .12s, width .12s, margin .12s; }
+.vsplit { position: absolute; left: -6px; top: 6px; bottom: 6px; width: 10px; cursor: col-resize; z-index: 5; touch-action: none; }
+.vsplit::after { content: ''; position: absolute; top: 50%; left: 3px; width: 4px; height: 56px; margin-top: -28px; border-radius: 2px; background: var(--line2); opacity: .7; transition: background .12s, opacity .12s, height .12s, margin .12s; }
+.vsplit:hover::after, .vsplit.drag::after { background: var(--accent); opacity: 1; height: 96px; margin-top: -48px; }
+body.col-resizing { cursor: col-resize; user-select: none; }
 .hsplit:hover::after, .hsplit.drag::after { background: var(--accent); opacity: 1; width: 96px; margin-left: -48px; }
 body.row-resizing, body.row-resizing * { cursor: row-resize !important; user-select: none; }
 
@@ -505,7 +510,7 @@ span.jp-tab { cursor: default; }
 /* full screen, screen only (Alt+Enter) */
 body.pure { background: #000; }
 #app.pure { grid-template-rows: 1fr; }
-#app.pure #toolbar, #app.pure #statusbar, #app.pure .dbg, #app.pure .hsplit { display: none !important; }
+#app.pure #toolbar, #app.pure #statusbar, #app.pure .dbg, #app.pure .hsplit, #app.pure .vsplit { display: none !important; }
 #app.pure #workspace { grid-template-columns: 1fr !important; grid-template-rows: 1fr !important; }
 #app.pure #screen-pane { padding: 0 !important; background: #000; grid-column: 1; grid-row: 1; }
 #app.pure #screen-wrap { box-shadow: none !important; border-radius: 0; }
@@ -525,7 +530,7 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 #work-row { position: relative; display: flex; min-height: 0; }
 #work-row > #workspace { flex: 1; min-width: 0; }
 #app.pure #ub-pane { display: none; }
-#ub-pane { position: relative; display: flex; flex-direction: column; flex: none; min-width: 300px; max-width: 70vw; margin: 6px 0 6px 6px; background: var(--bg1); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+#ub-pane { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-width: 300px; max-width: 70vw; margin: 6px 0 6px 6px; background: var(--bg1); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 #ub-pane[hidden] { display: none; }
 #ub-pane.full { position: absolute; inset: 0; z-index: 20; width: auto !important; max-width: none; margin: 6px; }
 #ub-pane.full .ub-resize { display: none; }

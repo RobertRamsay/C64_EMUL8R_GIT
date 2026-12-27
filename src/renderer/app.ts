@@ -328,6 +328,49 @@ export class App {
     const h = Math.round(Math.max(App.MIN_PANEL, Math.min(ws.height - App.MIN_SCREEN, px)));
     app.style.setProperty('--dbg-bottom', `${h}px`);
   }
+  /** The debugger's right column: its left edge drags, trading width with the C64 screen. */
+  private setRightWidth(px: number): void {
+    const app = document.getElementById('app')!;
+    // the limits are in the style, so a saved width still fits when the window or the editor changes
+    if (px) app.style.setProperty('--dbg-right', `clamp(300px, ${Math.round(px)}px, calc(100% - 240px))`);
+    else app.style.removeProperty('--dbg-right');
+  }
+  private setupRightSplitter(): void {
+    const right = document.getElementById('dbg-right')!;
+    const grip = h('div', { class: 'vsplit', title: 'Drag to resize the screen and the debugger (double-click: default size)' });
+    right.append(grip);
+    this.setRightWidth(this.settings.ui.dbgRight);
+    grip.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      try { grip.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
+      grip.classList.add('drag');
+      document.body.classList.add('col-resizing');
+      const edge = right.getBoundingClientRect();
+      let went = false;
+      const move = (ev: PointerEvent) => {
+        if (!went && Math.abs(ev.clientX - e.clientX) < 3) return; // half a double-click
+        went = true;
+        this.setRightWidth(Math.max(1, edge.width + e.clientX - ev.clientX));
+      };
+      const up = () => {
+        grip.removeEventListener('pointermove', move);
+        grip.removeEventListener('pointerup', up);
+        grip.removeEventListener('pointercancel', up);
+        grip.classList.remove('drag');
+        document.body.classList.remove('col-resizing');
+        if (!went) return;
+        this.settings.ui.dbgRight = Math.round(right.getBoundingClientRect().width);
+        this.setRightWidth(this.settings.ui.dbgRight);
+        this.persist();
+      };
+      grip.addEventListener('pointermove', move);
+      grip.addEventListener('pointerup', up);
+      grip.addEventListener('pointercancel', up);
+    });
+    grip.addEventListener('dblclick', () => { this.settings.ui.dbgRight = 0; this.setRightWidth(0); this.persist(); });
+  }
+
   private setupBottomSplitter(): void {
     const bottom = document.getElementById('dbg-bottom')!;
     const grip = h('div', { class: 'hsplit', title: 'Drag to resize the screen and the debugger panel (double-click: default size)' });
@@ -660,6 +703,7 @@ export class App {
   private bindEvents(): void {
     const wrap = document.getElementById('screen-wrap')!;
     this.setupBottomSplitter();
+    this.setupRightSplitter();
     window.addEventListener('resize', () => this.video.layout());
     new ResizeObserver(() => this.video.layout()).observe(document.getElementById('screen-pane')!);
     window.addEventListener('keydown', (e) => this.onKey(e, true));
