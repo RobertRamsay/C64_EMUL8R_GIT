@@ -104,6 +104,13 @@ export function dropdown(button: HTMLElement, build: () => (HTMLElement | null)[
     for (const item of build()) if (item) menu.append(item);
     menu.addEventListener('click', (e) => { if ((e.target as HTMLElement).closest('button')) close(); });
     wrap.append(menu);
+    // the editor pane cuts off what sticks out of it: move the menu left until it fits
+    const pane = wrap.closest('#ub-pane');
+    if (pane && !right) {
+      const p = pane.getBoundingClientRect(), over = menu.getBoundingClientRect().right - p.right + 6;
+      if (over > 0) menu.style.left = `${-Math.min(over, wrap.getBoundingClientRect().left - p.left - 6)}px`;
+      menu.style.maxWidth = `${p.width - 12}px`;
+    }
     document.addEventListener('mousedown', outside, true);
   });
   return wrap;

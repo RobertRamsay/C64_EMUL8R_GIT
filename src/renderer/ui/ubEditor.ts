@@ -534,12 +534,13 @@ export class UBEditor {
     this.pane.style.width = `${s.width}px`;
     this.setMc(s.mc);
     this.setFull(false);
-    // the buttons on one row: a narrow pane gets the shorter set
+    // the buttons on one row: a narrow pane gets the shorter set, and a very narrow one that set on two rows
     const bar = this.pane.querySelector<HTMLElement>('.ub-bar')!;
     new ResizeObserver(() => {
-      bar.classList.remove('tight');
+      bar.classList.remove('tight', 'rows');
       const shown = ([...bar.children] as HTMLElement[]).filter((e) => e.offsetWidth);
       if (shown.length && shown[shown.length - 1].offsetTop > shown[0].offsetTop + 12) bar.classList.add('tight');
+      if (bar.scrollWidth > bar.clientWidth) bar.classList.add('rows');
     }).observe(bar);
     window.addEventListener('resize', () => this.sizePanel('mc'));
     // the keyboard goes to the C64 (Run, Esc, a program opened): it has to be in view
