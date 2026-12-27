@@ -95,7 +95,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ultimate: { browseDir: '', device: '', password: '', needPrompt: 'ask' },
   ub: { open: false, width: 520, text: '', path: '', saved: '', mc: true, mcHeight: 0, dbgHeight: 0, mcSmall: 'auto', dbgSmall: 'auto', scripts: [], start: 0, cur: 0, project: '', recent: [], addFiles: 'ask', todo: { items: [], groups: [] }, todoOpen: false, asmDrafts: [], tabs: [], tab: '', breaks: [] },
   tools: { java: '', kickass: '' },
-  ui: { debugger: false, lastDir: '', recent: [], heatmap: false, spriteBounds: false, autoSymbols: false, symbolPath: '', panelSizes: '', notesWidth: 0, history: true, binaryMonitor: false, mcpLink: false, dbgBottom: 0, frameDir: '', frameSkipMoved: true, frameAutoCrop: false, frameIsolate: 1, engineNotice: '', joyKeys: true, debugStart: false, startAddr: '', settingsBox: null, refBox: null, toolbarLabels: false },
+  ui: { debugger: false, lastDir: '', recent: [], heatmap: false, spriteBounds: false, autoSymbols: false, symbolPath: '', panelSizes: '', notesWidth: 0, history: true, binaryMonitor: false, mcpLink: false, dbgBottom: 0, frameDir: '', frameSkipMoved: true, frameAutoCrop: false, frameIsolate: 1, engineNotice: '', joyKeys: true, debugStart: false, startAddr: '', settingsBox: null, refBox: null, toolbarLabels: true },
 };
 
 // a copy of plain settings data (not structuredClone: macOS WebKit before Safari 15.4 lacks it and startup failed there)

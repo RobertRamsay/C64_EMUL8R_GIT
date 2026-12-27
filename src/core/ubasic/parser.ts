@@ -27,6 +27,9 @@ const OPS2 = ['<=', '>=', '<>', '<<', '>>'];
 /** What to write instead of a character the language doesn't have. */
 function charHint(two: string): string {
   const c = two[0];
+  if (c === '?') return '. Write print';
+  if (c === '^') return '. There is no power sign: write 2 * 2 * 2';
+  if (c === '#') return '. Files have no numbers here: load "NAME" to address, and save "NAME" from address length n';
   if (two === '!=') return '. For "is not equal to" write <>';
   if (/^&h/i.test(two)) return '. Hex numbers start with $: $D020';
   if ('\u201c\u201d\u201e'.includes(c)) return '. Text goes in plain quotes: "HELLO"';
@@ -70,6 +73,7 @@ export function lex(src: string): Tok[] {
       const re = c === '$' ? /[0-9a-f]/i : /[01]/;
       let j = i + 1;
       while (j < src.length && re.test(src[j])) j++;
+      if (c === '%' && /[a-z0-9_]/i.test(src[i - 1] ?? '')) throw new UBError('Names don\'t end in % here: every number is a whole number already, so leave it out', line, start);
       if (j === i + 1) throw new UBError(c === '$' ? 'Expected hex digits after $' : 'Expected binary digits after %', line, start);
       out.push({ t: 'num', v: parseInt(src.slice(i + 1, j), c === '$' ? 16 : 2), line, col: start }); i = j; continue;
     }
@@ -235,6 +239,7 @@ export interface Program { main: Stmt[]; routines: Routine[]; /** where the mach
   /** how many characters each text holds (text size 255); 80 without it */ textSize?: { max: number } & Pos }
 
 import { EFFECT_NAMES, parseNote } from './sound-rt';
+import { otherWord } from './hints';
 
 // ------------------------------------------------------------------ names
 
@@ -407,7 +412,13 @@ class Parser {
   private isId(v?: string, t: Tok = this.tok): boolean { return t.t === 'id' && (v === undefined || t.v === v); }
   private isOp(v: string, t: Tok = this.tok): boolean { return t.t === 'op' && t.v === v; }
   private atEol(): boolean { return this.kind() === 'nl' || this.kind() === 'eof' || this.isOp(':'); }
-  private err(msg: string, t: Tok = this.tok): never { throw new UBError(msg, t.line, t.col); }
+  /** the statement being read starts with a word of another BASIC (its own procedure of that name is fine) */
+  private other: Tok | null = null;
+  private err(msg: string, t: Tok = this.tok): never {
+    const o = this.other;
+    if (o && o.line === t.line) throw new UBError(`Unknown command "${o.v}". ${otherWord(String(o.v))}`, o.line, o.col);
+    throw new UBError(msg, t.line, t.col);
+  }
   private desc(t: Tok): string {
     return t.t === 'nl' ? 'the end of the line' : t.t === 'eof' ? 'the end of the program' : t.t === 'str' ? `"${t.v}"` : `"${t.v}"`;
   }
@@ -540,6 +551,9 @@ class Parser {
     this.statements++;
     const t = this.tok;
     const at = this.pos(t);
+    const before = this.toks[this.p - 1];
+    this.other = t.t === 'id' && otherWord(t.v) && !(t.v === 'on' && this.isId('raster', this.peek())) ? t : null;
+    if (t.t === 'num' && before && (this.isId('then', before) || this.isId('else', before))) this.err(`Lines have no numbers here. Put label again at that place, and write goto again after ${before.v}`);
     if (t.t === 'num') this.err(`A line can't start with ${this.desc(t)}. Lines have no numbers here: to jump, write label again and goto again`);
     if (t.t !== 'id') this.err(`A line can't start with ${this.desc(t)}`);
     const w = t.v;
@@ -691,6 +705,7 @@ class Parser {
       }
       case 'goto': case 'gosub': {
         this.p++;
+        if (this.tok.t === 'num') this.err(`Lines have no numbers here. Put label again at that place, and write ${w} again`);
         const n = this.name('a label name');
         return { ...at, k: w, name: n.v };
       }
@@ -948,6 +963,7 @@ class Parser {
         }
         const n = this.target();
         const idx = this.isOp('(') ? this.argList() : undefined;
+        if (this.isOp(',')) this.err('One answer for each input: write a second input for the next one');
         return { ...at, k: 'input', prompt, target: { ...n, idx } };
       }
       case 'include': {
@@ -1112,6 +1128,7 @@ class Parser {
       case 'load': {
         this.p++;
         const name = this.expr(true);
+        if (this.isOp(',')) this.err('Leave out the ,8 and ,1: load "NAME", or load "NAME" to address. For another drive write disk device 9 first');
         if (this.acceptId('to')) return { ...at, k: 'disk', op: 'load', name, args: [this.expr()] };
         return { ...at, k: 'disk', op: 'load', name, args: [] };
       }

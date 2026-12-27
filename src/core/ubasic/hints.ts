@@ -1,5 +1,8 @@
 // Friendlier mistakes: "did you mean", and what to write here instead of habits from other languages.
 
+const FILES = 'Files aren\'t opened here: load "NAME" to address, and save "NAME" from address length n';
+const FRACTIONS = 'Numbers are whole here. There are sin, cos and sqr';
+
 /** Commands and values of other languages, and what does it in EMUL8R BASIC. */
 const OTHER = new Map<string, string>([
   ['let', 'Leave out "let": a = 5 is enough'],
@@ -17,6 +20,26 @@ const OTHER = new Map<string, string>([
   ['false', 'Write 0 for false'],
   ['inkey', 'The key just pressed is key: if key = K_SPACE then ...'],
   ['inkey$', 'The key just pressed is key: if key = K_SPACE then ...'],
+  // the C64's own BASIC (see also from-basic.ts)
+  ['get', 'To wait for a key write wait key. The key just pressed is key: if key = K_Q then ...'],
+  ['on', 'To choose where to go write select x, then case 1, case 2 ... end select'],
+  ['clr', 'Variables start empty here, so it isn\'t needed. To clear the screen write cls'],
+  ['new', 'To start a new program use New above the editor'],
+  ['list', 'The program is in the editor. To list a disk write directory'],
+  ['run', 'To run the program press Ctrl+Enter or F5. To start again from the top, use label and goto'],
+  ['cont', 'After a stop the program can\'t go on. To wait for the player write wait key'],
+  ['open', FILES], ['close', FILES], ['cmd', FILES],
+  ['verify', 'After a save, disk error says whether it went wrong'],
+  ['int', 'Numbers are whole here, so it isn\'t needed: 7 / 2 is 3'],
+  ['tab', 'To print at a place write print at column, row, "TEXT"'],
+  ['spc', 'For spaces write repeat$(" ", 5), or print at column, row, "TEXT"'],
+  ['fre', 'The free memory is shown under the program'],
+  ['fn', 'Call a function by its own name: print double(5)'],
+  ['usr', 'To run machine code write sys address, or put it between asm and end asm'],
+  ['log', FRACTIONS], ['exp', FRACTIONS], ['tan', FRACTIONS], ['atn', FRACTIONS],
+  ['ti', 'The clock is timer: 60 a second, and reset timer sets it to 0'],
+  ['ti$', 'The clock is timer: 60 a second, and reset timer sets it to 0'],
+  ['st', 'After load or save, disk error says whether it went wrong'],
 ]);
 
 /** How many letters to add, drop, change or swap to make b out of a. */
@@ -44,9 +67,13 @@ export function closest(word: string, names: Iterable<string>): string | undefin
   return best;
 }
 
+/** What to write instead of a word of another language. */
+export const otherWord = (word: string): string | undefined =>
+  (/^(goto|gosub)\d+$/.test(word) ? 'Lines have no numbers here: to jump, write label again and goto again' : OTHER.get(word));
+
 /** What to add to "Unknown command" or "never set" about a word, or undefined. */
 export function hintFor(word: string, names: Iterable<string>): string | undefined {
-  const other = OTHER.get(word);
+  const other = otherWord(word);
   if (other) return other;
   const c = closest(word, names);
   return c && `Did you mean ${c}?`;

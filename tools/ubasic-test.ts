@@ -2216,6 +2216,20 @@ if (part('coming from C64 BASIC')) {
     check(`coming from C64 BASIC: ${r.old} shows ${r.out}`, has(old), old);
     screenHas(`coming from C64 BASIC: ${name} shows ${r.out}`, 'cls\n' + src, [r.out]);
   }
+  // old habits get told what to write instead
+  const habits: [string, RegExp][] = [
+    ['get a$', /wait key/], ['if x then get a$', /wait key/], ['on x goto 10, 20', /select x/], ['on x gosub 10', /select x/], ['def fn a(x) = x * 2', /function name/], ['clr', /cls/],
+    ['open 1,8,2,"A"', /load "NAME"/], ['close 1', /load "NAME"/], ['print#1, "A"', /load "NAME"/], ['? "HI"', /Write print/], ['print 2 ^ 3', /no power sign/], ['print int(5)', /isn't needed/],
+    ['print tab(5); "X"', /print at/], ['print spc(5); "X"', /repeat/], ['print fre(0)', /under the program/], ['print usr(1)', /sys address/], ['x = log(2)', /whole/], ['i% = 3', /leave it out/],
+    ['goto 100', /label again/], ['gosub 100', /gosub again/], ['goto100', /label again/], ['if x = 1 then 100', /after then/], ['load "A",8,1', /Leave out the ,8/], ['input a, b', /second input/], ['list', /directory/],
+  ];
+  for (const [src, want] of habits) compileError(`old habit: ${src}`, src, want, 1);
+  const warned = (src: string, want: RegExp) => { const w = compile(src).warnings.map((x) => x.message); check(`old habit: ${src}`, w.some((m) => want.test(m)), JSON.stringify(w)); };
+  warned('print rnd(1)', /random\(1, 6\)/); warned('print ti', /timer/); warned('print ti$', /timer/);
+  check('rnd(6) has no warning', !compile('print rnd(6)').warnings.length);
+  screenHas('old words still work as your own names', 'cls\nget 5, 6\nopen = 3\nti = 4\nprint open + ti; int(2)\nprocedure get(a, b)\nprint a; b\nend procedure\nfunction int(x)\nreturn x * 2\nend function', ['56', '74']);
+  compileError('a mistake after an old word is still its own', 'get 1\nprint )\nprocedure get(a)\nend procedure', /Expected|Didn't expect/, 2);
+
   // the differences the page lists: in C64 BASIC, then here
   const both = (name: string, old: string, was: string, now: string, is: string) => {
     const s = typed(old);

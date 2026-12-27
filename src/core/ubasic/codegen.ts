@@ -13,7 +13,7 @@ import { keyMatrix } from './sprites-rt';
 import { EFFECT_NAMES, noteFreq } from './sound-rt';
 import { readSpriteFile } from '../sprites';
 import { parseSid } from '../loaders';
-import { closest, hintFor } from './hints';
+import { closest, hintFor, otherWord } from './hints';
 import { BUILTINS, COLOURS, COMMAND_WORDS, foldConst, LATER_FUNCS, LATER_WORDS, parse, RESERVED, UBError, type CmdOp, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
 import { LIB_FOR, LIB_FUNCS, LIB_NAMES, libRoutines } from './lib';
 import { TEXT_BUILTINS, type PrintItem, type Target } from './parser';
@@ -1791,7 +1791,10 @@ class Gen {
         else { a.op('LDY', 'imm', 0); a.op('LDA', 'izy', PTR); a.op('LDX', 'imm', 0); }
         return;
       }
-      case 'rnd': this.ev(args[0]); this.jsr('rnd'); return;
+      case 'rnd': {
+        const n = foldConst(args[0]);
+        if (n !== undefined && n <= 1) this.warnings.push(new UBError(`rnd(${n}) is always 0 here: rnd(n) gives a whole number from 0 to n-1. For 1 to 6 write random(1, 6)`, e.line, e.col));
+        this.ev(args[0]); this.jsr('rnd'); return; }
       case 'char': this.toArgs(args); this.jsr('getchar'); return;
       case 'charcolour': case 'charcolor': this.toArgs(args); this.jsr('getcolour'); return;
       case 'point': this.toArgs(args); a.bss('rt_pmode', 1); a.op('LDA', 'imm', 2); a.op('STA', 'abs', 'rt_pmode'); this.jsr('plot'); return;
@@ -1832,6 +1835,8 @@ class Gen {
     if (!r) {
       const own = [...this.routines.values()].filter((x) => !x.r.lib && x.r.isFunction).map((x) => x.r.name);
       const near = closest(e.name, [...this.arrays.keys(), ...own, ...Object.keys(BUILTINS), ...Object.keys(LATER_FUNCS)]);
+      const other = otherWord(e.name);
+      if (other) this.err(`There's no function called "${e.name}". ${other}`, e);
       this.err(`There's no function or array called "${e.name}"${near ? `. Did you mean ${near}?` : ''}`, e);
     }
     if (!r.r.isFunction) this.err(`"${e.name}" is a procedure, so it doesn't give a value. Make it a function and "return" a value`, e);
