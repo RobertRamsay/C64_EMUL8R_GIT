@@ -490,6 +490,11 @@ function check(name: string, ok: boolean, detail = ''): void {
     time(16, 0xde00, 8), time(16, 0xde00, 9), time(16, 0xdc02, 15), time(16, 0xe000, 8), time(16, 0x9000, 8, true)];
   c.write(1, 0x35); got.push(time(16, 0x8000, 8)); // the ROM banked out: RAM
   const want = [770, 256, 512, 256, 512, 256, 512, 256, 512, 256, 144, 144, 144];
+  c.write(1, 0x37);
+  const sid = (sidSocket: boolean) => { c.applyConfig({ sidSocket }); return [time(16, 0xd41b, 8), time(16, 0xd41b, 9), time(16, 0xd405, 8, true), time(16, 0xd7e5, 9, true), time(16, 0xd800, 8)]; };
+  const ulti = sid(false), socket = sid(true);
+  check('turbo: SID at full speed, or 1 MHz with chips in the sockets', [144, 160, 144, 160, 144].every((v, i) => Math.abs(v - ulti[i]) <= 3)
+    && [256, 512, 256, 512, 144].every((v, i) => Math.abs(v - socket[i]) <= 3), `${ulti.join()} / ${socket.join()}`);
   check('turbo: cartridge ROM and IO1/IO2 run at 1 MHz', got.every((v, i) => Math.abs(v - want[i]) <= 3), got.join());
 }
 

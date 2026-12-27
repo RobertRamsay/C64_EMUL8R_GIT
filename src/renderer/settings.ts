@@ -49,6 +49,8 @@ export interface Settings {
     uci: boolean;
     /** Ultimate Audio sample player at $DF20-$DFFF */
     ultimateAudio: boolean;
+    /** turbo: real SID chips in the Ultimate's sockets, so SID access runs at 1 MHz */
+    sidSocket: boolean;
   };
   romDir: string;
   video: { palette: string; scale: number; scanlines: number; border: 'full' | 'normal' | 'none'; smoothing: boolean; blend: BlendMode; /** the CRT filter's look, the user's own one, its brightness in per cent and a curved screen */ crtLook: CrtLook; crtCustom: CrtParams | null; crtBright: number; curvature: boolean };
@@ -75,7 +77,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  machine: { video: 'PAL', sidModel: '6581', sid2Address: 0, sid2Model: '8580', reuSize: 0, turbo: 1, badlines: false, turboControl: 'manual', trueDrive: true, autoWarp: true, uci: true, ultimateAudio: false },
+  machine: { video: 'PAL', sidModel: '6581', sid2Address: 0, sid2Model: '8580', reuSize: 0, turbo: 1, badlines: false, turboControl: 'manual', trueDrive: true, autoWarp: true, uci: true, ultimateAudio: false, sidSocket: false },
   romDir: '',
   video: { palette: 'Colodore', scale: 0, scanlines: 25, border: 'normal', smoothing: false, blend: 'none', crtLook: 'off', crtCustom: null, crtBright: 100, curvature: false },
   audio: { volume: 70, enabled: true, latencyMs: 60, sidQuality: 'resample', fx: DEFAULT_AUDIO_FX, fxInRecordings: false },
