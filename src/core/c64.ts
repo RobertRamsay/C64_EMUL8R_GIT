@@ -166,6 +166,8 @@ export class C64 implements CpuBus, VicMemory {
   /** interrupt lines changed since the CPU last sampled them */
   private linesChanged = true;
   private turboSub = 0;
+  /** turbo: CPU cycles a write to the CIAs or IO1/IO2 keeps the CPU waiting after its phi2 cycle */
+  private busWriteHold = 0;
   private driveTarget = 0;
   private driveRatio = 1000000 / 985248;
   cpuPortDir = 0x2f;
@@ -334,6 +336,7 @@ export class C64 implements CpuBus, VicMemory {
     if (!this.regTurboOn) { this.turbo = this.turboMhz = 1; this.baStall = true; return; }
     this.turboMhz = Math.max(1, this.regMhz > 0 ? this.regMhz : cfg.turbo);
     this.turbo = turboCyclesPerPhi2(this.turboMhz);
+    this.busWriteHold = Math.max(0, Math.floor(this.turboMhz * 0.21) - (this.turboMhz - this.turbo));
     const badlines = this.regBadlines ?? cfg.badlines;
     this.baStall = this.turbo === 1 && this.regBadlines === null ? true : badlines;
     if (this.turboSub >= this.turbo) this.turboSub = 0;
@@ -537,14 +540,15 @@ export class C64 implements CpuBus, VicMemory {
    * on the 1 MHz bus, so an access to them takes until the end of the phi2 cycle
    * (VIC, UltiSID and colour RAM answer at the turbo clock; a real SID in a socket
    * is on the 1 MHz bus too, see `sidSocket`). Measured on a C64 Ultimate, firmware
-   * 1.2.1: the cartridge port and the SID sockets only take an access that comes in the first
-   * half of the phi2 cycle, a later one waits for the next. Stores to the RAM under
-   * a cartridge ROM, and reads with the ROM banked out, run at full speed.
+   * 1.2.1: the cartridge port and the SID sockets only take an access that comes in
+   * the first half of the phi2 cycle, a later one waits for the next; the CIAs take
+   * one at any point. A write to the CIAs or IO1/IO2 holds the CPU for another 0.21
+   * phi2 cycle afterwards (`busWriteHold`). Stores to the RAM under a cartridge ROM,
+   * and reads with the ROM banked out, run at full speed.
    */
   private busWait(): void { this.turboSub = this.turbo - 1; }
-  private cartBusWait(write: boolean, sid = false): void {
-    const at = this.turboSub * 2;
-    if (at > this.turboMhz || (write && !sid && at === this.turboMhz)) {
+  private cartBusWait(write: boolean): void {
+    if (this.turboSub * 2 > this.turboMhz) {
       do { this.turboSub = this.turbo - 1; this.cycle(); } while (!write && this.baStall && this.vic.ba);
     }
     this.turboSub = this.turbo - 1;
@@ -563,7 +567,7 @@ export class C64 implements CpuBus, VicMemory {
       if (seg === M_ROML || seg === M_ROMH) this.cartBusWait(false);
       else if (seg === M_IO) {
         if (addr >= 0xdc00) { if (addr < 0xde00) this.busWait(); else this.cartBusWait(false); }
-        else if (this.config.sidSocket && addr >= 0xd400 && addr < 0xd800) this.cartBusWait(false, true);
+        else if (this.config.sidSocket && addr >= 0xd400 && addr < 0xd800) this.cartBusWait(false);
       }
     }
     this.cycle();
@@ -578,9 +582,10 @@ export class C64 implements CpuBus, VicMemory {
     this.writes++;
     if (this.turbo > 1 && addr >= 0xd400 && addr < 0xe000 && this.readMap[0xd] === M_IO) {
       if (addr >= 0xdc00) { if (addr < 0xde00) this.busWait(); else this.cartBusWait(true); }
-      else if (this.config.sidSocket && addr < 0xd800) this.cartBusWait(true, true);
-    }
-    this.cycle();
+      else if (this.config.sidSocket && addr < 0xd800) this.cartBusWait(true);
+      this.cycle();
+      if (addr >= 0xdc00) this.turboSub = this.busWriteHold;
+    } else this.cycle();
     if (this.memHooks) {
       if (this.watchActive) this.checkWatch(addr, true, v);
       if (this.heat) this.heatWrite[addr] = 255;

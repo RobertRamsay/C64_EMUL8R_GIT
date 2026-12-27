@@ -491,6 +491,8 @@ function check(name: string, ok: boolean, detail = ''): void {
   c.write(1, 0x35); got.push(time(16, 0x8000, 8)); // the ROM banked out: RAM
   const want = [770, 256, 512, 256, 512, 256, 512, 256, 512, 256, 144, 144, 144];
   c.write(1, 0x37);
+  const late = [time(16, 0xdc05, 12, true), time(16, 0xdc05, 13, true), time(64, 0xdc05, 49, true), time(64, 0xdc05, 51, true), time(16, 0xdf80, 5, true), time(16, 0xdf80, 8, true)];
+  check('turbo: CIA and IO1/IO2 writes hold the CPU a little longer', [256, 512, 256, 512, 256, 512].every((v, i) => Math.abs(v - late[i]) <= 3), late.join());
   const sid = (sidSocket: boolean) => { c.applyConfig({ sidSocket }); return [time(16, 0xd41b, 8), time(16, 0xd41b, 9), time(16, 0xd405, 8, true), time(16, 0xd7e5, 9, true), time(16, 0xd800, 8)]; };
   const ulti = sid(false), socket = sid(true);
   check('turbo: SID at full speed, or 1 MHz with chips in the sockets', [144, 160, 144, 160, 144].every((v, i) => Math.abs(v - ulti[i]) <= 3)
