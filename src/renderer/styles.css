@@ -88,6 +88,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .brand-emu { font-weight: 600; background: var(--chrome-soft); -webkit-background-clip: text; background-clip: text; }
 .tb-group { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
 .tb-spacer { flex: 1; }
+/* keeps the toolbar on one row a little longer: the version is in the status bar too */
+@media (max-width: 1520px) { .brand-ver, .tb-dbg span { display: none; } }
 .tb-sep { width: 1px; height: 22px; background: var(--line2); margin: 0 4px; }
 
 .btn {
@@ -577,8 +579,13 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-resize { position: absolute; top: 0; right: 0; bottom: 0; width: 5px; cursor: ew-resize; z-index: 2; }
 .ub-resize:hover { background: rgba(138, 127, 245, .35); }
 .ub-mc { flex: none; height: 170px; overflow: auto; border-top: 1px solid var(--line); background: #0c0d12; font-family: var(--mono); font-size: 12px; line-height: 17px; }
-.ub-mc[hidden] { display: none; }
-.ub-mc-head { position: sticky; top: 0; padding: 3px 10px; background: var(--bg2); color: var(--silver); font-family: var(--ui, inherit); font-size: 12px; border-bottom: 1px solid var(--line); }
+.ub-mc[hidden], .ub-dbg[hidden], .ub-vgrip[hidden] { display: none; }
+.ub-mc { max-height: 55vh; }
+.ub-vgrip { flex: none; height: 6px; margin-bottom: -6px; z-index: 2; cursor: ns-resize; touch-action: none; }
+.ub-vgrip:hover { background: rgba(138, 127, 245, .35); }
+.ub-shrink { padding: 0 6px; background: none; border: 1px solid var(--line2); border-radius: 4px; color: var(--muted); font-size: 11px; cursor: pointer; }
+.ub-shrink:hover { color: var(--silver-hi); }
+.ub-mc-head { position: sticky; top: 0; display: flex; align-items: center; padding: 3px 10px; background: var(--bg2); color: var(--silver); font-family: var(--ui, inherit); font-size: 12px; border-bottom: 1px solid var(--line); }
 .ub-mc-note { padding: 8px 10px; color: var(--muted); font-family: var(--ui, inherit); }
 .ub-mc-list { padding: 4px 0; }
 .ub-mc-row { display: grid; grid-template-columns: 52px 74px minmax(130px, auto) 1fr; gap: 6px; padding: 0 10px; white-space: pre; }
@@ -587,9 +594,12 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-mc-row .b { color: var(--accent2); }
 .ub-mc-row .i { color: var(--text); }
 .ub-mc-row .n { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
-.ub-dbg { flex: none; border-top: 1px solid var(--line); background: #0c0d12; }
+.ub-dbg { flex: none; max-height: 55vh; border-top: 1px solid var(--line); background: #0c0d12; }
 .ub-dbg-head { display: flex; align-items: center; gap: 6px; padding: 2px 6px 2px 10px; background: var(--bg2); color: var(--silver); font-size: 12px; border-bottom: 1px solid var(--line); }
 .ub-dbg-list { max-height: 110px; overflow: auto; padding: 2px 10px; font-family: var(--mono); font-size: 12px; line-height: 17px; color: #cfe3ff; white-space: pre; }
+.ub-dbg.sized { display: flex; flex-direction: column; }
+.ub-dbg.sized .ub-dbg-head { flex: none; }
+.ub-dbg.sized .ub-dbg-list { flex: 1; min-height: 0; max-height: none; }
 .ub-mem { flex: none; padding: 5px 10px 6px; border-top: 1px solid var(--line); background: var(--bg1); }
 .ub-mem.stale { opacity: .55; }
 .ub-mem-bar { display: flex; height: 12px; border-radius: 3px; overflow: hidden; border: 1px solid var(--line2); }
@@ -633,6 +643,8 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-hint { flex: none; padding: 3px 10px; border-top: 1px solid var(--line); background: var(--bg1); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); min-height: 18px; }
 .ub-hint b { color: var(--silver-hi); text-decoration: underline; }
 .ub-hint .dim { color: var(--dim); }
+.ub-ref-back.aside { background: none; backdrop-filter: none; pointer-events: none; }
+.ub-ref-back.aside .modal { pointer-events: auto; }
 .modal.ub-ref { width: min(1060px, 96vw); height: min(720px, 90vh); }
 .ub-ref-count { color: var(--muted); font-size: 12px; margin-right: 10px; }
 .ub-ref-top { padding: 8px 12px; border-bottom: 1px solid var(--line); }

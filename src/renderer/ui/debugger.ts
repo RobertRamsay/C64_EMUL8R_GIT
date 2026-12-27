@@ -1691,7 +1691,7 @@ export class DebuggerUI {
     if (this.gfxKeysBound) return;
     this.gfxKeysBound = true;
     window.addEventListener('keydown', (e) => {
-      if (!this.gfxDrawing() || !(e.ctrlKey || e.metaKey) || e.altKey || document.querySelector('.modal-back')) return;
+      if (!this.gfxDrawing() || !(e.ctrlKey || e.metaKey) || e.altKey || document.querySelector('.modal-back:not(.aside)')) return;
       const pic = this.els.gfx, panel = this.els.gfxDrawRow.parentElement, at = document.activeElement;
       if (!pic.isConnected || !pic.offsetParent || (at && /^(INPUT|TEXTAREA)$/.test(at.tagName))) return;
       if (!pic.matches(':hover') && !panel?.contains(at)) return;

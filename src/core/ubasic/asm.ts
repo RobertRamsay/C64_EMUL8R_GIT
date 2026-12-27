@@ -41,6 +41,9 @@ export class Asm {
   /** Second chip address for SID register writes and sound runtime tables (0 = one SID). */
   sid2 = 0;
 
+  /** the most characters a text holds (text size) */
+  textMax = 80;
+
   /** don't stop at a branch that's too far: the caller checks them (with a better message) */
   lenient = false;
 

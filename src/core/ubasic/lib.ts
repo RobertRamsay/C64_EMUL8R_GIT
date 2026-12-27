@@ -79,7 +79,7 @@ end function
 ' digits$(n, width): zeros in front
 function ub_digits$(n, w)
   t$ = str$(abs(n))
-  w = min(w, 80)
+  w = min(w, TEXTMAX)
   if n < 0 then w = w - 1
   while len(t$) < w
     t$ = "0" + t$
@@ -90,7 +90,7 @@ end function
 
 ' repeat$(text, n)
 function ub_repeat$(t$, n)
-  while n > 0 and len(r$) < 80
+  while n > 0 and len(r$) < TEXTMAX
     r$ = r$ + t$
     n = n - 1
   end while
@@ -132,11 +132,12 @@ export const LIB_FUNCS: Record<string, string> = { distance: 'ub_distance', 'dig
 export const LIB_NAMES: Record<string, string> = { ub_fill: 'fill (built in)', ub_box: 'box (built in)', ub_fbox: 'filled box (built in)', ub_circle: 'circle (built in)', ub_fcircle: 'filled circle (built in)', ub_centre: 'print centre (built in)',
   ub_distance: 'distance (built in)', 'ub_digits$': 'digits$ (built in)', 'ub_repeat$': 'repeat$ (built in)' };
 
-let parsed: Routine[] | null = null;
+const parsed = new Map<number, Routine[]>();
 
-/** A fresh copy of the library's procedures (marked lib). */
-export function libRoutines(): Routine[] {
-  parsed ??= parse(LIB_SOURCE).routines;
+/** A fresh copy of the library's procedures (marked lib), for texts of up to textMax characters. */
+export function libRoutines(textMax = 80): Routine[] {
+  let lib = parsed.get(textMax);
+  if (!lib) parsed.set(textMax, lib = parse(LIB_SOURCE.replace(/TEXTMAX/g, String(textMax))).routines);
   // the tree is never changed by the code generator, so sharing it is fine
-  return parsed.map((r) => ({ ...r, lib: true }));
+  return lib.map((r) => ({ ...r, lib: true }));
 }

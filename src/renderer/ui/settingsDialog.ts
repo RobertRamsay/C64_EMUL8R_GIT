@@ -465,6 +465,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
       ['Ctrl+Shift+V', 'Type clipboard text'], ['Ctrl+Enter', 'Fullscreen'], ['F12 / Ctrl+D', 'Toggle debugger'],
       ['F10', 'Step over (debugger)'], ['F11 / Shift+F11', 'Step into / step out'],
       ['Esc', 'RUN/STOP'], ['PgUp', 'RESTORE'], ['Tab, L-Ctrl', 'CTRL'], ['L-Alt, End', 'C= (Commodore)'],
+      ['Esc+PgUp', 'RUN/STOP + RESTORE'], ['Shift+End', 'SHIFT + C= (upper / lower case)'], ['Shift+Home', 'CLR (clear the screen)'],
     ];
     const t = h('table', { class: 'kv' });
     for (const [k, d] of rows) t.append(h('tr', {}, h('td', { class: 'mono' }, k), h('td', {}, d)));

@@ -4,6 +4,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod window_fit;
+
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -122,6 +124,8 @@ struct Shell {
     page_ready: Mutex<bool>,
     /// the window may close: the page has saved, or was asked to
     closing: Mutex<bool>,
+    /// where the window is when it isn't maximized, minimized or fullscreen
+    normal: Mutex<Option<window_fit::Rect>>,
 }
 
 fn cli_args(app: &AppHandle) -> LaunchArgs {
@@ -612,6 +616,79 @@ fn capture_eval(window: WebviewWindow, code: String) -> Result<(), String> {
 #[tauri::command]
 fn capture_quit(app: AppHandle) { app.exit(0); }
 
+// ---------------------------------------------------------------- window size and place
+// Kept between runs. Not in settings.json (the page owns that one), nor in the Electron
+// build's window.json (that one is in scaled pixels).
+fn window_file(app: &AppHandle) -> PathBuf { user_data(app).join("window-tauri.json") }
+
+/// Sizes the still hidden window to its display, or puts it where it was left, and shows it.
+fn place_window(w: &WebviewWindow, capture: bool) {
+    use tauri::{PhysicalPosition, PhysicalSize};
+    use window_fit::{fit, min_size, Area, Rect};
+    let main = w.primary_monitor().ok().flatten();
+    let mut mons = w.available_monitors().unwrap_or_default();
+    if let Some(m) = &main { mons.sort_by_key(|o| o.position() != m.position()); }
+    let mut areas: Vec<Area> = mons.iter().map(|m| {
+        let a = m.work_area();
+        Area { rect: Rect { x: a.position.x, y: a.position.y, w: a.size.width as i32, h: a.size.height as i32 }, scale: m.scale_factor() }
+    }).collect();
+    // Developer aid: C64EMUL8R_WORKAREA="1280,680" opens the window as if the display had only that much room (scaled pixels)
+    let room: Vec<i32> = std::env::var("C64EMUL8R_WORKAREA").unwrap_or_default().split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    if let ([aw, ah], Some(a)) = (room.as_slice(), areas.first().copied()) {
+        areas = vec![Area { rect: Rect { x: 0, y: 0, w: (*aw as f64 * a.scale) as i32, h: (*ah as f64 * a.scale) as i32 }, scale: a.scale }];
+    }
+    let state: Option<Value> = if capture { None } else {
+        fs::read_to_string(window_file(w.app_handle())).ok().and_then(|t| serde_json::from_str(&t).ok())
+    };
+    let saved = state.as_ref().and_then(|s| {
+        let n = |k: &str| s.get(k)?.as_i64().and_then(|v| i32::try_from(v).ok()).filter(|v| v.abs() < 100_000);
+        Some(Rect { x: n("x")?, y: n("y")?, w: n("width")?, h: n("height")? })
+    });
+    if let Some((r, area)) = fit(&areas, saved) {
+        // onto its display first: that settles the scale, and with it the title bar's size
+        let _ = w.set_position(PhysicalPosition::new(r.x, r.y));
+        let (mut fw, mut fh) = (0, 0);
+        if let (Ok(o), Ok(i)) = (w.outer_size(), w.inner_size()) {
+            fw = o.width.saturating_sub(i.width) as i32;
+            fh = o.height.saturating_sub(i.height) as i32;
+        }
+        // Linux only knows the title bar once the window shows
+        if cfg!(target_os = "linux") && fh == 0 { fh = (40.0 * area.scale) as i32; }
+        let min = min_size(&area);
+        let _ = w.set_min_size(Some(PhysicalSize::new((min.0 - fw).max(1) as u32, (min.1 - fh).max(1) as u32)));
+        let _ = w.set_size(PhysicalSize::new((r.w - fw).max(1) as u32, (r.h - fh).max(1) as u32));
+        let _ = w.set_position(PhysicalPosition::new(r.x, r.y));
+        *w.state::<Shell>().normal.lock().unwrap() = Some(r);
+    }
+    if state.as_ref().and_then(|s| s.get("maximized")?.as_bool()).unwrap_or(false) { let _ = w.maximize(); }
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+fn is_zoomed(w: &tauri::Window) -> bool {
+    // tao's own flag is set only after the move and resize events of maximizing
+    #[cfg(windows)]
+    if let Ok(h) = w.hwnd() {
+        return unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed(h.0 as windows_sys::Win32::Foundation::HWND) != 0 };
+    }
+    w.is_maximized().unwrap_or(false)
+}
+
+fn note_window(w: &tauri::Window) {
+    if !w.is_visible().unwrap_or(false) || is_zoomed(w) || w.is_minimized().unwrap_or(false) || w.is_fullscreen().unwrap_or(false) { return; }
+    if let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) {
+        *w.state::<Shell>().normal.lock().unwrap() = Some(window_fit::Rect { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 });
+    }
+}
+
+fn save_window(w: &tauri::Window) {
+    if std::env::var("C64EMUL8R_CAPTURE").map(|s| !s.is_empty()).unwrap_or(false) { return; }
+    let Some(r) = *w.state::<Shell>().normal.lock().unwrap() else { return };
+    let file = window_file(w.app_handle());
+    if let Some(d) = file.parent() { let _ = fs::create_dir_all(d); }
+    let _ = fs::write(file, serde_json::json!({ "x": r.x, "y": r.y, "width": r.w, "height": r.h, "maximized": is_zoomed(w) }).to_string());
+}
+
 // ---------------------------------------------------------------- startup
 /// Tauri only sets the window's small icon (title bar). The taskbar and Alt+Tab
 /// use the big one and otherwise show a generic icon, so set it from the icon
@@ -1076,7 +1153,8 @@ fn main() {
         .manage(Shell::default())
         .manage(Binmon::default())
         .manage(NativePads::default())
-        .setup(|app| {
+        .setup(move |app| {
+            if let Some(w) = app.get_webview_window("main") { place_window(&w, capture); }
             #[cfg(windows)]
             if let Some(w) = app.get_webview_window("main") { set_taskbar_icon(&w); disable_browser_keys(&w); }
             #[cfg(target_os = "macos")]
@@ -1093,7 +1171,9 @@ fn main() {
         })
         .on_window_event(|window, event| {
             // the page saves settings and a changed disk before the window goes; a second close, or 5 s, closes it anyway
+            if matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)) { note_window(window); }
             let tauri::WindowEvent::CloseRequested { api, .. } = event else { return };
+            save_window(window);
             let shell = window.state::<Shell>();
             if !*shell.page_ready.lock().unwrap() { return; }
             let mut closing = shell.closing.lock().unwrap();

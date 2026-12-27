@@ -1,5 +1,5 @@
-// EMUL8R BASIC runtime: text. A text value lives in a fixed buffer of 81
-// bytes: its length (0-80), then the characters (PETSCII). Nothing is ever
+// EMUL8R BASIC runtime: text. A text value lives in a fixed buffer: its
+// length (1 byte), then room for 80 characters (PETSCII), or up to 255 with "text size". Nothing is ever
 // allocated or tidied up while the program runs, so text never pauses it.
 //
 // Pointers: T0 = the buffer being written (destination), T1 = the one read
@@ -9,8 +9,6 @@ import type { Asm } from './asm';
 
 const T0 = 0xfb, T1 = 0xfd, T2 = 0x22, T3 = 0x24, T4 = 0x26;
 const CHROUT = 0xffd2, CHRIN = 0xffcf;
-export const TEXT_MAX = 80;
-export const TEXT_SIZE = TEXT_MAX + 1;
 
 type RoutineDef = { deps: string[]; emit: (a: Asm) => void };
 
@@ -25,12 +23,12 @@ export const TEXT_ROUTINES: Record<string, RoutineDef> = {
     },
   },
 
-  /** (T0) = (T0) + (T1), cut at 80 characters */
+  /** (T0) = (T0) + (T1), cut at the text size */
   tappend: {
     deps: [], emit: (a) => {
       const ok = a.fresh(), n1 = a.fresh(), l = a.fresh(), d = a.fresh();
       a.op('LDY', 'imm', 0); a.op('LDA', 'izy', T0); a.op('STA', 'zp', T2); a.op('LDA', 'izy', T1); a.op('STA', 'zp', T2 + 1);
-      a.op('LDA', 'imm', TEXT_MAX); a.op('SEC'); a.op('SBC', 'zp', T2); a.op('CMP', 'zp', T2 + 1); a.op('BCS', 'rel', ok); a.op('STA', 'zp', T2 + 1);
+      a.op('LDA', 'imm', a.textMax); a.op('SEC'); a.op('SBC', 'zp', T2); a.op('CMP', 'zp', T2 + 1); a.op('BCS', 'rel', ok); a.op('STA', 'zp', T2 + 1);
       a.label(ok);
       a.op('LDA', 'zp', T0); a.op('STA', 'zp', T3); a.op('LDA', 'zp', T0 + 1); a.op('STA', 'zp', T3 + 1);
       a.op('CLC'); a.op('LDA', 'zp', T0); a.op('ADC', 'zp', T2); a.op('STA', 'zp', T0); a.op('BCC', 'rel', n1); a.op('INC', 'zp', T0 + 1); a.label(n1);
@@ -216,14 +214,14 @@ export const TEXT_ROUTINES: Record<string, RoutineDef> = {
     },
   },
 
-  /** (T0) = a line typed on the keyboard (RETURN ends it; up to 80 characters are kept) */
+  /** (T0) = a line typed on the keyboard (RETURN ends it; up to the text size is kept) */
   tinput: {
     deps: [], emit: (a) => {
       const l = a.fresh(), d = a.fresh();
       a.op('LDA', 'imm', 0); a.op('STA', 'zp', T2);
       a.label(l);
       a.op('JSR', 'abs', CHRIN); a.op('CMP', 'imm', 13); a.op('BEQ', 'rel', d);
-      a.op('STA', 'zp', T3); a.op('LDY', 'zp', T2); a.op('CPY', 'imm', TEXT_MAX); a.op('BCS', 'rel', l);
+      a.op('STA', 'zp', T3); a.op('LDY', 'zp', T2); a.op('CPY', 'imm', a.textMax); a.op('BCS', 'rel', l);
       a.op('INY'); a.op('STY', 'zp', T2); a.op('LDA', 'zp', T3); a.op('STA', 'izy', T0); a.op('JMP', 'abs', l);
       a.label(d); a.op('LDA', 'zp', T2); a.op('LDY', 'imm', 0); a.op('STA', 'izy', T0);
       // the KERNAL leaves the cursor on the typed line: go to the next one

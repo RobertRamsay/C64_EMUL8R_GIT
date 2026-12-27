@@ -1,10 +1,11 @@
 // Electron main process: window, file access, settings and ROM discovery.
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell } from 'electron';
 import { execFile } from 'node:child_process';
-import { promises as fs, existsSync, readdirSync, statSync } from 'node:fs';
+import { promises as fs, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { c64uFtpClean, c64uFtpPut, c64uRequest, c64uScan, type C64uFtpClean, type C64uFtpPut, type C64uRequest } from './c64u';
+import { fitWindow, minSize, type WindowState } from './windowFit';
 import { join, basename, dirname, delimiter, isAbsolute, resolve } from 'node:path';
 
 let win: BrowserWindow | null = null;
@@ -75,10 +76,30 @@ app.on('second-instance', (_e, argv) => {
   win.webContents.send('launch-args', args);
 });
 
+// The window's size and place, kept between runs. Not in settings.json: the page owns that one.
+const windowFile = () => join(app.getPath('userData'), 'window.json');
+function savedWindow(): WindowState | null {
+  try { return JSON.parse(readFileSync(windowFile(), 'utf8')) as WindowState; } catch { return null; }
+}
+function saveWindow(w: BrowserWindow): void {
+  try {
+    mkdirSync(dirname(windowFile()), { recursive: true });
+    writeFileSync(windowFile(), JSON.stringify({ ...w.getNormalBounds(), maximized: w.isMaximized() } satisfies WindowState));
+  } catch { /* the folder is not writable: it opens at the first-run size next time */ }
+}
+
 let closing = false;
 function createWindow(): void {
+  const capture = !!process.env.C64EMUL8R_CAPTURE;
+  const main = screen.getPrimaryDisplay();
+  let areas = [main, ...screen.getAllDisplays().filter((d) => d.id !== main.id)].map((d) => d.workArea);
+  // Developer aid: C64EMUL8R_WORKAREA="1280,680" opens the window as if the display had only that much room
+  const [aw, ah] = (process.env.C64EMUL8R_WORKAREA ?? '').split(',').map(Number);
+  if (aw > 0 && ah > 0) areas = [{ x: 0, y: 0, width: aw, height: ah }];
+  const at = fitWindow(areas, capture ? null : savedWindow());
+  const min = minSize(aw > 0 && ah > 0 ? areas[0] : screen.getDisplayMatching(at).workArea);
   win = new BrowserWindow({
-    width: 1400, height: 900, minWidth: 800, minHeight: 600,
+    x: at.x, y: at.y, width: at.width, height: at.height, minWidth: min.width, minHeight: min.height,
     backgroundColor: '#15171c',
     title: 'C64EMUL8R',
     icon: join(__dirname, '..', 'renderer', 'icon.png'),
@@ -89,12 +110,14 @@ function createWindow(): void {
       backgroundThrottling: false,
     },
   });
+  if (at.maximized) win.maximize();
   // macOS needs an app menu for Cmd+Q and for Cmd+C / Cmd+V in text fields
   Menu.setApplicationMenu(process.platform === 'darwin'
     ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
     : null);
   // the page saves settings and a changed disk before the window goes; a second close, or 5 s, closes it anyway
   win.on('close', (e) => {
+    if (win && !capture) saveWindow(win);
     if (closing || !win || process.env.C64EMUL8R_CAPTURE || win.webContents.isLoading()) return;
     e.preventDefault();
     closing = true;

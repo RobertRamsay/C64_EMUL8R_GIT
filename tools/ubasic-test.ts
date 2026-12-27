@@ -2076,6 +2076,37 @@ if (part('fixes and additions of 0.4.42')) {
     try { same = Buffer.compare(Buffer.from(compile(src).prg), Buffer.from(compile(src.replace(/\n/g, '\r\n')).prg)) === 0; } catch (e) { why = String(e); }
     check('Windows line ends make the same program', same, why);
   }
+  // longer texts: joining, cutting, comparing and lists at 0, 80, 81 and 255 characters
+  on('text size 255', `
+    text size 255
+    dim a$(4)
+    a$(1) = repeat$("A", 80) : a$(2) = repeat$("B", 81) : a$(3) = repeat$("C", 254) + "Z" : a$(4) = "END"
+    print len(a$(0)); ","; len(a$(1)); ","; len(a$(2)); ","; len(a$(3))
+    b$ = a$(1) + a$(2) : print len(b$); mid$(b$, 80, 2)
+    b$ = b$ + a$(3) : print len(b$); right$(b$, 1)
+    i = 3 : c$ = a$(i) : print len(c$); right$(c$, 2); left$(c$, 1); a$(4)
+    print len(left$(c$, 200)); ","; len(right$(c$, 255)); ","; len(mid$(c$, 255, 9)); ","; instr(c$, "Z")
+    if c$ = a$(3) then print "SAME"
+    d$ = left$(c$, 254) + "Y" : if d$ < c$ then print "LESS"
+    e$ = twice$(a$(2)) : print len(e$); ","; len(digits$(7, 255)); ","; len(a$(0) + "")
+    read f$ : read n : print len(f$); ","; n
+    data "${'D'.repeat(253)}", 77
+    function twice$(t$)
+      return t$ + t$
+    end function`, ['0,80,81,255\n161AB\n255C\n255CZCEND\n200,255,1,255\nSAME\nLESS\n162,255,0\n253,77'], 200);
+  on('texts stay at 80 characters without text size', 'a$ = repeat$("A", 90)\nb$ = a$ + "B"\nprint len(a$); ","; len(b$); right$(b$, 1)', ['80,80A']);
+  {
+    const c = run('text size 255\ncls\na$ = repeat$("X", 254) + "!"\nprint a$; "."', 90);
+    const row = [...c.ram.slice(0x400, 0x500)];
+    check('a text of 255 characters prints whole', row.slice(0, 254).every((v) => v === 24) && row[254] === 33 && row[255] === 46, row.slice(250).join());
+  }
+  compileError('text size out of range', 'text size 300\nprint 1', /80 to 255/, 1);
+  compileError('a type before a variable', 'text name$ = "A"', /don't need a type/, 1);
+  compileError('text size twice', 'text size 100\ntext size 200', /already set/, 2);
+  compileError('a long text without text size', `a$ = "${'A'.repeat(81)}"`, /text size 255/, 1);
+  compileError('a data text that is too long', `text size 255\ndata "${'A'.repeat(254)}"\nread a$`, /at most 253/, 2);
+  compileError('a text list too big at 255', 'text size 255\ndim a$(100)', /each text takes 256/, 2);
+  on('text and size still work as names', 'text = 3\nsize = 4\nprint text * size', ['12']);
   on('swap, increase, decrease, pokew, digits$, repeat$, joy x', `
     dim a(3), b(4)
     b(4) = 2 : a(1) = 5 : x = 1 : y = 2 : n$ = "A" : m$ = "B" : q = 49160

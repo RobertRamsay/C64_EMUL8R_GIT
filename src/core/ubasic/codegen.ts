@@ -16,7 +16,6 @@ import { parseSid } from '../loaders';
 import { closest, hintFor } from './hints';
 import { BUILTINS, COLOURS, COMMAND_WORDS, foldConst, LATER_FUNCS, LATER_WORDS, parse, RESERVED, UBError, type CmdOp, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
 import { LIB_FOR, LIB_FUNCS, LIB_NAMES, libRoutines } from './lib';
-import { TEXT_MAX, TEXT_SIZE } from './text-rt';
 import { TEXT_BUILTINS, type PrintItem, type Target } from './parser';
 import { opcodeFor, type Mode } from '../disasm';
 import { FRAME_LINE, RASTER_MAX } from './input-rt';
@@ -153,7 +152,7 @@ export function compileProgram(prog: Program, opts: CompileOptions = {}): Compil
 
 /** Add the library procedures (line, circle, fill...) the program needs. */
 function withLibrary(prog: Program): Program {
-  const lib = libRoutines();
+  const lib = libRoutines(prog.textSize?.max);
   const need = new Set<string>();
   // sqr, distance... give way to the program's own function, list or included file of that name
   const own = new Set(prog.routines.map((r) => r.name));
@@ -299,7 +298,11 @@ class Gen {
     this.a = new Asm(at ? at.addr : ORG);
     if (this.opts.source) this.a.rec = [];
     this.a.screen = prog.screenAt?.addr ?? 0x0400;
+    this.a.textMax = prog.textSize?.max ?? 80;
   }
+
+  /** the memory one text takes: its length, then its characters */
+  private get textBytes(): number { return this.a.textMax + 1; }
 
   run(): CompileResult {
     this.prepass();
@@ -814,11 +817,11 @@ class Gen {
         if (this.routines.has(s.name)) this.err(`"${s.name}" is already a function or procedure`, s);
         const size = s.dims.reduce((n, d) => n * (d + 1), 1);
         const isText = s.name.endsWith('$');
-        if (isText && size * TEXT_SIZE > 0x6000) this.err(`"${s.name}" would need ${size * TEXT_SIZE} bytes (each text takes ${TEXT_SIZE}): make it smaller`, s);
+        if (isText && size * this.textBytes > 0x6000) this.err(`"${s.name}" would need ${size * this.textBytes} bytes (each text takes ${this.textBytes}): make it smaller`, s);
         const label = 'a_' + s.name.replace('$', '_s');
         this.arrays.set(s.name, { dims: s.dims, label, at: s });
         this.names.set(label, s.name + '()');
-        this.a.bss(label, size * (isText ? TEXT_SIZE : 2));
+        this.a.bss(label, size * (isText ? this.textBytes : 2));
       } else if (s.k === 'label') {
         if (this.userLabels.has(s.name)) this.err(`There are two labels called "${s.name}"`, s);
         this.userLabels.set(s.name, s);
@@ -852,7 +855,7 @@ class Gen {
       walkExprs(s, (e) => { if (e.k === 'call' && e.name === 'point') this.usesBitmap = true; });
       if (s.k === 'showPicture' || s.k === 'drawText') this.usesBitmap = true;
       if (s.k === 'label') this.dataAt.set(s.name, this.data.length);
-      if (s.k === 'data') this.addData(s.items);
+      if (s.k === 'data') this.addData(s.items, s);
       if (s.k === 'data' || s.k === 'read' || s.k === 'restore') this.usesData = true;
       walkExprs(s, (e) => { if (e.k === 'call' && e.name === '$dleft') this.usesData = true; });
       if (s.k === 'playTune') this.usesTune = true;
@@ -928,10 +931,15 @@ class Gen {
   }
 
   /** a data line: $FF and two bytes for a number, or a text's length and characters */
-  private addData(items: (number | string)[]): void {
+  private addData(items: (number | string)[], at: Pos): void {
+    // lengths 254 and 255 mark the end of the data and a number
+    const max = Math.min(this.a.textMax, 253);
     for (const v of items) {
       if (typeof v === 'number') this.data.push(0xff, v & 0xff, (v >> 8) & 0xff);
-      else this.data.push(v.length, ...this.chars(v));
+      else {
+        if (v.length > max) this.err(`A text in data holds at most ${max} characters; this has ${v.length}`, at);
+        this.data.push(v.length, ...this.chars(v));
+      }
     }
   }
 
@@ -1255,7 +1263,7 @@ class Gen {
 
   // ------------------------------------------------------------ text
   private tslot(label: string, name?: string): string {
-    this.a.bss(label, TEXT_SIZE);
+    this.a.bss(label, this.textBytes);
     if (name && !this.names.has(label)) this.names.set(label, name);
     return label;
   }
@@ -1291,7 +1299,7 @@ class Gen {
       if (!l) { l = `lr_${this.rawStrings.size}`; this.rawStrings.set(text, l); this.names.set(l, `"${text.trim().slice(0, 14)}"`); }
       return l;
     }
-    if (text.length > TEXT_MAX) this.err(`Text holds at most ${TEXT_MAX} characters; this has ${text.length}`, at);
+    if (text.length > this.a.textMax) this.err(`Text holds at most ${this.a.textMax} characters; this has ${text.length}${this.a.textMax < 255 ? '. "text size 255" at the top of the program allows up to 255' : ''}`, at);
     let l = this.lstrings.get(text);
     if (!l) { l = `ls_${this.lstrings.size}`; this.lstrings.set(text, l); this.names.set(l, `"${text.length > 14 ? text.slice(0, 13) + '…' : text}"`); }
     return l;
@@ -1676,7 +1684,7 @@ class Gen {
         if (typeof code === 'number') { a.op('LDA', 'imm', code & 0xff); a.op('LDX', 'imm', code >> 8); return; }
         if (typeof code === 'object') { a.op('LDA', 'imm', { ...code, part: 'lo' }); a.op('LDX', 'imm', { ...code, part: 'hi' }); return; }
         if (!f && !arr) this.err(`"${n}" isn't an included file, a list${this.asmFiles ? ' or a label in an assembler file' : ''}`, args[0]);
-        if (e.name === '$size') { const v = f ? f.size : arr!.dims.reduce((m, d) => m * (d + 1), 1) * (n.endsWith('$') ? TEXT_SIZE : 2); a.op('LDA', 'imm', v & 0xff); a.op('LDX', 'imm', v >> 8); return; }
+        if (e.name === '$size') { const v = f ? f.size : arr!.dims.reduce((m, d) => m * (d + 1), 1) * (n.endsWith('$') ? this.textBytes : 2); a.op('LDA', 'imm', v & 0xff); a.op('LDX', 'imm', v >> 8); return; }
         if (f?.fixed !== undefined) { a.op('LDA', 'imm', f.fixed & 0xff); a.op('LDX', 'imm', f.fixed >> 8); return; }
         const l = f ? f.label : arr!.label;
         a.op('LDA', 'imm', { l, part: 'lo' }); a.op('LDX', 'imm', { l, part: 'hi' });
@@ -1841,7 +1849,7 @@ class Gen {
     }
     const flat: Expr = idx.length === 1 ? idx[0]
       : { line: at.line, col: at.col, k: 'bin', op: '+', l: { line: at.line, col: at.col, k: 'bin', op: '*', l: idx[0], r: { line: at.line, col: at.col, k: 'num', v: arr.dims[1] + 1 } }, r: idx[1] };
-    const size = name.endsWith('$') ? TEXT_SIZE : 2;
+    const size = name.endsWith('$') ? this.textBytes : 2;
     const c = foldConst(flat);
     if (c !== undefined) {
       a.op('LDA', 'imm', { l: arr.label, off: c * size, part: 'lo' }); a.op('STA', 'zp', PTR);
@@ -1853,7 +1861,7 @@ class Gen {
       a.op('STA', 'zp', PTR); a.op('TXA'); a.op('STA', 'zp', PTR + 1);
       a.op('ASL', 'zp', PTR); a.op('ROL', 'zp', PTR + 1);
     } else {
-      a.op('STA', 'zp', T0); a.op('STX', 'zp', T0 + 1); a.op('LDA', 'imm', size); a.op('STA', 'zp', T1); a.op('LDA', 'imm', 0); a.op('STA', 'zp', T1 + 1);
+      a.op('STA', 'zp', T0); a.op('STX', 'zp', T0 + 1); a.op('LDA', 'imm', size & 0xff); a.op('STA', 'zp', T1); a.op('LDA', 'imm', size >> 8); a.op('STA', 'zp', T1 + 1);
       this.jsr('mul'); a.op('STA', 'zp', PTR); a.op('STX', 'zp', PTR + 1);
     }
     a.op('CLC'); a.op('LDA', 'zp', PTR); a.op('ADC', 'imm', { l: arr.label, part: 'lo' }); a.op('STA', 'zp', PTR);

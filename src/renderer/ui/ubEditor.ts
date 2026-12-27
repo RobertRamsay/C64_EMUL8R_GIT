@@ -334,6 +334,9 @@ function highlightLine(line: string, errCol?: number, asm = false): string {
   return out;
 }
 
+/** a panel under the code shrunk to its title and about three lines, in px */
+const PANEL_SMALL = 78;
+
 export class UBEditor {
   private pane: HTMLElement;
   private code: HTMLElement;
@@ -377,6 +380,8 @@ export class UBEditor {
   private mcEl: HTMLElement;
   /** debug print output (shown when there is some) */
   private dbgEl!: HTMLElement;
+  private mcGrip!: HTMLElement;
+  private dbgGrip!: HTMLElement;
   private dbgLines: string[] = [];
   private dbgPaint = 0;
   /** what the last run set in the debugger: its breakpoints (by id) and where each breakpoint line is */
@@ -494,7 +499,9 @@ export class UBEditor {
       this.findBar(),
       h('div', { class: 'ub-body' }, this.sideEl, this.gutter, this.code, this.asm.el, h('div', { class: 'ub-none' }, 'Choose a file from the list to open it.')),
       this.assist.hint,
+      this.mcGrip = this.panelGrip(this.mcEl, 'mc'),
       this.mcEl,
+      this.dbgGrip = this.panelGrip(this.dbgEl, 'dbg'),
       this.dbgEl,
       this.memEl,
       this.problemsEl,
@@ -960,7 +967,7 @@ export class UBEditor {
 
   /** Is a point of the window over the editor, and are these files for it? (Disks and archives go to the C64.) */
   takesDrop(x: number, y: number, names: string[] = []): boolean {
-    if (!this.isOpen || document.querySelector('.modal-back')) return false;
+    if (!this.isOpen || document.querySelector('.modal-back:not(.aside)')) return false;
     const r = this.pane.getBoundingClientRect();
     if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return false;
     return !names.some((n) => FOR_THE_C64.includes(n.toLowerCase().split('.').pop()!));
@@ -1421,9 +1428,59 @@ export class UBEditor {
     return result;
   }
 
+  // ------------------------------------------------------------ panels under the code
+  /** The bar above a panel: drag it to make the panel taller or shorter, double-click for the default height. */
+  private panelGrip(el: HTMLElement, which: 'mc' | 'dbg'): HTMLElement {
+    const grip = h('div', { class: 'ub-vgrip', hidden: true, title: 'Drag to make this panel taller or shorter (double-click: default height)' });
+    const s = this.app.settings.ub;
+    grip.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      try { grip.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
+      const from = el.getBoundingClientRect().height, room = this.code.parentElement!.getBoundingClientRect().height;
+      let went = false;
+      const move = (ev: PointerEvent) => {
+        const dy = e.clientY - ev.clientY;
+        if (!went && Math.abs(dy) < 3) return; // a click, or half a double-click
+        went = true;
+        // some of the code always stays in view
+        s[`${which}Height`] = Math.round(Math.max(PANEL_SMALL, Math.min(from + Math.max(0, room - 100), from + dy)));
+        s[`${which}Small`] = false;
+        this.sizePanel(which);
+      };
+      const up = () => {
+        grip.removeEventListener('pointermove', move);
+        grip.removeEventListener('pointerup', up);
+        grip.removeEventListener('pointercancel', up);
+        if (went) this.app.persist();
+      };
+      grip.addEventListener('pointermove', move);
+      grip.addEventListener('pointerup', up);
+      grip.addEventListener('pointercancel', up);
+    });
+    grip.addEventListener('dblclick', () => { s[`${which}Height`] = 0; s[`${which}Small`] = false; this.sizePanel(which); this.app.persist(); });
+    return grip;
+  }
+
+  private sizePanel(which: 'mc' | 'dbg'): void {
+    const s = this.app.settings.ub, el = which === 'mc' ? this.mcEl : this.dbgEl, grip = which === 'mc' ? this.mcGrip : this.dbgGrip;
+    const small = s[`${which}Small`], height = small ? PANEL_SMALL : s[`${which}Height`];
+    grip.hidden = el.hidden;
+    el.style.height = height ? `${height}px` : '';
+    el.classList.toggle('sized', !!height);
+    el.querySelector('.ub-shrink')?.replaceWith(this.shrinkBtn(which));
+  }
+
+  /** the button in a panel's title that shrinks it to about three lines, and back */
+  private shrinkBtn(which: 'mc' | 'dbg'): HTMLElement {
+    const s = this.app.settings.ub, small = s[`${which}Small`];
+    return h('button', { class: 'ub-shrink', title: small ? 'Back to its full height' : 'Show only about three lines', onClick: () => { s[`${which}Small`] = !small; this.sizePanel(which); this.app.persist(); } }, small ? 'Expand' : 'Shrink');
+  }
+
   // ------------------------------------------------------------ machine code view
   private setMc(on: boolean): void {
     this.mcEl.hidden = !on;
+    this.sizePanel('mc');
     this.mcBtn.classList.toggle('on', on);
     if (this.app.settings.ub.mc !== on) { this.app.settings.ub.mc = on; this.app.persist(); }
     if (on) this.updateMc();
@@ -1438,7 +1495,7 @@ export class UBEditor {
     const line = this.cursorLine();
     const src = (this.ta.value.split('\n')[line - 1] ?? '').trim();
     const r = this.lastGood;
-    const head = (text: string) => h('div', { class: 'ub-mc-head' }, text);
+    const head = (text: string) => h('div', { class: 'ub-mc-head' }, h('span', {}, text), h('span', { class: 'tb-spacer' }), this.shrinkBtn('mc'));
     el.textContent = '';
     const err = this.problems.find((p) => p.kind === 'err');
     if (err || !r) {
@@ -1706,12 +1763,14 @@ export class UBEditor {
   private paintDebug(): void {
     const el = this.dbgEl;
     el.hidden = !this.dbgLines.length;
-    if (el.hidden) { el.replaceChildren(); return; }
+    if (el.hidden) { el.replaceChildren(); this.sizePanel('dbg'); return; }
     const list = h('div', { class: 'ub-dbg-list' }, ...this.dbgLines.slice(-120).map((l) => h('div', {}, l)));
     el.replaceChildren(
       h('div', { class: 'ub-dbg-head' }, h('span', {}, 'Debug print'), h('span', { class: 'tb-spacer' }),
+        this.shrinkBtn('dbg'),
         btn('Clear', { cls: 'small', title: 'Clear the debug print output', onClick: () => { this.dbgLines = []; this.paintDebug(); } })),
       list);
+    this.sizePanel('dbg');
     list.scrollTop = list.scrollHeight;
   }
 
@@ -1748,6 +1807,8 @@ export class UBEditor {
           document.getElementById('screen-wrap')?.focus();
         } catch (e) { toast('The example did not compile: ' + (e as Error).message, true, 5000); }
       },
+      box: this.app.settings.ui.refBox,
+      boxChanged: (b) => { this.app.settings.ui.refBox = b; this.app.persist(); },
     }, name);
   }
 
@@ -2699,7 +2760,7 @@ export class UBEditor {
       const l = this.drafts.get(at.file) ?? f.base.get(at.file);
       return l !== undefined && kickComments(l).lines.includes(at.line);
     }).map((at) => at.file))];
-    if (!paths.length || document.querySelector('.modal-back')) return;
+    if (!paths.length || document.querySelector('.modal-back:not(.aside)')) return;
     const a = await choose('Comments that start with ;', `KickAssembler's comments start with //, and ${paths.join(', ')} ${paths.length === 1 ? 'has' : 'have'} comments that start with ;. Change them to //?`, [['yes', 'Change them']]);
     if (this.folder !== f) return;
     if (a) for (const path of paths) {
@@ -2766,7 +2827,7 @@ export class UBEditor {
   private onKey(e: KeyboardEvent): void {
     // F-keys (pause, step, debugger) stay global; everything else belongs to the editor
     // a box is open over the editor (settings, a question): keys are for that, and Esc closes it (App.onKey)
-    if (document.querySelector('.modal-back')) { e.preventDefault(); return; }
+    if (document.querySelector('.modal-back:not(.aside)')) { e.preventDefault(); return; }
     if (this.assist.onKey(e)) { e.stopPropagation(); return; }
     if (/^F\d+$/.test(e.key) && e.key !== 'F5' && e.key !== 'F3') return;
     e.stopPropagation();

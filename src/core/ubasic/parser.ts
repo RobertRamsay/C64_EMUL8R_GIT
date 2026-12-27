@@ -231,7 +231,8 @@ export interface Param { name: string; def?: Expr; /** changes go back to the ca
 export interface Routine extends Pos { name: string; isFunction: boolean; params: Param[]; body: Stmt[]; lib?: boolean }
 export interface Program { main: Stmt[]; routines: Routine[]; /** where the machine code goes (code at $C000) */ codeAt?: { addr: number } & Pos;
   /** where the second SID is (sid2 at $D420): voices 4-6 */ sid2?: { addr: number } & Pos;
-  /** where the text screen is (screen at $0C00) */ screenAt?: { addr: number } & Pos }
+  /** where the text screen is (screen at $0C00) */ screenAt?: { addr: number } & Pos;
+  /** how many characters each text holds (text size 255); 80 without it */ textSize?: { max: number } & Pos }
 
 import { EFFECT_NAMES, parseNote } from './sound-rt';
 
@@ -384,6 +385,7 @@ class Parser {
   private codeAt?: { addr: number } & Pos;
   private sid2?: { addr: number } & Pos;
   private screenAt?: { addr: number } & Pos;
+  private textSize?: { max: number } & Pos;
   private statements = 0;
   private inRoutine: Routine | null = null;
   /** the program's own procedures and functions, wherever they are */
@@ -497,7 +499,7 @@ class Parser {
       if (this.p >= this.toks.length - 1) break;
       this.p++;
     }
-    return { main, routines: this.routines, codeAt: this.codeAt, sid2: this.sid2, screenAt: this.screenAt };
+    return { main, routines: this.routines, codeAt: this.codeAt, sid2: this.sid2, screenAt: this.screenAt, textSize: this.textSize };
   }
 
   /** Is the next thing one of these block enders? ('end x' is two words.) */
@@ -632,6 +634,18 @@ class Parser {
           this.screenAt = { ...at, addr: v };
           return null;
         }
+        break;
+      case 'text':
+        if (this.isId('size', this.peek())) {
+          if (this.inRoutine) this.err('"text size" goes in the main program, not in a procedure or function');
+          if (this.textSize) this.err('The text size is already set ("text size" once per program)');
+          this.p += 2;
+          const v = this.constExpr('how many characters a text holds');
+          if (v < 80 || v > 255) this.err('A text holds 80 to 255 characters: text size 255');
+          this.textSize = { ...at, max: v };
+          return null;
+        }
+        if (this.peek().t === 'id') this.noTypes();
         break;
       case 'sid2':
         if (this.isId('at', this.peek())) {
@@ -921,8 +935,8 @@ class Parser {
         this.routines.push(r);
         return null;
       }
-      case 'byte': case 'word': case 'number': case 'text':
-        if (this.peek().t === 'id') this.err('Variables don\'t need a type: numbers are whole numbers from -32768 to 32767, and names ending in $ (like name$) hold text');
+      case 'byte': case 'word': case 'number':
+        if (this.peek().t === 'id') this.noTypes();
         break;
       case 'input': {
         this.p++;
@@ -1033,6 +1047,8 @@ class Parser {
     return t;
   }
 
+  private noTypes(): never { return this.err('Variables don\'t need a type: numbers are whole numbers from -32768 to 32767, and names ending in $ (like name$) hold text'); }
+
   /** Commands a program's own procedure of the same name goes before (null: not one of them). */
   private later(w: string): Stmt | null {
     const at = this.pos();
@@ -1043,7 +1059,6 @@ class Parser {
         do {
           const t = this.tok;
           if (t.t === 'str') {
-            if (t.v.length > 80) this.err('Text holds at most 80 characters', t);
             this.p++; items.push(t.v);
           } else items.push(this.constExpr('a data value'));
         } while (this.acceptOp(','));

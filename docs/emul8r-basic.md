@@ -77,7 +77,7 @@ words stay free for variables.
 | Command | Meaning |
 |---|---|
 | `x = 5` | no declaring needed; whole numbers −32768…32767 by default |
-| `name$ = "text"` | text: names ending in `$` (up to 80 characters); no types to declare |
+| `name$ = "text"` | text: names ending in `$` (up to 80 characters, or up to 255 with `text size 255`); no types to declare |
 | `const speed = 3` | fixed value |
 | `dim map(40, 25)` | arrays (several on one line: `dim a(5), b(5)`) |
 | `data`, `read`, `restore [label]`, `data left` | value lists (numbers and texts) |

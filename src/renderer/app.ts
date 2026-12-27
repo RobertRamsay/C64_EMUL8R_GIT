@@ -25,7 +25,7 @@ import { AudioOut } from './audio';
 import { Video } from './video';
 import { crtParamsOf } from './crt';
 import { AudioFx } from '../core/audiofx';
-import { InputManager, DEVICE_NAMES } from './input';
+import { C64_KEYS, InputManager, DEVICE_NAMES } from './input';
 import { Settings, flushSettings, keyLabel, loadSettings, saveSettings, REU_SIZES, TURBO_SPEEDS } from './settings';
 import { btn, dropdown, h, icon, installTooltips, menuItem, toast, clear, hex4 } from './ui/dom';
 import { choose } from './ui/ubAssets';
@@ -161,6 +161,7 @@ export class App {
     // the title bar's X, Alt+F4: save first, as our own close button does
     window.host.onClosing(() => void this.closeApp());
     this.engineNotice();
+    if (screen.availWidth < 800 || screen.availHeight < 600) toast(`This screen has room for ${screen.availWidth} x ${screen.availHeight}; C64EMUL8R needs 800 x 600, so some parts may not fit. A lower display scale in the system settings gives it more room.`, true, 9000);
   }
 
   /** Once per engine version: say so if the system web engine is old, and how to update it. */
@@ -513,7 +514,15 @@ export class App {
       h('div', { class: 'menu-title' }, `Port 1: ${this.portLabel(1)}`),
       h('div', { class: 'menu-title' }, `Port 2: ${this.portLabel(2)}`),
     ], true);
-    this.dbgBtn = btn('Debugger', { icon: 'debug', title: 'Toggle debugger (F12)', onClick: () => this.setDebugger(!this.settings.ui.debugger) });
+    const keys = btn('C64 keys', { icon: 'keyboard', title: 'Keys a PC keyboard does not have, like RUN/STOP and C=: which PC key they are on, and a click to press them' });
+    right.append(keys);
+    dropdown(keys, () => [
+      h('div', { class: 'menu-title' }, 'Click to press it on the C64'),
+      ...C64_KEYS.map((k) => (k ? menuItem(k.name, () => { document.getElementById('screen-wrap')?.focus(); this.input.tap(k.keys); }, k.pc) : h('hr'))),
+      h('hr'),
+      menuItem('All keyboard shortcuts…', () => openSettings(this, 'keys'), '', 'settings'),
+    ], true);
+    this.dbgBtn = btn('Debugger', { icon: 'debug', cls: 'tb-dbg', title: 'Toggle debugger (F12)', onClick: () => this.setDebugger(!this.settings.ui.debugger) });
     right.append(this.dbgBtn);
     right.append(btn('', { icon: 'settings', title: 'Settings', onClick: () => openSettings(this) }));
     right.append(btn('', { icon: 'full', title: 'Full screen, screen only (Alt+Enter). Shift+click or Ctrl+Enter: full screen keeping the toolbar and debugger', onClick: (e) => { if (e.shiftKey) window.host.toggleFullscreen(); else void this.setPure(true); } }));
@@ -689,7 +698,7 @@ export class App {
     // Esc (tapped or held) always lets a captured mouse go, before anything else can eat the key
     if (this.mouseGrabbed && e.code === 'Escape') { if (down) this.grabMouse(false); e.preventDefault(); return; }
     if (this.input.capture) { if (down) this.input.keyDown(e); return; }
-    if (document.querySelector('.modal-back')) { if (down && e.key === 'Escape') [...document.querySelectorAll('.modal-back')].pop()?.dispatchEvent(new Event('close')); return; }
+    if (document.querySelector('.modal-back:not(.aside)')) { if (down && e.key === 'Escape') [...document.querySelectorAll('.modal-back:not(.aside)')].pop()?.dispatchEvent(new Event('close')); return; }
     // global hotkeys
     if (down) {
       const ctrl = e.ctrlKey && !e.altKey;
@@ -1485,7 +1494,7 @@ export class App {
     if (missing.length) {
       text = 'NEEDS ULTIMATE'; cls = 'warn';
       tip = `This program uses ${missing.join(' and ')}, which ${missing.length > 1 ? 'are' : 'is'} off. Click to switch on Ultimate 64 mode (restarts the program).`;
-      if (!this.ultimateNeedShown && !document.querySelector('.modal-back')) { this.ultimateNeedShown = true; this.ultimateNeeded(missing); }
+      if (!this.ultimateNeedShown && !document.querySelector('.modal-back:not(.aside)')) { this.ultimateNeedShown = true; this.ultimateNeeded(missing); }
     } else if (on) {
       text = 'ULTIMATE 64' + (mhz > 1 ? ` ${mhz} MHz` : '') + (used.length ? ' ✓' : ''); cls = 'on';
       tip = `Ultimate 64 mode is on: 16 MB REU, turbo registers, command interface.${used.length ? ` This program uses: ${used.join(', ')}.` : ' This program hasn’t used Ultimate hardware so far.'} Click for Ultimate settings.`;

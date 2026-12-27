@@ -219,7 +219,7 @@ export class AsmView {
   }
 
   private onKey(e: KeyboardEvent): void {
-    if (document.querySelector('.modal-back')) { e.preventDefault(); return; }
+    if (document.querySelector('.modal-back:not(.aside)')) { e.preventDefault(); return; }
     const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey;
     if (/^F\d+$/.test(e.key) && e.key !== 'F5' && e.key !== 'F3') return;
     e.stopPropagation();

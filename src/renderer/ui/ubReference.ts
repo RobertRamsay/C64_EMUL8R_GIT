@@ -5,6 +5,7 @@
 
 import { CATALOGUE, CATEGORIES, type Category, type Entry } from '../../core/ubasic/catalogue';
 import { btn, h } from './dom';
+import { makeMovable, type Box } from './movable';
 
 const SWATCH = ['#000000', '#ffffff', '#68372b', '#70a4b2', '#6f3d86', '#588d43', '#352879', '#b8c76f',
   '#6f4f25', '#433900', '#9a6759', '#444444', '#6c6c6c', '#9ad284', '#6c5eb5', '#959595'];
@@ -14,16 +15,24 @@ export interface ReferenceActions {
   insert(text: string): void;
   /** compile and run a stand-alone example */
   tryIt(text: string): void;
+  /** where the window was moved to (null: in the middle) */
+  box: Box | null;
+  boxChanged(b: Box | null): void;
 }
 
 let lastCat: Category | 'All' = 'All';
 let lastSearch = '';
+/** the topic last looked at */
+let lastSel: Entry | undefined;
+let closeOpen: (() => void) | null = null;
 
 /** Open the reference, at `name` if given. */
 export function openReference(actions: ReferenceActions, name?: string): void {
-  document.querySelector('.ub-ref-back')?.remove();
+  closeOpen?.();
+  const before = lastSel;
+  const named = name ? CATALOGUE.find((e) => e.name.toLowerCase() === name.toLowerCase()) : undefined;
   let cat: Category | 'All' = name ? 'All' : lastCat;
-  let sel: Entry | undefined = name ? CATALOGUE.find((e) => e.name.toLowerCase() === name.toLowerCase()) : undefined;
+  let sel: Entry | undefined = named ?? before;
   const search = h('input', { type: 'search', class: 'ub-ref-search', placeholder: 'Search: a word, like "colour", "sprite", "sound" or "random"', spellcheck: 'false' }) as HTMLInputElement;
   search.value = name ? '' : lastSearch;
   const nav = h('div', { class: 'modal-nav ub-ref-nav' });
@@ -31,7 +40,10 @@ export function openReference(actions: ReferenceActions, name?: string): void {
   const detail = h('div', { class: 'ub-ref-detail' });
   const count = h('span', { class: 'ub-ref-count' });
 
-  const close = () => { back.remove(); document.removeEventListener('keydown', keys, true); };
+  const close = () => { back.remove(); movable.stop(); document.removeEventListener('keydown', keys, true); closeOpen = null; };
+  // moved aside it stays open, so the example can be read next to the program
+  const done = () => { if (!movable.moved) close(); };
+  const goTo = (e: Entry) => { sel = e; if (!matches().includes(e)) { cat = lastCat = 'All'; search.value = lastSearch = ''; drawNav(); } drawList(false); };
   const matches = (): Entry[] => {
     const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
     const found = CATALOGUE.filter((e) => (cat === 'All' || e.cat === cat) && words.every((w) => `${e.name} ${e.syntax} ${e.desc} ${e.cat}`.toLowerCase().includes(w)));
@@ -70,6 +82,7 @@ export function openReference(actions: ReferenceActions, name?: string): void {
     detail.textContent = '';
     const e = sel;
     if (!e) return;
+    lastSel = e;
     detail.append(
       h('div', { class: 'ub-ref-kind' }, `${e.kind === 'command' ? 'Command' : e.kind === 'function' ? 'Function (gives a value)' : 'Named value'} · ${e.cat}`),
       h('h3', {}, e.name),
@@ -83,19 +96,21 @@ export function openReference(actions: ReferenceActions, name?: string): void {
       const ex = e.example;
       detail.append(h('div', { class: 'ub-ref-exhead' }, 'Example'), h('pre', { class: 'ub-ref-example' }, ex),
         h('div', { class: 'ub-ref-actions' },
-          btn('Try it', { icon: 'play', cls: 'small primary', title: 'Run just this example (your program stays as it is)', onClick: () => { close(); actions.tryIt(ex); } }),
-          btn('Put in my program', { cls: 'small', title: 'Add the example at the cursor', onClick: () => { close(); actions.insert(ex.endsWith('\n') ? ex : ex + '\n'); } })));
+          btn('Try it', { icon: 'play', cls: 'small primary', title: 'Run just this example (your program stays as it is)', onClick: () => { done(); actions.tryIt(ex); } }),
+          btn('Put in my program', { cls: 'small', title: 'Add the example at the cursor', onClick: () => { done(); actions.insert(ex.endsWith('\n') ? ex : ex + '\n'); } })));
     }
     // others in the same family ("sprite x" -> the other sprite commands)
     const head = e.name.split(' ')[0];
     const related = CATALOGUE.filter((o) => o !== e && o.kind !== 'value' && (o.cat === e.cat || o.name.split(' ')[0] === head)).slice(0, 14);
     if (related.length && e.kind !== 'value') {
       detail.append(h('div', { class: 'ub-ref-exhead' }, 'See also'),
-        h('div', { class: 'ub-ref-related' }, ...related.map((o) => h('button', { onClick: () => { sel = o; if (!shown.includes(o)) { cat = 'All'; search.value = ''; drawNav(); } drawList(false); } }, o.name))));
+        h('div', { class: 'ub-ref-related' }, ...related.map((o) => h('button', { onClick: () => goTo(o) }, o.name))));
     }
   };
 
   const keys = (ev: KeyboardEvent) => {
+    // moved aside: keys typed in the program or on the C64 are not for this window
+    if (movable.moved && !modal.contains(document.activeElement)) return;
     ev.stopPropagation();
     if (ev.key === 'Escape') { ev.preventDefault(); close(); return; }
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
@@ -108,13 +123,21 @@ export function openReference(actions: ReferenceActions, name?: string): void {
   };
 
   search.addEventListener('input', () => { lastSearch = search.value; drawList(true); });
-  const back = h('div', { class: 'modal-back ub-ref-back', onMousedown: (ev: MouseEvent) => { if (ev.target === back) close(); } },
-    h('div', { class: 'modal ub-ref' },
-      h('div', { class: 'modal-head' }, h('h2', {}, 'EMUL8R BASIC reference'), count, btn('', { icon: 'close', cls: 'icon small', title: 'Close (Esc)', onClick: close })),
-      h('div', { class: 'ub-ref-top' }, search),
-      h('div', { class: 'modal-body' }, nav, list, detail)));
+  const lastBtn = named && before && before !== named
+    ? btn(`Last topic: ${before.name}`, { cls: 'small', title: 'Back to the topic you were reading before', onClick: () => { lastBtn?.remove(); goTo(before); } }) : null;
+  const head = h('div', { class: 'modal-head' }, h('h2', {}, 'EMUL8R BASIC reference'), lastBtn, count, btn('', { icon: 'close', cls: 'icon small', title: 'Close (Esc)', onClick: () => close() }));
+  const modal = h('div', { class: 'modal ub-ref', tabIndex: -1 }, head,
+    h('div', { class: 'ub-ref-top' }, search),
+    h('div', { class: 'modal-body' }, nav, list, detail));
+  const back = h('div', { class: 'modal-back ub-ref-back', onMousedown: (ev: MouseEvent) => { if (ev.target === back) close(); } }, modal);
+  // moved aside, the program under it can be scrolled and typed in
+  const aside = (on: boolean) => back.classList.toggle('aside', on);
+  const movable = makeMovable(modal, head, { w: 560, h: 260 }, actions.box, (b) => { aside(!!b); actions.boxChanged(b); });
+  aside(movable.moved);
+  closeOpen = close;
   document.addEventListener('keydown', keys, true);
   document.body.append(back);
+  if (sel && !matches().includes(sel)) { cat = 'All'; search.value = ''; }
   drawNav();
   drawList(!sel);
   search.focus();

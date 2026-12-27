@@ -67,7 +67,7 @@ export const DISK_ROUTINES: Record<string, RoutineDef> = {
   /** save rt_av+2/3 bytes from rt_av as the file named at T1, replacing one of that name */
   dsave: {
     deps: ['dname'], emit: (a) => {
-      a.bss('rt_dev', 1); a.bss(AV, 12); a.bss('rt_dcmd', 84);
+      a.bss('rt_dev', 1); a.bss(AV, 12); a.bss('rt_dcmd', a.textMax + 4);
       const l = a.fresh(), d = a.fresh(), scan = a.fresh(), clean = a.fresh(), keep = a.fresh();
       // a name with * ? , : = would be read as a pattern or a list by the scratch: then no scratch (the save reports the drive's error)
       a.op('LDY', 'imm', 0); a.op('LDA', 'izy', T1); a.op('TAX');
@@ -79,7 +79,10 @@ export const DISK_ROUTINES: Record<string, RoutineDef> = {
       // "S0:name" to the command channel: an old file of that name goes first
       a.op('LDA', 'imm', 0x53); a.op('STA', 'abs', 'rt_dcmd'); a.op('LDA', 'imm', 0x30); a.op('STA', 'abs', { l: 'rt_dcmd', off: 1 });
       a.op('LDA', 'imm', 0x3a); a.op('STA', 'abs', { l: 'rt_dcmd', off: 2 });
-      a.op('LDY', 'imm', 0); a.op('LDA', 'izy', T1); a.op('TAX');
+      a.op('LDY', 'imm', 0); a.op('LDA', 'izy', T1);
+      // the command's length is one byte, "S0:" included
+      if (a.textMax > 252) { const fits = a.fresh(); a.op('CMP', 'imm', 253); a.op('BCC', 'rel', fits); a.op('LDA', 'imm', 252); a.label(fits); }
+      a.op('TAX');
       a.label(l); a.op('CPX', 'imm', 0); a.op('BEQ', 'rel', d);
       a.op('INY'); a.op('LDA', 'izy', T1); a.op('STA', 'aby', { l: 'rt_dcmd', off: 2 }); a.op('DEX'); a.op('JMP', 'abs', l);
       a.label(d);

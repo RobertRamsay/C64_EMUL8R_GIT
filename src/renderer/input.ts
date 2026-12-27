@@ -19,6 +19,28 @@ export function hatDirs(v: number | undefined): number {
   return n >= 0 && n < 8 && Math.abs(step - n) < 0.1 ? HAT_DIRS[n] : 0;
 }
 
+/** C64 keys with no obvious PC key: what the "C64 keys" menu shows and presses (null: a line between groups).
+ *  Shift+End for SHIFT+C=, as Windows can take Shift+Left Alt to change the keyboard language. */
+export const C64_KEYS: ({ name: string; pc: string; keys: (C64Key | 'RESTORE')[] } | null)[] = [
+  { name: 'RUN/STOP', pc: 'Esc', keys: ['RUNSTOP'] },
+  { name: 'RESTORE', pc: 'Page Up', keys: ['RESTORE'] },
+  { name: 'RUN/STOP + RESTORE', pc: 'Esc+Page Up', keys: ['RUNSTOP', 'RESTORE'] },
+  null,
+  { name: 'C= (Commodore)', pc: 'End or Left Alt', keys: ['C='] },
+  { name: 'SHIFT + C= (upper / lower case)', pc: 'Shift+End', keys: ['LSHIFT', 'C='] },
+  { name: 'CTRL', pc: 'Tab or Left Ctrl', keys: ['CTRL'] },
+  null,
+  { name: 'HOME', pc: 'Home', keys: ['HOME'] },
+  { name: 'CLR (clears the screen)', pc: 'Shift+Home', keys: ['LSHIFT', 'HOME'] },
+  { name: 'INST (makes room for a letter)', pc: 'Insert', keys: ['LSHIFT', 'DEL'] },
+  { name: '£', pc: '\\', keys: ['£'] },
+  { name: '↑', pc: '^ or Page Down', keys: ['↑'] },
+  { name: '←', pc: '`', keys: ['←'] },
+];
+
+/** how long tap() holds its keys, and when RESTORE goes down (the others are already held by then), in frames */
+const TAP_FRAMES = 10, TAP_RESTORE = 4;
+
 export class InputManager {
   /** physical keys currently down (by code) and the mapping used */
   private down = new Map<string, KeyMapping | 'joy'>();
@@ -161,7 +183,21 @@ export class InputManager {
     return [...p[1], ...p[2]].some((d) => d.startsWith('keyset'));
   }
 
+  private tapped: { keys: (C64Key | 'RESTORE')[]; age: number } | null = null;
+
+  /** Press C64 keys together for a moment. */
+  tap(keys: (C64Key | 'RESTORE')[]): void { this.tapped = { keys, age: 0 }; this.updateMatrix(); }
+
+  private stepTap(): void {
+    const t = this.tapped;
+    if (!t) return;
+    t.age++;
+    if (t.age >= TAP_FRAMES) this.tapped = null;
+    if (t.age >= TAP_FRAMES || t.age === TAP_RESTORE) this.updateMatrix();
+  }
+
   releaseAll(): void {
+    this.tapped = null;
     this.down.clear();
     this.physShift = false;
     this.devState.clear();
@@ -197,6 +233,7 @@ export class InputManager {
     }
     for (const k of this.gpKeysDown) kb.set(k as C64Key, true);
     const shift = forced ?? ([...this.down.values()].some((m) => m !== 'joy' && (m.key === 'LSHIFT' || m.key === 'RSHIFT')) || this.physShift);
+    for (const k of this.tapped?.keys ?? []) { if (k !== 'RESTORE') kb.set(k, true); else if (this.tapped!.age >= TAP_RESTORE) restore = true; }
     if (shift) kb.set(forced !== undefined ? 'LSHIFT' : (this.down.get('ShiftRight') ? 'RSHIFT' : 'LSHIFT'), true);
     this.c64.pressRestore(restore);
   }
@@ -204,6 +241,7 @@ export class InputManager {
   /** Poll gamepads and update the joystick ports. Call once per emulated frame. */
   poll(): void {
     this.frame++;
+    this.stepTap();
     const gp = this.settings.input.gamepad;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     let gpKeysChanged = false;
