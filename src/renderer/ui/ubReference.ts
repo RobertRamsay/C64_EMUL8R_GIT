@@ -4,6 +4,7 @@
 // by category. The same catalogue feeds the suggestions while typing.
 
 import { CATALOGUE, CATEGORIES, type Category, type Entry } from '../../core/ubasic/catalogue';
+import { FROM_DIFFERENT, FROM_GROUPS, FROM_INTRO } from '../../core/ubasic/from-basic';
 import { btn, h, toast } from './dom';
 import { makeMovable, type Box } from './movable';
 
@@ -32,7 +33,10 @@ async function savePdf(): Promise<void> {
   } catch (e) { toast(`Could not save the PDF: ${(e as Error).message ?? e}`, true, 5000); }
 }
 
-let lastCat: Category | 'All' = 'All';
+/** the page that isn't a list of commands */
+const FROM = 'Coming from C64 BASIC';
+type Page = Category | 'All' | typeof FROM;
+let lastCat: Page = 'All';
 let lastSearch = '';
 /** the topic last looked at */
 let lastSel: Entry | undefined;
@@ -43,7 +47,7 @@ export function openReference(actions: ReferenceActions, name?: string): void {
   closeOpen?.();
   const before = lastSel;
   const named = name ? CATALOGUE.find((e) => e.name.toLowerCase() === name.toLowerCase()) : undefined;
-  let cat: Category | 'All' = name ? 'All' : lastCat;
+  let cat: Page = name ? 'All' : lastCat;
   let sel: Entry | undefined = named ?? before;
   const search = h('input', { type: 'search', class: 'ub-ref-search', placeholder: 'Search: a word, like "colour", "sprite", "sound" or "random"', spellcheck: 'false' }) as HTMLInputElement;
   search.value = name ? '' : lastSearch;
@@ -66,13 +70,31 @@ export function openReference(actions: ReferenceActions, name?: string): void {
 
   const drawNav = () => {
     nav.textContent = '';
-    for (const c of ['All', ...CATEGORIES] as const) {
+    for (const c of [FROM, 'All', ...CATEGORIES] as const) {
       nav.append(h('button', { class: c === cat ? 'active' : '', onClick: () => { cat = c; lastCat = c; drawNav(); drawList(true); } }, c));
     }
   };
 
   let shown: Entry[] = [];
+  const drawFrom = () => {
+    detail.textContent = '';
+    detail.append(h('h3', { class: 'ub-from-title' }, FROM), h('p', {}, FROM_INTRO),
+      h('div', { class: 'ub-ref-exhead' }, 'What works differently'), h('ul', {}, ...FROM_DIFFERENT.map((t) => h('li', {}, t))));
+    for (const g of FROM_GROUPS) {
+      detail.append(h('div', { class: 'ub-ref-exhead' }, g.title), h('table', { class: 'ub-from' },
+        h('tr', {}, h('th', {}, 'C64 BASIC'), h('th', {}, 'EMUL8R BASIC'), h('th', {})),
+        ...g.rows.map((r) => {
+          const e = r.see ? CATALOGUE.find((x) => x.name === r.see) : undefined;
+          return h('tr', {}, h('td', {}, h('pre', {}, r.old)), h('td', {}, h('pre', {}, r.now), r.note ? h('small', {}, r.note) : null),
+            h('td', { class: 'ub-ref-related' }, e ? h('button', { title: `Open the page for ${e.name}`, onClick: () => goTo(e) }, e.name) : null));
+        })));
+    }
+    detail.scrollTop = 0;
+  };
+
   const drawList = (pickFirst: boolean) => {
+    list.hidden = cat === FROM;
+    if (cat === FROM) { shown = []; count.textContent = ''; drawFrom(); return; }
     shown = matches();
     list.textContent = '';
     if (pickFirst || !sel || !shown.includes(sel)) sel = shown[0];
@@ -127,6 +149,7 @@ export function openReference(actions: ReferenceActions, name?: string): void {
     if (ev.key === 'Escape') { ev.preventDefault(); close(); return; }
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault();
+      if (cat === FROM) { detail.scrollBy(0, ev.key === 'ArrowDown' ? 60 : -60); return; }
       const i = sel ? shown.indexOf(sel) : -1;
       const n = Math.max(0, Math.min(shown.length - 1, i + (ev.key === 'ArrowDown' ? 1 : -1)));
       sel = shown[n];
@@ -134,7 +157,7 @@ export function openReference(actions: ReferenceActions, name?: string): void {
     }
   };
 
-  search.addEventListener('input', () => { lastSearch = search.value; drawList(true); });
+  search.addEventListener('input', () => { lastSearch = search.value; if (cat === FROM) { cat = lastCat = 'All'; drawNav(); } drawList(true); });
   const lastBtn = named && before && before !== named
     ? btn(`Last topic: ${before.name}`, { cls: 'small', title: 'Back to the topic you were reading before', onClick: () => { lastBtn?.remove(); goTo(before); } }) : null;
   const head = h('div', { class: 'modal-head' }, h('h2', {}, 'EMUL8R BASIC reference'), lastBtn, count, btn('PDF to print…', { icon: 'save', cls: 'small', title: 'Save the whole reference as a PDF, to print or read elsewhere', onClick: () => void savePdf() }), btn('', { icon: 'close', cls: 'icon small', title: 'Close (Esc)', onClick: () => close() }));
@@ -149,7 +172,7 @@ export function openReference(actions: ReferenceActions, name?: string): void {
   closeOpen = close;
   document.addEventListener('keydown', keys, true);
   document.body.append(back);
-  if (sel && !matches().includes(sel)) { cat = 'All'; search.value = ''; }
+  if (cat !== FROM && sel && !matches().includes(sel)) { cat = 'All'; search.value = ''; }
   drawNav();
   drawList(!sel);
   search.focus();

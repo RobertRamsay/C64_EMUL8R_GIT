@@ -412,7 +412,8 @@ export class App {
       menuItem('Hard reset (power cycle)', () => this.reset(true), 'Ctrl+Shift+R'),
       menuItem('Reset drive', () => this.c64.drive.reset()),
     ]);
-    main.append(btn('', { icon: 'reboot', title: 'Reboot: reset and start the last file again, read fresh from disk (Ctrl+B)', onClick: () => void this.reboot() }));
+    const reboot = btn('', { icon: 'reboot', title: 'Reboot: reset and start the last file again, read fresh from disk (Ctrl+B)', onClick: () => void this.reboot() });
+    main.append(reboot);
     this.warpBtn = btn('', { icon: 'warp', title: 'Warp mode (Ctrl+W)', onClick: () => this.setWarp(!this.warp) });
     main.append(this.warpBtn);
     // CPU speed (Ultimate turbo): pick from the menu, or step with Ctrl+[ and Ctrl+]
@@ -424,7 +425,8 @@ export class App {
       h('hr'),
       menuItem('More turbo settings\u2026', () => openSettings(this), '', 'settings'),
     ]);
-    main.append(btn('', { icon: 'rewind', title: 'Rewind ~0.5 s (Ctrl+Z, hold to keep rewinding)', onClick: () => this.doRewind() }));
+    const rewind = btn('', { icon: 'rewind', title: 'Rewind ~0.5 s (Ctrl+Z, hold to keep rewinding)', onClick: () => this.doRewind() });
+    main.append(rewind);
     const snap = (this.snapBtn = btn('', { icon: 'camera', title: 'Snapshots, screenshots and frame capture' }));
     main.append(snap);
     this.sprBtn = btn('', { icon: 'sprite', onClick: () => this.setSpriteView(SPRITE_VIEW_NEXT[this.spriteView()]) });
@@ -458,7 +460,8 @@ export class App {
       ...(['all', 'background', 'sprites'] as SpriteView[]).map((v) =>
         menuItem(`${v === this.spriteView() ? '\u25cf ' : '\u2003 '}${SPRITE_VIEW_LABEL[v]}`, () => this.setSpriteView(v), '', SPRITE_VIEW_ICON[v])),
     ]);
-    main.append(btn('', { icon: 'paste', title: 'Type text from clipboard (Ctrl+Shift+V)', onClick: () => this.pasteText() }));
+    const paste = btn('', { icon: 'paste', title: 'Type text from clipboard (Ctrl+Shift+V)', onClick: () => this.pasteText() });
+    main.append(paste);
     main.append(h('span', { class: 'tb-sep' }));
     // Ultimate menu: Ultimate 64 hardware (one-click mode, REU, audio, turbo
     // registers), the file browser, and sending to a real Ultimate
@@ -535,9 +538,19 @@ export class App {
     ], true);
     this.dbgBtn = btn('Debugger', { icon: 'debug', cls: 'tb-dbg', title: 'Toggle debugger (F12)', onClick: () => this.setDebugger(!this.settings.ui.debugger) });
     right.append(this.dbgBtn);
-    right.append(btn('', { icon: 'settings', title: 'Settings', onClick: () => openSettings(this) }));
-    right.append(btn('', { icon: 'full', title: 'Full screen, screen only (Alt+Enter). Shift+click or Ctrl+Enter: full screen keeping the toolbar and debugger', onClick: (e) => { if (e.shiftKey) window.host.toggleFullscreen(); else void this.setPure(true); } }));
+    const settings = btn('', { icon: 'settings', title: 'Settings', onClick: () => openSettings(this) });
+    right.append(settings);
+    const full = btn('', { icon: 'full', title: 'Full screen, screen only (Alt+Enter). Shift+click or Ctrl+Enter: full screen keeping the toolbar and debugger', onClick: (e) => { if (e.shiftKey) window.host.toggleFullscreen(); else void this.setPure(true); } });
+    right.append(full);
+    // shown under the icons with Settings > Video > Toolbar
+    const names: [HTMLElement, string][] = [[this.pauseBtn, 'Pause'], [this.freezeBtn, 'Freeze'], [reset, 'Reset'], [reboot, 'Reboot'], [this.warpBtn, 'Warp'], [rewind, 'Rewind'],
+      [snap, 'Capture'], [this.sprBtn, 'Sprites'], [paste, 'Paste'], [this.sidPrevBtn, 'Previous'], [this.sidNextBtn, 'Next'], [this.keysBtn, 'Joy keys'], [this.dbgBtn, 'Debugger'], [settings, 'Settings'], [full, 'Full']];
+    for (const [b, name] of names) b.dataset.label = name;
+    this.paintLabels();
   }
+
+  /** names under the toolbar's icons, or not */
+  paintLabels(): void { document.getElementById('app')!.classList.toggle('tb-labels', this.settings.ui.toolbarLabels); }
 
   /** which keyboard joystick the pad shows ('port:keyset'); follows the last one pressed, or the toggle under the pad */
   private joyShown = '';

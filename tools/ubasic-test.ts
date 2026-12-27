@@ -14,6 +14,7 @@ import { UBError } from '../src/core/ubasic/parser';
 import { noteFreq } from '../src/core/ubasic/sound-rt';
 import { decodeSample, sampleDivider } from '../src/core/ubasic/ultimate-rt';
 import { CATALOGUE, entryFor, expandSnippet } from '../src/core/ubasic/catalogue';
+import { FROM_GROUPS } from '../src/core/ubasic/from-basic';
 import { MemoryUciFs } from '../src/core/uci';
 import { badScriptName, compileProject, readProject, writeProject, type Project } from '../src/core/ubasic/project';
 import { assembleSource, toSource } from '../src/core/ubasic/source';
@@ -114,7 +115,7 @@ end define
 // ------------------------------------------------------------- parts
 // Each part below is on its own. With no --part, this program starts itself once for each part,
 // several side by side, and shows what they say in order.
-const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files'];
+const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC'];
 const EX_PARTS = 14;
 const arg = process.argv.indexOf('--part') < 0 ? '' : process.argv[process.argv.indexOf('--part') + 1];
 const EX_PART = /^examples#\d+$/.test(arg) ? +arg.split('#')[1] : -1;
@@ -2190,6 +2191,44 @@ if (part('fixes and additions of 0.4.42')) {
   compileError('a range the wrong way round', 'select 3\ncase 9 to 5\nprint 1\nend select', /case 5 to 9/);
   compileError('read in a raster procedure', 'on raster 100 call p\ndata 1\nprocedure p\nread a\nend procedure', /can't read data/);
 }
+}
+
+if (part('coming from C64 BASIC')) {
+  // the old side, typed into the C64's own BASIC
+  const typed = (lines: string): string => {
+    const c = new C64();
+    c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    frames(c, 150);
+    c.typeText('\x93' + lines + '\n');
+    frames(c, 60 + lines.length * 8);
+    return screen(c);
+  };
+  for (const g of FROM_GROUPS) for (const r of g.rows) {
+    const name = r.now.split('\n')[0];
+    const src = (r.pre ?? '') + r.now + (/then$/.test(r.now) ? ' end' : '');
+    let err = '';
+    try { compile(src); } catch (e) { err = (e as Error).message; }
+    check(`coming from C64 BASIC: ${name} compiles`, !err, err);
+    if (r.see) check(`coming from C64 BASIC: ${name} has a page`, CATALOGUE.some((e) => e.name === r.see), r.see);
+    if (!r.out) continue;
+    const has = (s: string) => s.split('\n').some((l) => l === r.out);
+    const old = typed('10 ' + r.old + '\nRUN');
+    check(`coming from C64 BASIC: ${r.old} shows ${r.out}`, has(old), old);
+    screenHas(`coming from C64 BASIC: ${name} shows ${r.out}`, 'cls\n' + src, [r.out]);
+  }
+  // the differences the page lists: in C64 BASIC, then here
+  const both = (name: string, old: string, was: string, now: string, is: string) => {
+    const s = typed(old);
+    check(`${name}, C64 BASIC`, s.split('\n').some((l) => l === was), s);
+    const n = screen(run('cls\n' + now));
+    check(`${name}, EMUL8R BASIC`, n.split('\n').some((l) => l === is), n);
+  };
+  both('spaces round numbers', 'S=10:PRINT "SCORE";S;"."', 'SCORE 10 .', 's = 10\nprint "SCORE"; s; "."', 'SCORE10.');
+  both('for from 5 to 1', '10 FOR I=5 TO 1:PRINT "RAN":NEXT:PRINT "END"\nRUN', 'RAN', 'for i = 5 to 1\nprint "RAN"\nnext\nprint "END"', 'END');
+  both('long names', '10 PLAYER=1:PLANET=2:PRINT PLAYER\nRUN', ' 2', 'player = 1\nplanet = 2\nprint player', '1');
+  both('a name with OR inside', '10 SCORE=1\nRUN', '?SYNTAX  ERROR IN 10', 'score = 1\nprint score', '1');
+  both('dividing', 'PRINT 7/2', ' 3.5', 'print 7 / 2', '3');
+  both('past the end', 'PRINT 32767+1', ' 32768', 'x = 32767\nx = x + 1\nprint x', '-32768');
 }
 
 if (part('assembler files')) {

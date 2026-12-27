@@ -257,7 +257,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
       (app.palettes[v.palette] ?? []).forEach((c, i) => prev.append(h('span', { class: 'swatch', title: String(i), style: `width:26px;height:26px;background:#${c}` })));
     };
     renderPreview();
-    el.append(prev);
+    el.append(prev, field('Toolbar', checkbox(app.settings.ui.toolbarLabels, 'Show a name under every button', (x) => { app.settings.ui.toolbarLabels = x; app.persist(); app.paintLabels(); })));
   },
 
   audio(app, el) {
