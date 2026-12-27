@@ -30,6 +30,8 @@ import { Settings, flushSettings, keyLabel, loadSettings, saveSettings, REU_SIZE
 import { btn, dropdown, h, icon, installTooltips, menuItem, toast, clear, hex4 } from './ui/dom';
 import { choose } from './ui/ubAssets';
 import { openSettings } from './ui/settingsDialog';
+import { greet, showNews, startTour } from './ui/tour';
+import { FROM } from './ui/ubReference';
 import { openUltimateSetup } from './ui/ultimateSetup';
 import { DebuggerUI } from './ui/debugger';
 import { UltimateMenu } from './ui/ultimate';
@@ -156,13 +158,21 @@ export class App {
       try { await this.loadLabelsFile(this.settings.ui.symbolPath); }
       catch (e) { this.debugger.log(`Cannot load startup symbols: ${(e as Error).message}`); }
     }
-    this.handleLaunch(await window.host.args());
+    const launch = await window.host.args();
+    this.handleLaunch(launch);
     window.host.onLaunchArgs((a) => this.handleLaunch(a));
     // the title bar's X, Alt+F4: save first, as our own close button does
     window.host.onClosing(() => void this.closeApp());
     this.engineNotice();
+    // not when a build tool or a double-clicked file started it: that program comes first
+    this.mayGreet = !launch?.file;
+    this.greetOnce();
     if (screen.availWidth < 800 || screen.availHeight < 600) toast(`This screen has room for ${screen.availWidth} x ${screen.availHeight}; C64EMUL8R needs 800 x 600, so some parts may not fit. A lower display scale in the system settings gives it more room.`, true, 9000);
   }
+
+  private mayGreet = false;
+  /** The tour or what's new, once the C64 is running (it may still be waiting for its ROMs). */
+  private greetOnce(): void { if (this.mayGreet && this.running) { this.mayGreet = false; greet(this); } }
 
   /** Once per engine version: say so if the system web engine is old, and how to update it. */
   private engineNotice(): void {
@@ -239,6 +249,7 @@ export class App {
     }
     this.c64.hardReset();
     this.running = true;
+    this.greetOnce();
     this.debugger.log(`ROMs: ${Object.entries(r.paths).map(([k, p]) => `${k}=${p}`).join('  ')}`);
     return true;
   }
@@ -582,6 +593,17 @@ export class App {
     this.dbgBtn = btn('Debugger', { icon: 'debug', cls: 'tb-dbg', title: 'Toggle debugger (F12)', onClick: () => this.setDebugger(!this.settings.ui.debugger) });
     right.append(this.dbgBtn);
     const settings = btn('', { icon: 'settings', title: 'Settings', onClick: () => openSettings(this) });
+    const help = btn('Help', { icon: 'help', title: 'A quick tour, what is new, the BASIC reference and the shortcuts' });
+    right.append(help);
+    dropdown(help, () => [
+      menuItem('Quick tour', () => startTour(this), '', 'play'),
+      menuItem('What\u2019s new', () => showNews(this)),
+      h('hr'),
+      menuItem('EMUL8R BASIC reference', () => { this.ubEditor.toggle(true); this.ubEditor.reference(); }, '', 'code'),
+      menuItem('Coming from C64 BASIC', () => { this.ubEditor.toggle(true); this.ubEditor.reference(FROM); }),
+      h('hr'),
+      menuItem('Keyboard shortcuts', () => openSettings(this, 'keys'), '', 'keyboard'),
+    ], true);
     right.append(settings);
     const full = btn('', { icon: 'full', title: 'Full screen, screen only (Alt+Enter). Shift+click or Ctrl+Enter: full screen keeping the toolbar and debugger', onClick: (e) => { if (e.shiftKey) window.host.toggleFullscreen(); else void this.setPure(true); } });
     right.append(full);
@@ -590,6 +612,9 @@ export class App {
       [snap, 'Capture'], [this.sprBtn, 'Sprites'], [paste, 'Paste'], [this.sidPrevBtn, 'Previous'], [this.sidNextBtn, 'Next'], [this.keysBtn, 'Joy keys'], [this.dbgBtn, 'Debugger'], [settings, 'Settings'], [full, 'Full']];
     for (const [b, name] of names) b.dataset.label = name;
     this.paintLabels();
+    // what the tour's steps light up
+    for (const [b, name] of [[open, 'open'], [this.pauseBtn, 'pause'], [reset, 'reset'], [reboot, 'reboot'], [this.warpBtn, 'warp'], [this.speedBtn, 'speed'], [rewind, 'rewind'], [snap, 'capture'],
+      [this.keysBtn, 'joykeys'], [joy, 'input'], [keys, 'c64keys'], [this.ubEditor.button, 'code'], [this.dbgBtn, 'debugger'], [this.ultimateBtn, 'ultimate'], [settings, 'settings'], [help, 'help']] as [HTMLElement, string][]) b.dataset.tour = name;
   }
 
   /** names under the toolbar's icons, or not */

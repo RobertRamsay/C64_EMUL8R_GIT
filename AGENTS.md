@@ -17,6 +17,7 @@ Cycle-accurate **Commodore 64 / C64 Ultimate** emulator with built-in debugger (
 - Dev / build: `npm start` (`node build.mjs && electron .`) | `npm run build` | `npm run watch`
 - Typecheck: `npm run typecheck` (`tsc --noEmit -p .`)
 - Headless tests: `npm test` (boot, BASIC, PRG autostart, mid-line sprite regs, binary monitor, fast & true 1541)
+- Quick tour (after moving or renaming toolbar buttons): `npm run test:tour`; its steps and the What's new list are in `src/renderer/ui/tour.ts`
 - TeensyROM+: `MPE=<file.mpe> node dist/tests/mpetest.js`; ARM emulation against the PC: `CLANG=<llvm bin folder> node dist/tests/armtest.js` (both after `node build.mjs --tests`)
 - Binary monitor e2e (against running instance): `python tools/binmon_client.py`
 - Package Electron: `npm run package` (Windows → `release/`) | `npm run package:mac` (signed/notarized universal DMG on Mac) or `npm run package:mac:remote` / `package:mac-tauri:remote` (from Windows: builds HEAD on the Mac via `tools/mac/`, copies the .dmg/.zip back)

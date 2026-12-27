@@ -73,7 +73,7 @@ export interface Settings {
   /** programs that build projects, on this PC. java '': the one the system finds */
   tools: { java: string; kickass: string };
   /** dbgBottom: height of the debugger's bottom panel in px (0 = default) */
-  ui: { debugger: boolean; lastDir: string; recent: string[]; heatmap: boolean; spriteBounds: boolean; autoSymbols: boolean; symbolPath: string; panelSizes: string; notesWidth: number; history: boolean; binaryMonitor: boolean; mcpLink: boolean; dbgBottom: number; /** width of the debugger's right column in px (0 = default) */ dbgRight: number; frameDir: string; frameSkipMoved: boolean; frameAutoCrop: boolean; frameIsolate: number; engineNotice: string; joyKeys: boolean; debugStart: boolean; startAddr: string; /** where the Settings window was dragged to (null = the middle) */ settingsBox: Box | null; /** the EMUL8R BASIC reference window, when moved or resized */ refBox: Box | null; /** names under the toolbar's icons */ toolbarLabels: boolean };
+  ui: { debugger: boolean; lastDir: string; recent: string[]; heatmap: boolean; spriteBounds: boolean; autoSymbols: boolean; symbolPath: string; panelSizes: string; notesWidth: number; history: boolean; binaryMonitor: boolean; mcpLink: boolean; dbgBottom: number; /** width of the debugger's right column in px (0 = default) */ dbgRight: number; frameDir: string; frameSkipMoved: boolean; frameAutoCrop: boolean; frameIsolate: number; engineNotice: string; joyKeys: boolean; debugStart: boolean; startAddr: string; /** where the Settings window was dragged to (null = the middle) */ settingsBox: Box | null; /** the EMUL8R BASIC reference window, when moved or resized */ refBox: Box | null; /** names under the toolbar's icons */ toolbarLabels: boolean; /** the version whose news was offered; 'new': a first run, offer the tour; '': from before there was any */ newsSeen: string };
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -95,7 +95,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ultimate: { browseDir: '', device: '', password: '', needPrompt: 'ask' },
   ub: { open: false, width: 520, text: '', path: '', saved: '', mc: true, mcHeight: 0, dbgHeight: 0, mcSmall: 'auto', dbgSmall: 'auto', scripts: [], start: 0, cur: 0, project: '', recent: [], addFiles: 'ask', todo: { items: [], groups: [] }, todoOpen: false, asmDrafts: [], tabs: [], tab: '', breaks: [] },
   tools: { java: '', kickass: '' },
-  ui: { debugger: false, lastDir: '', recent: [], heatmap: false, spriteBounds: false, autoSymbols: false, symbolPath: '', panelSizes: '', notesWidth: 0, history: true, binaryMonitor: false, mcpLink: false, dbgBottom: 0, dbgRight: 0, frameDir: '', frameSkipMoved: true, frameAutoCrop: false, frameIsolate: 1, engineNotice: '', joyKeys: true, debugStart: false, startAddr: '', settingsBox: null, refBox: null, toolbarLabels: true },
+  ui: { debugger: false, lastDir: '', recent: [], heatmap: false, spriteBounds: false, autoSymbols: false, symbolPath: '', panelSizes: '', notesWidth: 0, history: true, binaryMonitor: false, mcpLink: false, dbgBottom: 0, dbgRight: 0, frameDir: '', frameSkipMoved: true, frameAutoCrop: false, frameIsolate: 1, engineNotice: '', joyKeys: true, debugStart: false, startAddr: '', settingsBox: null, refBox: null, toolbarLabels: true, newsSeen: '' },
 };
 
 // a copy of plain settings data (not structuredClone: macOS WebKit before Safari 15.4 lacks it and startup failed there)
@@ -112,6 +112,7 @@ function merge<T>(def: T, val: any): T {
 export async function loadSettings(): Promise<Settings> {
   const raw = await window.host.loadSettings();
   const s = merge(DEFAULT_SETTINGS, raw ?? {});
+  if (!raw) s.ui.newsSeen = 'new';
   s.audio.fx = readAudioFx(s.audio.fx);
   s.video.crtCustom = readCrtParams(s.video.crtCustom);
   if (!CRT_LOOK_NAMES.some(([k]) => k === s.video.crtLook)) s.video.crtLook = 'off';

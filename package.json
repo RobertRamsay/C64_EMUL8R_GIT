@@ -17,6 +17,7 @@
     "package:mac": "node build.mjs && node tools/package-mac.mjs",
     "package:mac:remote": "bash tools/mac/package_mac_remote.sh package:mac",
     "icons": "electron tools/make-icons.mjs",
+    "test:tour": "node build.mjs && node tools/tour-test.cjs",
     "reference:pdf": "electron tools/make-reference.mjs",
     "bundle:devmachine": "npm run package && node tools/bundle-devmachine.mjs",
     "bundle:devmachine-mac": "npm run package:mac && node tools/bundle-devmachine-mac.mjs",

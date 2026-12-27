@@ -34,7 +34,7 @@ async function savePdf(): Promise<void> {
 }
 
 /** the page that isn't a list of commands */
-const FROM = 'Coming from C64 BASIC';
+export const FROM = 'Coming from C64 BASIC';
 type Page = Category | 'All' | typeof FROM;
 let lastCat: Page = 'All';
 let lastSearch = '';
@@ -47,7 +47,7 @@ export function openReference(actions: ReferenceActions, name?: string): void {
   closeOpen?.();
   const before = lastSel;
   const named = name ? CATALOGUE.find((e) => e.name.toLowerCase() === name.toLowerCase()) : undefined;
-  let cat: Page = name ? 'All' : lastCat;
+  let cat: Page = name === FROM ? FROM : name ? 'All' : lastCat;
   let sel: Entry | undefined = named ?? before;
   const search = h('input', { type: 'search', class: 'ub-ref-search', placeholder: 'Search: a word, like "colour", "sprite", "sound" or "random"', spellcheck: 'false' }) as HTMLInputElement;
   search.value = name ? '' : lastSearch;
