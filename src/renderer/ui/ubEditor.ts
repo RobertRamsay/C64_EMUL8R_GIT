@@ -336,6 +336,8 @@ function highlightLine(line: string, errCol?: number, asm = false): string {
 
 /** a panel under the code shrunk to its title and about three lines, in px */
 const PANEL_SMALL = 78;
+/** a window lower than this starts with the machine code shrunk, in px */
+const SHORT_WINDOW = 800;
 
 export class UBEditor {
   private pane: HTMLElement;
@@ -441,8 +443,18 @@ export class UBEditor {
     this.assist = new UBAssist(() => this.ta, this.code, () => this.changed(), (name) => this.reference(name));
 
     // dropdown() wraps the button: put the wrapper in the bar, not the bare button
-    const examplesMenu = dropdown(btn('Examples', { cls: 'small', title: 'Open an example program' }),
-      () => EXAMPLES.map((ex) => menuItem(ex.name, () => void this.openExample(ex))));
+    const examples = () => EXAMPLES.map((ex) => menuItem(ex.name, () => void this.openExample(ex)));
+    const examplesMenu = dropdown(btn('Examples', { cls: 'small', title: 'Open an example program' }), examples);
+    // in a narrow pane this takes the place of Examples, Machine code and To do
+    const moreMenu = dropdown(btn('More', { icon: 'menu', cls: 'small', title: 'Examples, the machine code panel and the to-do list' }), () => [
+      this.mcBtn.hidden ? null : menuItem(`${s.mc ? '\u2611' : '\u2610'} Machine code panel`, () => this.setMc(!s.mc)),
+      menuItem(`${s.todoOpen ? '\u2611' : '\u2610'} ${this.todoBtn.textContent}`, () => { this.showTodo(!s.todoOpen); if (s.todoOpen) this.todo.focus(); }),
+      h('hr'), h('div', { class: 'menu-title' }, 'Examples'), ...examples(),
+    ], false, 'scroll');
+    examplesMenu.classList.add('ub-wide');
+    moreMenu.classList.add('ub-narrow');
+    this.mcBtn.classList.add('ub-wide');
+    this.todoBtn.classList.add('ub-wide');
     const newMenu = dropdown(btn('New', { cls: 'small', title: 'Start a new program or project, or add a script' }), () => [
       menuItem('New project… (a folder of files)', () => void this.newProject()),
       menuItem('New program (one file)', () => void this.replace({ name: 'program', start: 0, scripts: [{ name: 'main', text: STARTER }] }, false, '', 'a new program')),
@@ -486,8 +498,8 @@ export class UBEditor {
         this.titleEl,
         btn('Run', { icon: 'play', cls: 'small primary', title: 'Compile and run (Ctrl+Enter or F5)', onClick: () => void this.run() }),
         btn('Run on Ultimate', { icon: 'ultimate', cls: 'small', title: 'Compile and run on a real C64 Ultimate on your network (Ctrl+Shift+Enter). Its address is in Settings > Ultimate', onClick: () => void this.sendToUltimate() }),
-        newMenu, openMenu, saveMenu, examplesMenu,
-        btn('Reference', { icon: 'help', cls: 'small', title: 'Every command, with examples (F1 on a word opens its page)', onClick: () => this.reference() }),
+        newMenu, openMenu, saveMenu, examplesMenu, moreMenu,
+        btn('Reference', { icon: 'help', cls: 'small ub-ref-btn', title: 'Every command, with examples (F1 on a word opens its page)', onClick: () => this.reference() }),
         this.mcBtn,
         this.todoBtn,
         this.drawBtn,
@@ -522,6 +534,14 @@ export class UBEditor {
     this.pane.style.width = `${s.width}px`;
     this.setMc(s.mc);
     this.setFull(false);
+    // the buttons on one row: a narrow pane gets the shorter set
+    const bar = this.pane.querySelector<HTMLElement>('.ub-bar')!;
+    new ResizeObserver(() => {
+      bar.classList.remove('tight');
+      const shown = ([...bar.children] as HTMLElement[]).filter((e) => e.offsetWidth);
+      if (shown.length && shown[shown.length - 1].offsetTop > shown[0].offsetTop + 12) bar.classList.add('tight');
+    }).observe(bar);
+    window.addEventListener('resize', () => this.sizePanel('mc'));
     // the keyboard goes to the C64 (Run, Esc, a program opened): it has to be in view
     document.getElementById('screen-wrap')!.addEventListener('focus', () => this.setFull(false));
     resize.addEventListener('mousedown', (e) => this.startResize(e));
@@ -1445,7 +1465,7 @@ export class UBEditor {
         went = true;
         // some of the code always stays in view
         s[`${which}Height`] = Math.round(Math.max(PANEL_SMALL, Math.min(from + Math.max(0, room - 100), from + dy)));
-        s[`${which}Small`] = false;
+        s[`${which}Small`] = 'no';
         this.sizePanel(which);
       };
       const up = () => {
@@ -1458,13 +1478,19 @@ export class UBEditor {
       grip.addEventListener('pointerup', up);
       grip.addEventListener('pointercancel', up);
     });
-    grip.addEventListener('dblclick', () => { s[`${which}Height`] = 0; s[`${which}Small`] = false; this.sizePanel(which); this.app.persist(); });
+    grip.addEventListener('dblclick', () => { s[`${which}Height`] = 0; s[`${which}Small`] = 'no'; this.sizePanel(which); this.app.persist(); });
     return grip;
+  }
+
+  /** Shrunk by hand, or (the machine code) because the window is too short to show it and enough of the program. */
+  private isSmall(which: 'mc' | 'dbg'): boolean {
+    const v = this.app.settings.ub[`${which}Small`];
+    return v === 'auto' ? which === 'mc' && window.innerHeight < SHORT_WINDOW : v === 'yes';
   }
 
   private sizePanel(which: 'mc' | 'dbg'): void {
     const s = this.app.settings.ub, el = which === 'mc' ? this.mcEl : this.dbgEl, grip = which === 'mc' ? this.mcGrip : this.dbgGrip;
-    const small = s[`${which}Small`], height = small ? PANEL_SMALL : s[`${which}Height`];
+    const small = this.isSmall(which), height = small ? PANEL_SMALL : s[`${which}Height`];
     grip.hidden = el.hidden;
     el.style.height = height ? `${height}px` : '';
     el.classList.toggle('sized', !!height);
@@ -1473,8 +1499,8 @@ export class UBEditor {
 
   /** the button in a panel's title that shrinks it to about three lines, and back */
   private shrinkBtn(which: 'mc' | 'dbg'): HTMLElement {
-    const s = this.app.settings.ub, small = s[`${which}Small`];
-    return h('button', { class: 'ub-shrink', title: small ? 'Back to its full height' : 'Show only about three lines', onClick: () => { s[`${which}Small`] = !small; this.sizePanel(which); this.app.persist(); } }, small ? 'Expand' : 'Shrink');
+    const s = this.app.settings.ub, small = this.isSmall(which);
+    return h('button', { class: 'ub-shrink', title: small ? 'Back to its full height' : 'Show only about three lines', onClick: () => { s[`${which}Small`] = small ? 'no' : 'yes'; this.sizePanel(which); this.app.persist(); } }, small ? 'Expand' : 'Shrink');
   }
 
   // ------------------------------------------------------------ machine code view

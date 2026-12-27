@@ -10,6 +10,7 @@ const copyStatic = () => {
   cpSync('src/renderer/index.html', 'dist/renderer/index.html');
   cpSync('src/renderer/styles.css', 'dist/renderer/styles.css');
   cpSync('assets/logo.svg', 'dist/renderer/logo.svg');
+  cpSync('assets/emul8r-basic-reference.pdf', 'dist/renderer/emul8r-basic-reference.pdf');
   cpSync('build/icon.png', 'dist/renderer/icon.png');
 };
 

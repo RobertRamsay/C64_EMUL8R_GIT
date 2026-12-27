@@ -1,11 +1,15 @@
 // The EMUL8R BASIC command reference as a PDF, made from the catalogue behind the
 // reference window (src/core/ubasic/catalogue.ts), so the two always say the same.
 //
-//   npm run reference:pdf   (writes release/EMUL8R-BASIC-reference-<version>.pdf)
+//   npm run reference:pdf   (after changing the catalogue; npm test says when it's needed)
+//
+// Writes assets/emul8r-basic-reference.pdf, which the app's reference window saves for the
+// user, and a .sha256 of the catalogue it was made from.
 
 import { app, BrowserWindow } from 'electron';
 import { build } from 'esbuild';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -53,13 +57,13 @@ app.whenReady().then(async () => {
     const win = new BrowserWindow({ show: false });
     await win.loadFile(join(tmp, 'ref.html'));
     const pdf = await win.webContents.printToPDF({
-      pageSize: 'A4', printBackground: true, displayHeaderFooter: true, headerTemplate: '<span></span>', generateDocumentOutline: true, generateTaggedPDF: true,
+      pageSize: 'A4', printBackground: true, displayHeaderFooter: true, headerTemplate: '<span></span>', generateDocumentOutline: true, generateTaggedPDF: false,
       footerTemplate: `<div style="width:100%;font:8px sans-serif;color:#777;padding:0 15mm;display:flex;justify-content:space-between"><span>EMUL8R BASIC ${version}</span><span class="pageNumber"></span></div>`,
       margins: { top: 0.6, bottom: 0.7, left: 0.65, right: 0.65 },
     });
-    const out = join(root, 'release', `EMUL8R-BASIC-reference-${version}.pdf`);
-    mkdirSync(dirname(out), { recursive: true });
+    const out = join(root, 'assets', 'emul8r-basic-reference.pdf');
     writeFileSync(out, pdf);
+    writeFileSync(out + '.sha256', createHash('sha256').update(JSON.stringify(CATALOGUE)).digest('hex') + '\n');
     console.log(`${out}: ${CATALOGUE.length} entries, ${Math.round(pdf.length / 1024)} KB`);
   } catch (e) { console.error(e); process.exitCode = 1; }
   rmSync(tmp, { recursive: true, force: true });

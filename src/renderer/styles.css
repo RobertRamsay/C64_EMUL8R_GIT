@@ -90,6 +90,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .tb-spacer { flex: 1; }
 /* keeps the toolbar on one row a little longer: the version is in the status bar too */
 @media (max-width: 1520px) { .brand-ver, .tb-dbg span { display: none; } }
+@media (max-width: 1340px) { .brand-c64, .brand-emu { display: none; } }
 .tb-sep { width: 1px; height: 22px; background: var(--line2); margin: 0 4px; }
 
 .btn {
@@ -180,6 +181,7 @@ body.row-resizing, body.row-resizing * { cursor: row-resize !important; user-sel
 .welcome-card { max-width: 560px; padding: 24px 28px; background: linear-gradient(180deg, #252836, #1c1e28); border: 1px solid var(--rim); border-radius: 12px; box-shadow: inset 0 1px 0 var(--rim-hi), 0 20px 60px rgba(0, 0, 0, .5); }
 .welcome-card h2 { margin: 0 0 8px; background: var(--chrome-soft); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .welcome-card p { color: var(--muted); }
+.welcome-card ol { margin: 10px 0; padding-left: 22px; line-height: 1.6; }
 .welcome-card .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 
 /* ------------------------------------------------------------ panels */
@@ -525,6 +527,13 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-bar { display: flex; align-items: center; gap: 4px; padding: 5px 6px; border-bottom: 1px solid var(--line); background: var(--bg2); flex-wrap: wrap; }
 .ub-title { font-weight: 600; letter-spacing: .04em; margin-right: 6px; white-space: nowrap; }
 .ub-file { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+.ub-bar:not(.tight) .ub-narrow, .ub-bar.tight .ub-wide, .ub-bar.tight .ub-title { display: none; }
+.ub-bar.tight { flex-wrap: nowrap; }
+.ub-bar.tight > * { flex: none; }
+.ub-bar.tight > .ub-file { flex: 0 1 auto; min-width: 0; }
+.ub-bar.tight > .tb-spacer { flex: 1; }
+.ub-bar.tight .btn.primary ~ .btn:not(.ub-ref-btn):not(.primary) span { display: none; }
+.ub-bar.tight .dropdown svg, .ub-bar.tight .ub-ref-btn svg { display: none; }
 .ub-file.dirty::after { content: ' ●'; color: var(--warn); }
 .modal.us { width: min(820px, 94vw); height: min(640px, 90vh); }
 .us .modal-nav { width: 200px; }

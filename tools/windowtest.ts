@@ -1,4 +1,7 @@
 // Where the window opens (src/main/windowFit.ts): it must fit the display.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { CATALOGUE } from '../src/core/ubasic/catalogue';
 import { fitWindow, type Rect } from '../src/main/windowFit';
 let bad = 0;
 const check = (name: string, ok: boolean, got?: unknown) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ' ' + JSON.stringify(got)}`); if (!ok) bad++; };
@@ -15,4 +18,6 @@ r = fitWindow([main, second], left); check('opens where it was left, second disp
 r = fitWindow([main], left); check('that display is gone: centred', same(r, area(410, 220, 1100, 600)), r);
 r = fitWindow([main], area(0, 0, 3000, 2000)); check('a size too big for the display is cut to it', same(r, main), r);
 r = fitWindow([main], { width: 5 } as never); check('a damaged file counts as a first run', r.width === 1400, r);
+check('the PDF reference matches the catalogue (if not: npm run reference:pdf)',
+  readFileSync('assets/emul8r-basic-reference.pdf.sha256', 'utf8').trim() === createHash('sha256').update(JSON.stringify(CATALOGUE)).digest('hex'));
 if (bad) process.exit(1);

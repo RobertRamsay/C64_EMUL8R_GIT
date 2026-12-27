@@ -4,7 +4,7 @@
 // by category. The same catalogue feeds the suggestions while typing.
 
 import { CATALOGUE, CATEGORIES, type Category, type Entry } from '../../core/ubasic/catalogue';
-import { btn, h } from './dom';
+import { btn, h, toast } from './dom';
 import { makeMovable, type Box } from './movable';
 
 const SWATCH = ['#000000', '#ffffff', '#68372b', '#70a4b2', '#6f3d86', '#588d43', '#352879', '#b8c76f',
@@ -18,6 +18,18 @@ export interface ReferenceActions {
   /** where the window was moved to (null: in the middle) */
   box: Box | null;
   boxChanged(b: Box | null): void;
+}
+
+/** Save the reference as a PDF (made by tools/make-reference.mjs from the same catalogue) and show where it went. */
+async function savePdf(): Promise<void> {
+  try {
+    const r = await fetch('emul8r-basic-reference.pdf');
+    if (!r.ok) throw new Error(`error ${r.status}`);
+    const path = await window.host.saveFile('EMUL8R BASIC reference.pdf', new Uint8Array(await r.arrayBuffer()), [{ name: 'PDF', extensions: ['pdf'] }]);
+    if (!path) return;
+    toast('Saved: open it to read or print it');
+    await window.host.reveal(path);
+  } catch (e) { toast(`Could not save the PDF: ${(e as Error).message ?? e}`, true, 5000); }
 }
 
 let lastCat: Category | 'All' = 'All';
@@ -125,7 +137,7 @@ export function openReference(actions: ReferenceActions, name?: string): void {
   search.addEventListener('input', () => { lastSearch = search.value; drawList(true); });
   const lastBtn = named && before && before !== named
     ? btn(`Last topic: ${before.name}`, { cls: 'small', title: 'Back to the topic you were reading before', onClick: () => { lastBtn?.remove(); goTo(before); } }) : null;
-  const head = h('div', { class: 'modal-head' }, h('h2', {}, 'EMUL8R BASIC reference'), lastBtn, count, btn('', { icon: 'close', cls: 'icon small', title: 'Close (Esc)', onClick: () => close() }));
+  const head = h('div', { class: 'modal-head' }, h('h2', {}, 'EMUL8R BASIC reference'), lastBtn, count, btn('PDF to print…', { icon: 'save', cls: 'small', title: 'Save the whole reference as a PDF, to print or read elsewhere', onClick: () => void savePdf() }), btn('', { icon: 'close', cls: 'icon small', title: 'Close (Esc)', onClick: () => close() }));
   const modal = h('div', { class: 'modal ub-ref', tabIndex: -1 }, head,
     h('div', { class: 'ub-ref-top' }, search),
     h('div', { class: 'modal-body' }, nav, list, detail));

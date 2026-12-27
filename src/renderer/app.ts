@@ -207,12 +207,23 @@ export class App {
     if (!basic || !kernal || !chargen) {
       this.running = false;
       welcome.hidden = false;
+      const need = { basic, kernal, chargen }, missing = Object.entries(need).filter(([, d]) => !d).map(([k]) => k);
+      const os = /Mac/.test(navigator.platform) ? 'mac' : /Win/.test(navigator.platform) ? 'win' : 'linux';
+      const steps = os === 'linux'
+        ? ['Get the ROM files basic, kernal, chargen and dos1541. VICE\u2019s source download has them; Ubuntu\u2019s and Debian\u2019s VICE packages leave them out.',
+          'Put them in ~/.config/c64emul8r/roms, or use Choose folder below.']
+        : ['Download VICE. It\u2019s free, and it comes with the ROMs.',
+          os === 'mac' ? 'Drag its folder into Applications.' : 'Unzip it into your Downloads folder, or anywhere you like.',
+          `Come back here. C64EMUL8R looks again by itself${os === 'win' ? '; if you put VICE somewhere else, use Choose folder below' : ''}.`];
       clear(welcome).append(h('div', { class: 'welcome-card' },
-        h('h2', {}, 'Commodore ROMs needed'),
-        h('p', {}, 'C64EMUL8R needs the original BASIC, KERNAL and CHARGEN ROM images (and DOS 1541 for true drive emulation). They are not bundled because they are copyrighted.'),
-        h('p', {}, 'Point C64EMUL8R at a folder containing them — a VICE installation folder works (files "basic", "kernal", "chargen" in C64/, "dos1541" in DRIVES/).'),
-        h('p', { class: 'hint' }, 'Found: ' + (Object.keys(r.paths).join(', ') || 'nothing')),
-        h('div', { class: 'row' }, btn('Choose ROM folder…', { cls: 'primary', icon: 'open', onClick: () => this.chooseRomDir() }))));
+        h('h2', {}, 'One thing to do first'),
+        h('p', {}, 'Every C64 emulator needs the ROMs: the software built into the real C64. They are copyrighted, so they can\u2019t come with C64EMUL8R. Another free emulator, VICE, includes them. You only need its files: C64EMUL8R is a separate program, and you never have to open VICE.'),
+        h('ol', {}, ...steps.map((t) => h('li', {}, t))),
+        h('p', { class: 'hint' }, missing.length === 3 ? 'No ROMs found yet.' : `Still missing: ${missing.join(', ')}.`),
+        h('div', { class: 'row' },
+          btn(os === 'linux' ? 'VICE website' : 'Get VICE', { cls: 'primary', icon: 'load', title: 'Opens vice-emu.sourceforge.io in your browser', onClick: () => void window.host.openUrl('https://vice-emu.sourceforge.io/index.html#download') }),
+          btn('Look again', { icon: 'reset', onClick: async () => { if (!(await this.loadRoms())) toast('No complete set of ROMs found yet', true); } }),
+          btn('Choose folder\u2026', { icon: 'open', title: 'The VICE folder, or any folder with the files basic, kernal, chargen and dos1541', onClick: () => void this.chooseRomDir() }))));
       return false;
     }
     welcome.hidden = true;
@@ -641,6 +652,8 @@ export class App {
     window.addEventListener('keydown', (e) => this.onKey(e, true));
     window.addEventListener('keyup', (e) => this.onKey(e, false));
     window.addEventListener('blur', () => this.input.releaseAll());
+    // back from downloading the ROMs
+    window.addEventListener('focus', () => { if (!document.getElementById('welcome')!.hidden) void this.loadRoms(); });
     window.addEventListener('mousedown', () => this.audio.resume());
     wrap.addEventListener('mousedown', () => wrap.focus());
     // drag & drop
