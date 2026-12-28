@@ -52,6 +52,8 @@ const FG = 0x10;
 /** a byte repeated in all four bytes of a word */
 const REP = 0x01010101;
 /** hires: for 4 bits (leftmost pixel in bit 3), 0xff in the bytes of the pixels that are set */
+/** 4 bits (bit 0 = the left pixel) to $FF in the bytes of those pixels */
+const PIXELS = Uint32Array.from({ length: 16 }, (_, n) => ((n & 1) | (n & 2) << 7 | (n & 4) << 14 | (n & 8) << 21) * 0xff);
 const HIRES = new Uint32Array(16);
 /** multicolour: for 4 bits (two pixel pairs), 0xff in the bytes whose pair has the value 0, 1, 2, 3 */
 const MC0 = new Uint32Array(16), MC1 = new Uint32Array(16), MC2 = new Uint32Array(16), MC3 = new Uint32Array(16);
@@ -382,28 +384,25 @@ export class VICII {
    */
   private patchSpan(mask: number, col: number): void {
     if (this.spanBase < 0) return;
-    const lc = this.lineColor, lb = this.lineBorder, fb = this.framebuffer, row = this.spanRow;
-    for (let p = this.patchFrom; p < 8; p++) {
-      const idx = this.spanBase + p;
-      if (mask < 0) {
-        if (lb[idx] === 0xff) continue;
-        lb[idx] = col;
-      } else {
-        if (!((mask >> p) & 1) || ((this.spanSpr >> p) & 1) || lb[idx] !== 0xff) continue;
-        lc[idx] = (lc[idx] & FG) | col;
-      }
-      fb[row + idx] = col;
+    // four pixels at a time: m = $FF in the bytes to recolour
+    const l = this.spanBase >> 2, w = (this.spanRow + this.spanBase) >> 2, c = col * REP;
+    const lb = this.lineBorder32, lc = this.lineColor32, fb = this.fb32;
+    const px = (mask < 0 ? 0xff : mask & ~this.spanSpr) & (0xff << this.patchFrom);
+    for (let k = 0; k < 2; k++) {
+      // a border byte is a colour, or $FF where there is no border
+      const open = ((lb[l + k] >>> 7) & REP) * 0xff;
+      let m = PIXELS[(px >> (k << 2)) & 15];
+      if (mask < 0) { m &= ~open; lb[l + k] = (lb[l + k] & ~m) | (c & m); }
+      else { m &= open; lc[l + k] = (lc[l + k] & ~(m & ~(FG * REP))) | (c & m); }
+      fb[w + k] = (fb[w + k] & ~m) | (c & m);
     }
   }
 
   private patchGBuf(mask: number, col: number): void {
-    if (!mask) return;
-    const g = this.gBuf;
-    while (mask) {
-      const bit = mask & -mask;
-      mask ^= bit;
-      const p = 31 - Math.clz32(bit);
-      g[p] = (g[p] & FG) | col;
+    const g = this.gBuf32, c = col * REP;
+    for (let k = 0; mask; k++, mask >>>= 4) {
+      const m = PIXELS[mask & 15];
+      g[k] = (g[k] & ~(m & ~(FG * REP))) | (c & m);
     }
   }
 
@@ -593,6 +592,9 @@ export class VICII {
 
   /** line of the next cycle to run (raster steps at its start); with `cycle`, the beam position */
   get beamLine(): number { return this.lineEnd ? (this.raster + 1) % this.model.lines : this.raster; }
+
+  /** the raster counter steps in the next cycle */
+  get lineStepNext(): boolean { return this.lineEnd; }
 
   /** the line's last cycle has run: step the raster counter */
   private lineEnd = false;

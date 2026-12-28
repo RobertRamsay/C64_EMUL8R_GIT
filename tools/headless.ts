@@ -340,6 +340,91 @@ function check(name: string, ok: boolean, detail = ''): void {
   check('turbo idle loop skipping keeps cycle timing', res.every((r) => r.same && r.sample[1] > 0), JSON.stringify(res));
 }
 
+// 4e2. the same for waits over many cycles: raster loops, delay loops, a loop with a JSR and one
+// that only watches memory, with raster and timer interrupts coming in at any point. Everything
+// is compared on every frame: memory, picture, registers and the cycle the frame ended on
+{
+  // a raster interrupt every 7 lines and a CIA 1 timer both count and write a colour
+  const irq = [
+    0x48, 0xee, 0x00, 0xc2,             // PHA / INC $C200
+    0xad, 0x19, 0xd0, 0x8d, 0x19, 0xd0, // LDA $D019 / STA $D019
+    0xad, 0x0d, 0xdc,                   // LDA $DC0D
+    0xad, 0x12, 0xd0, 0x8d, 0x21, 0xd0, // LDA $D012 / STA $D021
+    0x18, 0x69, 0x07, 0x8d, 0x12, 0xd0, // CLC / ADC #7 / STA $D012
+    0x68, 0x40,                         // PLA / RTI
+  ];
+  const main = [
+    0xad, 0x11, 0xd0, 0x30, 0xfb,       // w: LDA $D011 / BMI w
+    0xad, 0x12, 0xd0, 0xc9, 0x40, 0xd0, 0xf4, // LDA $D012 / CMP #$40 / BNE w
+    0x8d, 0x20, 0xd0,                   // STA $D020
+    0xa2, 0x35, 0xca, 0xd0, 0xfd,       // LDX #$35 / DEX / BNE
+    0x8e, 0x20, 0xd0,                   // STX $D020
+    0xa0, 0x00, 0x88, 0xd0, 0xfd,       // LDY #0 / DEY / BNE (256 passes)
+    0xa2, 0x90, 0xe8, 0xd0, 0xfd,       // LDX #$90 / INX / BNE
+    0xa0, 0xf7, 0xc8, 0xd0, 0xfd,       // LDY #$F7 / INY / BNE
+    0xee, 0x20, 0xd0,                   // INC $D020
+    0xad, 0x00, 0xc2,                   // LDA $C200
+    0xcd, 0x00, 0xc2, 0xf0, 0xfb,       // m: CMP $C200 / BEQ m (until the next interrupt)
+    0xee, 0x21, 0xd0,                   // INC $D021
+    0xad, 0x00, 0xc2, 0x8d, 0x01, 0xc2, // LDA $C200 / STA $C201
+    0x20, 0x80, 0xc0, 0xcd, 0x01, 0xc2, 0xf0, 0xf8, // j: JSR $C080 / CMP $C201 / BEQ j
+    0xee, 0x20, 0xd0,                   // INC $D020
+    0xad, 0x04, 0xdc, 0x9d, 0x00, 0xc3, // LDA $DC04 / STA $C300,X: the exact cycle
+    0x78, 0xa2, 0x60, 0xca, 0xd0, 0xfd, 0x58, // SEI / LDX #$60 / DEX / BNE / CLI
+    0x4c, 0x00, 0xc0,                   // JMP w
+  ];
+  const go = (turbo: number, timer: number, badlines: boolean, skip: boolean) => {
+    const c = machine(false);
+    c.applyConfig({ turbo, badlines });
+    c.idleLoopSkip = skip;
+    c.ram.set(main, 0xc000);
+    // line $130 too (no BMI, CMP #$30): the waits after it run over the end of the frame
+    if (timer === 1009) c.ram.set([0xea, 0xea, 0xad, 0x12, 0xd0, 0xc9, 0x30], 0xc003);
+    c.ram.set([0xad, 0x00, 0xc2, 0x60], 0xc080); // LDA $C200 / RTS
+    c.ram.set(irq, 0xc100);
+    c.ram.set([0x78, 0xa9, 0x2f, 0x85, 0x00, 0xa9, 0x35, 0x85, 0x01, 0xa9, 0x1b, 0x8d, 0x11, 0xd0, 0xa9, 0x00, 0x8d, 0xfe, 0xff, 0xa9, 0xc1, 0x8d, 0xff, 0xff,
+      0xa9, 0x81, 0x8d, 0x0d, 0xdc, 0x8d, 0x1a, 0xd0, 0xa9, timer & 255, 0x8d, 0x04, 0xdc, 0xa9, timer >> 8, 0x8d, 0x05, 0xdc,
+      0xa9, 0x11, 0x8d, 0x0e, 0xdc, 0x58, 0x4c, 0x00, 0xc0], 0xc400);
+    c.cpu.pc = 0xc400;
+    const out: string[] = [];
+    const sum = (b: Uint8Array) => { let h = 1; for (const v of b) h = Math.imul(h ^ v, 16777619); return h; };
+    for (let f = 0; f < 6; f++) {
+      runFrames(c, 1);
+      const p = c.cpu;
+      out.push([sum(c.ram), sum(c.vic.framebuffer), c.cycles, p.pc, p.a, p.x, p.y, p.s, p.p].join());
+    }
+    return { out, irqs: c.ram[0xc200] };
+  };
+  const bad: string[] = [];
+  let irqs = 0;
+  for (const turbo of [2, 3, 8, 20, 48, 64]) for (const timer of [211, 1009, 7919]) for (const badlines of [false, true]) {
+    const on = go(turbo, timer, badlines, true), off = go(turbo, timer, badlines, false);
+    const f = on.out.findIndex((v, i) => v !== off.out[i]);
+    if (f >= 0) bad.push(`${turbo} MHz, timer ${timer}, badlines ${badlines}, frame ${f}: ${on.out[f]} / ${off.out[f]}`);
+    irqs += on.irqs;
+  }
+  check('skipping raster waits, delay loops and memory waits changes nothing', !bad.length && irqs > 0, bad.slice(0, 4).join('\n') || 'no interrupts came');
+}
+
+// 4e3. breakpoints stop in the middle of a wait that would be skipped, at the same place as without skipping
+{
+  const stopAt = (skip: boolean, kind: 'exec' | 'raster', at: number, cond?: string) => {
+    const c = machine(false);
+    c.applyConfig({ turbo: 48 });
+    c.idleLoopSkip = skip;
+    // SEI / $D011 = $1B / o: LDX #0 / DEX / BNE / w: LDA $D012 / CMP #$80 / BNE w / JMP o
+    c.ram.set([0x78, 0xa9, 0x1b, 0x8d, 0x11, 0xd0, 0xa2, 0x00, 0xca, 0xd0, 0xfd, 0xad, 0x12, 0xd0, 0xc9, 0x80, 0xd0, 0xf9, 0x4c, 0x06, 0xc0], 0xc000);
+    c.cpu.pc = 0xc000;
+    runFrames(c, 2);
+    c.addBreakpoint(kind, at, at, cond);
+    for (let f = 0; f < 3; f++) { const r = c.runFrame(); if (r) return `${r.kind} pc ${c.cpu.pc.toString(16)} x ${c.cpu.x} line ${c.vic.beamLine} cycle ${c.cycles}`; }
+    return 'none';
+  };
+  const cases: ['exec' | 'raster', number, string?][] = [['exec', 0xc008, 'X == $55'], ['raster', 0x40], ['raster', 0x90], ['exec', 0xc012]];
+  const res = cases.map((k) => [stopAt(true, ...k), stopAt(false, ...k)]);
+  check('breakpoints stop inside skipped waits', res.every(([a, b]) => a === b && a !== 'none') && res[0][0].includes('x 85'), JSON.stringify(res));
+}
+
 // 4f. REU save states share the 64 KB pages that weren't written, and restore
 {
   const c = machine(false);

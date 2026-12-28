@@ -199,11 +199,17 @@ export class C64 implements CpuBus, VicMemory {
   private heat = false;
   get heatEnabled(): boolean { return this.heat; }
   set heatEnabled(v: boolean) { this.heat = v; this.updateMemHooks(); }
-  private updateMemHooks(): void { this.memHooks = this.heat || this.watchActive || !!this.writeTrace; }
+  private updateMemHooks(): void { this.memHooks = this.heat || this.watchActive || !!this.writeTrace; this.updateFastRam(); }
+  /** turbo speed, and neither BA nor a watchpoint has a say in a read from RAM */
+  private fastRam = false;
+  private updateFastRam(): void { this.fastRam = this.turbo > 1 && !this.baStall && !this.watchActive; }
   /** watchpoints or the heatmap need to see every memory access */
   private memHooks = false;
-  /** CPU writes so far; a loop that writes nothing can be skipped (see runFrame) */
+  /** CPU writes that changed something so far (and interrupt line changes); a loop without any can be skipped (see runFrame) */
   private writes = 0;
+  /** CPU reads so far of something that may change by itself (I/O, cartridge, open bus), $D011/$D012 counted apart */
+  private liveReads = 0;
+  private rasterReads = 0;
   heatRead = new Uint8Array(0x10000);
   heatWrite = new Uint8Array(0x10000);
   heatExec = new Uint8Array(0x10000);
@@ -285,11 +291,11 @@ export class C64 implements CpuBus, VicMemory {
 
   setIrq(bit: number, active: boolean): void {
     if (active) this.cpu.irqLines |= bit; else this.cpu.irqLines &= ~bit;
-    this.linesChanged = true;
+    this.linesChanged = true; this.writes++;
   }
   setNmi(bit: number, active: boolean): void {
     if (active) this.cpu.nmiLines |= bit; else this.cpu.nmiLines &= ~bit;
-    this.linesChanged = true;
+    this.linesChanged = true; this.writes++;
   }
 
   loadRoms(r: RomSet): void {
@@ -333,12 +339,13 @@ export class C64 implements CpuBus, VicMemory {
   /** CPU speed and badline timing from the settings, as changed by the turbo registers */
   private applySpeed(): void {
     const cfg = this.config;
-    if (!this.regTurboOn) { this.turbo = this.turboMhz = 1; this.baStall = true; return; }
+    if (!this.regTurboOn) { this.turbo = this.turboMhz = 1; this.baStall = true; this.updateFastRam(); return; }
     this.turboMhz = Math.max(1, this.regMhz > 0 ? this.regMhz : cfg.turbo);
     this.turbo = turboCyclesPerPhi2(this.turboMhz);
     this.busWriteHold = Math.max(0, Math.floor(this.turboMhz * 0.21) - (this.turboMhz - this.turbo));
     const badlines = this.regBadlines ?? cfg.badlines;
     this.baStall = this.turbo === 1 && this.regBadlines === null ? true : badlines;
+    this.updateFastRam();
     if (this.turboSub >= this.turbo) this.turboSub = 0;
   }
 
@@ -508,9 +515,15 @@ export class C64 implements CpuBus, VicMemory {
       // turbo cycles between phi2 cycles don't clock the chips, so the
       // interrupt lines only change when the CPU itself touches I/O; sampling
       // again with unchanged lines would give the same result
-      if (this.linesChanged) { this.linesChanged = false; this.cpu.sampleInterrupts(); }
+      // (turboSub < 0: a cycle from before that change, see passWait)
+      if (this.linesChanged && this.turboSub > 0) { this.linesChanged = false; this.cpu.sampleInterrupts(); }
       return;
     }
+    this.phi2();
+  }
+
+  /** The chips' part of a cycle. */
+  private phi2(): void {
     this.turboSub = 0;
     this.cpu.sampleInterrupts();
     this.linesChanged = false;
@@ -555,6 +568,13 @@ export class C64 implements CpuBus, VicMemory {
   }
 
   read(addr: number): number {
+    // turbo: most reads are plain memory, and only the clock has to move
+    if (this.fastRam && this.readMap[addr >> 12] === M_RAM && addr > 1) {
+      if (++this.turboSub >= this.turbo) this.phi2();
+      else if (this.linesChanged && this.turboSub > 0) { this.linesChanged = false; this.cpu.sampleInterrupts(); }
+      if (this.heat) this.heatRead[addr] = 255;
+      return this.ram[addr];
+    }
     // a read waits while BA is low; in turbo the rest of the phi2 cycle is lost too
     if (this.baStall && this.vic.ba) {
       this.turboSub = this.turbo - 1; this.cycle();
@@ -579,7 +599,6 @@ export class C64 implements CpuBus, VicMemory {
   }
 
   write(addr: number, v: number): void {
-    this.writes++;
     if (this.turbo > 1 && addr >= 0xd400 && addr < 0xe000 && this.readMap[0xd] === M_IO) {
       if (addr >= 0xdc00) { if (addr < 0xde00) this.busWait(); else this.cartBusWait(true); }
       else if (this.config.sidSocket && addr < 0xd800) this.cartBusWait(true);
@@ -587,14 +606,14 @@ export class C64 implements CpuBus, VicMemory {
       if (addr >= 0xdc00) this.turboSub = this.busWriteHold;
     } else this.cycle();
     if (this.memHooks) {
-      if (this.watchActive) this.checkWatch(addr, true, v);
+      if (this.watchActive) { this.writes++; this.checkWatch(addr, true, v); }
       if (this.heat) this.heatWrite[addr] = 255;
-      if (this.writeTrace && this.writeTrace.addrs[addr]) this.writeTrace.hit(addr, v, this.cpu.lastPc);
+      if (this.writeTrace && this.writeTrace.addrs[addr]) { this.writes++; this.writeTrace.hit(addr, v, this.cpu.lastPc); }
     }
     this.writeMem(addr, v);
     // REU $FF00 trigger: a command armed without bit 4 runs after the CPU's next
     // write to $FF00 (the write itself still lands), as on the 1700/1764/1750
-    if (addr === 0xff00 && this.reu?.armed) this.reuTransfer();
+    if (addr === 0xff00 && this.reu?.armed) { this.writes++; this.reuTransfer(); }
   }
 
   /** `peek`: the debugger is looking; a cartridge chip's status must not move on */
@@ -606,9 +625,9 @@ export class C64 implements CpuBus, VicMemory {
       case M_KERNAL: return this.kernal[addr & 0x1fff];
       case M_CHAR: return this.chargen[addr & 0x0fff];
       case M_IO: return this.readIO(addr);
-      case M_ROML: return this.cart ? (peek ? this.cart.readRoml(addr) : this.cart.cpuRoml(addr)) : this.ram[addr];
-      case M_ROMH: return this.cart ? (peek ? this.cart.readRomh(addr) : this.cart.cpuRomh(addr)) : this.ram[addr];
-      default: return this.vic.lastBus;
+      case M_ROML: this.liveReads++; return this.cart ? (peek ? this.cart.readRoml(addr) : this.cart.cpuRoml(addr)) : this.ram[addr];
+      case M_ROMH: this.liveReads++; return this.cart ? (peek ? this.cart.readRomh(addr) : this.cart.cpuRomh(addr)) : this.ram[addr];
+      default: this.liveReads++; return this.vic.lastBus;
     }
   }
 
@@ -619,6 +638,13 @@ export class C64 implements CpuBus, VicMemory {
   }
 
   private writeMem(addr: number, v: number): void {
+    const seg = this.readMap[addr >> 12];
+    if (seg === M_RAM && !this.cartWrites && addr >= 2) {
+      // storing what is there already (the same JSR again) changes nothing
+      if (this.ram[addr] !== v) { this.writes++; this.ram[addr] = v; }
+      return;
+    }
+    this.writes++;
     if (addr < 2) {
       if (addr === 0) this.cpuPortDir = v; else this.cpuPortData = v;
       this.ram[addr] = this.vic.lastBus; // writes to $00/$01 store the VIC's last fetched byte in RAM
@@ -626,7 +652,6 @@ export class C64 implements CpuBus, VicMemory {
       this.tape.motor = !(this.cpuPortData & this.cpuPortDir & 0x20);
       return;
     }
-    const seg = this.readMap[addr >> 12];
     if (seg === M_IO) { this.writeIO(addr, v); return; }
     if (this.ultimax && seg !== M_RAM) { this.cart?.writeRom(addr, v); return; } // the cartridge's, or unmapped
     if (seg === M_ROML && this.cart!.hwType === 1) this.cart!.writeRom(addr, v); // reaches an Action Replay's RAM as well as the C64's
@@ -659,6 +684,7 @@ export class C64 implements CpuBus, VicMemory {
 
   private readIO(addr: number): number {
     const page = addr >> 8;
+    if (page === 0xd0 && ((addr & 0x3f) === 0x11 || (addr & 0x3f) === 0x12)) this.rasterReads++; else this.liveReads++;
     if (page <= 0xd3) {
       if (addr === 0xd030 || addr === 0xd031) { const t = this.readTurboReg(addr); if (t >= 0) return t; }
       return this.vic.read(addr);
@@ -1021,22 +1047,27 @@ export class C64 implements CpuBus, VicMemory {
   /** 1 at trap addresses, so instructions skip the map lookup */
   private trapAt = new Uint8Array(0x10000);
 
+  /** the instruction at pc comes next: into the history */
+  private record(pc: number): void {
+    const cpu = this.cpu, h = this.historyPos * 3, vic = this.vic;
+    this.history[h] = (pc << 8) | (this.readMap[pc >> 12] === M_RAM && pc > 1 ? this.ram[pc] : this.peek(pc));
+    this.history[h + 1] = (cpu.a << 24) | (cpu.x << 16) | (cpu.y << 8) | cpu.s;
+    // cpu.p without its branches: this runs for every instruction
+    const p = cpu.fn << 7 | cpu.fv << 6 | 0x30 | cpu.fd << 3 | cpu.fi << 2 | cpu.fz << 1 | cpu.fc;
+    this.history[h + 2] = (p << 24) | (vic.beamLine << 12) | vic.cycle;
+    if (++this.historyPos >= this.historySize) this.historyPos = 0;
+    if (this.historyCount < this.historySize) this.historyCount++;
+  }
+
   /** Execute a single instruction with all debug checks; sets `stop` when halted. */
   private execOne(): void {
     const cpu = this.cpu;
     const pc = cpu.pc;
     if (this.trapAt[pc] && this.kernalMapped) {
       const trap = this.trapMap.get(pc);
-      if (trap && trap()) return;
+      if (trap && trap()) { this.writes++; return; }
     }
-    if (this.historyEnabled) {
-      const h = this.historyPos * 3;
-      this.history[h] = (pc << 8) | this.peek(pc);
-      this.history[h + 1] = (cpu.a << 24) | (cpu.x << 16) | (cpu.y << 8) | cpu.s;
-      this.history[h + 2] = (cpu.p << 24) | (this.vic.beamLine << 12) | this.vic.cycle;
-      this.historyPos = (this.historyPos + 1) % this.historySize;
-      if (this.historyCount < this.historySize) this.historyCount++;
-    }
+    if (this.historyEnabled) this.record(pc);
     if (this.heatEnabled) this.heatExec[pc] = 255;
     if (this.codeMap) this.codeMap[pc] = 1;
     cpu.step();
@@ -1053,37 +1084,40 @@ export class C64 implements CpuBus, VicMemory {
   /** Run until the end of the current frame or a debugger stop. */
   runFrame(): StopReason | null {
     this.stop = null;
+    this.writes++; // typed text, cheats or the debugger may have changed memory since the last frame
     const vic = this.vic;
     vic.frameReady = false;
-    if (this.historyEnabled || this.heatEnabled || this.breakOnIrq || this.execBpActive || this.stepOutSp >= 0 || this.stepCount > 0) {
-      // the debugger is open: the same idle loop skipping as below, or a turbo
+    if (this.breakOnIrq || this.execBpActive || this.stepOutSp >= 0 || this.stepCount > 0) {
+      // breakpoints or stepping: the same idle loop skipping as below, or a turbo
       // program waiting for its next frame runs every pass of its wait loop
-      // (64 MHz: ~6x slower than real time). Passes skipped are identical, so
-      // the history keeps one of each; stepping still sees every instruction.
+      // (64 MHz: ~6x slower than real time); stepping still sees every instruction
       const cpu = this.cpu;
       while (!vic.frameReady) {
         const pc = cpu.pc;
         this.execOne();
         if (this.stop) return this.stop;
         if (this.turbo > 1 && cpu.pc <= pc && !cpu.lastWasInterrupt && this.idleLoopSkip
-            && this.stepCount === 0 && this.stepOutSp < 0) this.skipIdleLoop();
+            && this.stepCount === 0 && this.stepOutSp < 0) { this.skipIdleLoop(); if (this.stop) return this.stop; }
       }
     } else {
       // execOne without the debugger features that are switched off; at high
-      // turbo speeds the per-instruction checks cost as much as the instruction
-      const cpu = this.cpu, code = this.codeMap;
+      // turbo speeds the per-instruction checks cost as much as the instruction.
+      // Passes skipped are identical, so the history keeps one of each
+      const cpu = this.cpu, code = this.codeMap, history = this.historyEnabled, heat = this.heat ? this.heatExec : null;
       while (!vic.frameReady) {
         if (this.trapAt[cpu.pc] && this.kernalMapped) {
           const trap = this.trapMap.get(cpu.pc);
-          if (trap && trap()) { if (this.stop) return this.stop; continue; }
+          if (trap && trap()) { this.writes++; if (this.stop) return this.stop; continue; }
         }
         const pc = cpu.pc;
+        if (history) this.record(pc);
+        if (heat) heat[pc] = 255;
         if (code) code[pc] = 1;
         cpu.step();
         if (cpu.jammed && this.breakOnJam && !this.stop) this.stop = { kind: 'jam', addr: cpu.pc };
         if (this.drive.breakHit) { this.drive.breakHit = false; this.stop ??= { kind: 'drive-breakpoint', addr: this.drive.cpu.pc }; }
         if (this.stop) return this.stop;
-        if (this.turbo > 1 && cpu.pc <= pc && !cpu.lastWasInterrupt && this.idleLoopSkip) this.skipIdleLoop();
+        if (this.turbo > 1 && cpu.pc <= pc && !cpu.lastWasInterrupt && this.idleLoopSkip) { this.skipIdleLoop(); if (this.stop) return this.stop; }
       }
     }
     this.endOfFrame();
@@ -1091,11 +1125,15 @@ export class C64 implements CpuBus, VicMemory {
   }
 
   // Idle loop skipping. In turbo mode the chips only move every `turbo` CPU
-  // cycles, so a loop that writes nothing and polls I/O (LDA $D012 / CMP / BNE)
-  // sees the same values on every pass until the next phi2 cycle. Once two
-  // passes in a row start from the same CPU state, take the same number of
-  // cycles and write nothing, the passes left before the next phi2 cycle would
-  // all be the same too, so jump the turbo clock over them.
+  // cycles, so most programs spend much of a frame waiting for them. Skipped,
+  // with the same result to the cycle:
+  // - a loop that only looks at memory and the raster line (LDA $D012 / CMP /
+  //   BNE): once a pass changed nothing, all passes are the same until the
+  //   raster line steps or an interrupt line changes (passWait);
+  // - a delay loop (DEX / BNE to the DEX): only the counter changes (delayLoop);
+  // - a loop that polls other I/O: the same values on every pass until the next
+  //   phi2 cycle, so once two passes in a row were the same and took the same
+  //   number of cycles, the passes left before that cycle.
   /** off only to check that skipping changes nothing */
   idleLoopSkip = true;
   private loopPc = -1;
@@ -1105,25 +1143,89 @@ export class C64 implements CpuBus, VicMemory {
   private loopLen = 0;
   private loopWrites = 0;
   private loopCycles = 0;
+  private loopLive = 0;
+  private loopRasterReads = 0;
+  private loopRaster = 0;
 
+  /** The CPU just jumped back, to cpu.pc. */
   private skipIdleLoop(): void {
+    this.skipPasses();
+    // the frame ended (or a raster breakpoint came) inside a pass: up to the end of that instruction, as without skipping
+    if (this.vic.frameReady || this.stop) while (this.turboSub < 0) this.cpu.step();
+  }
+
+  private skipPasses(): void {
     const cpu = this.cpu;
+    // JSR, RTS and JMP () to a lower address: a routine called in the loop (JSR GETIN / BEQ), not the loop's end
+    if (cpu.lastOpcode === 0x20 || cpu.lastOpcode === 0x60 || cpu.lastOpcode === 0x6c) return;
+    // an interrupt comes next, or passWait's last pass is still running
+    if (cpu.nmiPending || (cpu.irqLines !== 0 && !cpu.fi) || this.turboSub < 0) return;
+    if (cpu.lastOpcode === 0xd0 && cpu.pc === cpu.lastPc - 1) { this.delayLoop(); return; }
     const at = this.cycles * this.turbo + this.turboSub;
     const regs = (cpu.a << 24 | cpu.x << 16 | cpu.y << 8 | cpu.s) >>> 0;
     const flags = cpu.fc | cpu.fz << 1 | cpu.fi << 2 | cpu.fd << 3 | cpu.fv << 6 | cpu.fn << 7;
     const len = at - this.loopAt;
     if (cpu.pc === this.loopPc && regs === this.loopRegs && flags === this.loopFlags &&
-        this.writes === this.loopWrites && this.cycles === this.loopCycles && !this.linesChanged) {
-      if (len === this.loopLen) {
+        this.writes === this.loopWrites && !this.linesChanged) {
+      const raster = this.rasterReads !== this.loopRasterReads;
+      if (this.liveReads === this.loopLive && (!raster || this.vic.raster === this.loopRaster) && this.canPassWait()) {
+        this.passWait(len, Infinity, raster);
+      } else if (this.cycles === this.loopCycles && len === this.loopLen) {
         const passes = Math.floor((this.turbo - 1 - this.turboSub) / len);
         if (passes > 0) this.turboSub += passes * len;
       }
     } else {
       this.loopPc = cpu.pc; this.loopRegs = regs; this.loopFlags = flags;
-      this.loopWrites = this.writes; this.loopCycles = this.cycles;
+      this.loopWrites = this.writes;
     }
+    this.loopCycles = this.cycles;
+    this.loopLive = this.liveReads; this.loopRasterReads = this.rasterReads; this.loopRaster = this.vic.raster;
     this.loopLen = len;
     this.loopAt = this.cycles * this.turbo + this.turboSub;
+  }
+
+  /** DEX, DEY, INX or INY and a BNE back to it, just taken: 5 cycles a pass. */
+  private delayLoop(): void {
+    const cpu = this.cpu, seg = this.readMap[cpu.pc >> 12];
+    if (seg !== M_RAM && seg !== M_KERNAL && seg !== M_BASIC) return;
+    if ((cpu.pc & 0xff) > 0xfc || this.linesChanged || !this.canPassWait()) return; // the branch crosses a page: 6 cycles
+    const op = seg === M_RAM ? this.ram[cpu.pc] : this.readMem(cpu.pc);
+    // the last pass is left to the CPU: its branch isn't taken
+    if (op === 0xca) { cpu.x -= this.passWait(5, cpu.x - 1, false); cpu.fn = cpu.x >> 7; }
+    else if (op === 0x88) { cpu.y -= this.passWait(5, cpu.y - 1, false); cpu.fn = cpu.y >> 7; }
+    else if (op === 0xe8) { cpu.x += this.passWait(5, 255 - cpu.x, false); cpu.fn = cpu.x >> 7; }
+    else if (op === 0xc8) { cpu.y += this.passWait(5, 255 - cpu.y, false); cpu.fn = cpu.y >> 7; }
+  }
+
+  /**
+   * No interrupt is on its way and nothing makes a pass longer: the CPU can be left alone over
+   * phi2 cycles. Not with breakpoints on instructions: a condition may ask for one of the passes.
+   */
+  private canPassWait(): boolean {
+    const cpu = this.cpu, irq = cpu.irqLines !== 0;
+    return !this.baStall && !this.execBpActive && !cpu.nmiPending && cpu.irqSampled === irq && (!irq || cpu.fi === 1) && !this.tape.playing;
+  }
+
+  /**
+   * Run the chips over up to `max` passes of `len` CPU cycles that change nothing, and return
+   * how many passes went by. Stops at the phi2 cycle that ends the frame or changes an interrupt
+   * line, and with `raster` before the one that steps the raster line. A pass that such a cycle
+   * falls into is not counted: turboSub goes below zero by the cycles it had run already, so the
+   * CPU runs those again without the chips moving.
+   */
+  private passWait(len: number, max: number, raster: boolean): number {
+    const turbo = this.turbo, vic = this.vic, budget = max * len;
+    let run = 0, room = turbo - this.turboSub; // room: CPU cycles up to and with the next phi2 cycle
+    if (budget < len) return 0;
+    while (run + room <= budget && !(raster && vic.lineStepNext)) {
+      this.phi2();
+      run += room;
+      room = turbo;
+      if (this.linesChanged || vic.frameReady || this.stop || this.drive.breakHit) { room = 1; break; }
+    }
+    const passes = Math.min(max, Math.floor((run + room - 1) / len));
+    this.turboSub += passes * len - run;
+    return passes;
   }
 
   /** Run for at most `maxCycles` (used for stepping by raster line etc.) */
