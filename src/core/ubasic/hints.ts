@@ -39,6 +39,8 @@ const OTHER = new Map<string, string>([
   ['log', FRACTIONS], ['exp', FRACTIONS], ['tan', FRACTIONS], ['atn', FRACTIONS],
   ['ti', 'The clock is timer: 60 a second, and reset timer sets it to 0'],
   ['ti$', 'The clock is timer: 60 a second, and reset timer sets it to 0'],
+  ['ntsc', 'To tell PAL from NTSC use frame rate: 50 on PAL, 60 on NTSC'],
+  ['pal', 'To tell PAL from NTSC use frame rate: 50 on PAL, 60 on NTSC'],
   ['st', 'After load or save, disk error says whether it went wrong'],
 ]);
 

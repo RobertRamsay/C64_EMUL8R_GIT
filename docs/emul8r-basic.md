@@ -78,7 +78,7 @@ words stay free for variables.
 |---|---|
 | `x = 5` | no declaring needed; whole numbers −32768…32767 by default |
 | `name$ = "text"` | text: names ending in `$` (up to 80 characters, or up to 255 with `text size 255`); no types to declare |
-| `const speed = 3` | fixed value |
+| `const speed = 3` | fixed value (giving it another value is an error) |
 | `dim map(40, 25)` | arrays (several on one line: `dim a(5), b(5)`) |
 | `data`, `read`, `restore [label]`, `data left` | value lists (numbers and texts) |
 | `increase x by 5`, `decrease x`, `swap a, b` | change variables or list places |
@@ -272,7 +272,8 @@ are ignored. See example 34 for a six-voice chord and a filter sweep.
 ### Time and memory
 | Command | Meaning |
 |---|---|
-| `wait 0.5 seconds`, `timer`, `reset timer` | timing |
+| `wait 0.5 seconds`, `timer`, `reset timer` | timing (`timer` counts 60 a second on PAL and NTSC) |
+| `frame rate` | 50 on PAL, 60 on NTSC |
 | `peek`, `poke`, `peekw`, `pokew` | raw memory (`w`: two bytes) |
 | `copy a to b length n`, `fill memory at a length n with v` | block moves |
 | `sys addr` | call machine code (bytes free: the editor's memory bar) |

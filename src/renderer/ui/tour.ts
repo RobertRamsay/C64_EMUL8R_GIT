@@ -6,8 +6,10 @@ import type { App } from '../app';
 import { btn, h } from './dom';
 
 /** The version NEWS is about. Change both together; a release with nothing to tell leaves them alone. */
-const NEWS_VERSION = '0.4.60';
+const NEWS_VERSION = '0.4.61';
 const NEWS: [string, string][] = [
+  ['Better answers in the BASIC reference', 'Many commands say more, and a new page, How it works inside, explains interrupts, PAL and NTSC, machine code and the disk.'],
+  ['PAL and NTSC', 'frame rate tells your program which one it runs on. timer and included tunes now keep the same time on both.'],
   ['Ultimate Space Harrier', 'Keep the game\u2019s D64, REU and BIN files in one folder and open the D64. C64EMUL8R recognises it, checks the files and sets up the machine for you. It needs a fast PC to run at full speed.'],
   ['Names on the toolbar', 'Every button now says what it does. You can switch the names off in Settings > Video.'],
   ['C64 keys', 'A new menu for keys a PC doesn\u2019t have, like RUN/STOP, RESTORE and C=. It shows which PC key each one is on, and a click presses it.'],

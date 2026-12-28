@@ -5,6 +5,7 @@
 
 import { CATALOGUE, CATEGORIES, type Category, type Entry } from '../../core/ubasic/catalogue';
 import { FROM_DIFFERENT, FROM_GROUPS, FROM_INTRO } from '../../core/ubasic/from-basic';
+import { INSIDE_GROUPS, INSIDE_INTRO } from '../../core/ubasic/inside';
 import { btn, h, toast } from './dom';
 import { makeMovable, type Box } from './movable';
 
@@ -33,9 +34,10 @@ async function savePdf(): Promise<void> {
   } catch (e) { toast(`Could not save the PDF: ${(e as Error).message ?? e}`, true, 5000); }
 }
 
-/** the page that isn't a list of commands */
+/** the pages that aren't lists of commands */
 export const FROM = 'Coming from C64 BASIC';
-type Page = Category | 'All' | typeof FROM;
+export const INSIDE = 'How it works inside';
+type Page = Category | 'All' | typeof FROM | typeof INSIDE;
 let lastCat: Page = 'All';
 let lastSearch = '';
 /** the topic last looked at */
@@ -47,7 +49,7 @@ export function openReference(actions: ReferenceActions, name?: string): void {
   closeOpen?.();
   const before = lastSel;
   const named = name ? CATALOGUE.find((e) => e.name.toLowerCase() === name.toLowerCase()) : undefined;
-  let cat: Page = name === FROM ? FROM : name ? 'All' : lastCat;
+  let cat: Page = name === FROM || name === INSIDE ? name : name ? 'All' : lastCat;
   let sel: Entry | undefined = named ?? before;
   const search = h('input', { type: 'search', class: 'ub-ref-search', placeholder: 'Search: a word, like "colour", "sprite", "sound" or "random"', spellcheck: 'false' }) as HTMLInputElement;
   search.value = name ? '' : lastSearch;
@@ -70,7 +72,7 @@ export function openReference(actions: ReferenceActions, name?: string): void {
 
   const drawNav = () => {
     nav.textContent = '';
-    for (const c of [FROM, 'All', ...CATEGORIES] as const) {
+    for (const c of [FROM, 'All', ...CATEGORIES, INSIDE] as const) {
       nav.append(h('button', { class: c === cat ? 'active' : '', onClick: () => { cat = c; lastCat = c; drawNav(); drawList(true); } }, c));
     }
   };
@@ -92,8 +94,16 @@ export function openReference(actions: ReferenceActions, name?: string): void {
     detail.scrollTop = 0;
   };
 
+  const drawInside = () => {
+    detail.textContent = '';
+    detail.append(h('h3', { class: 'ub-from-title' }, INSIDE), h('p', {}, INSIDE_INTRO),
+      ...INSIDE_GROUPS.flatMap((g) => [h('div', { class: 'ub-ref-exhead' }, g.title), h('ul', {}, ...g.points.map((t) => h('li', {}, t)))]));
+    detail.scrollTop = 0;
+  };
+
   const drawList = (pickFirst: boolean) => {
-    list.hidden = cat === FROM;
+    list.hidden = cat === FROM || cat === INSIDE;
+    if (cat === INSIDE) { shown = []; count.textContent = ''; drawInside(); return; }
     if (cat === FROM) { shown = []; count.textContent = ''; drawFrom(); return; }
     shown = matches();
     list.textContent = '';

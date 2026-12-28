@@ -196,7 +196,7 @@ interface Include {
   /** where it sits, when that's fixed (character sets, tunes) */
   fixed?: number;
   picture?: 'koala' | 'art';
-  tune?: { init: number; play: number; songs: number; name: string };
+  tune?: { init: number; play: number; songs: number; name: string; /** made for 60 frames a second */ ntsc: boolean };
   /** a sample: its rate, where it goes in the REU (bank 0) and its number (1 up) */
   sample?: { rate: number; reu: number; id: number };
 }
@@ -252,6 +252,8 @@ class Gen {
   /** included files at fixed addresses (tunes, character sets) */
   private blobs: { from: number; bytes: Uint8Array; what: string }[] = [];
   private usesTune = false;
+  /** timer: it has to count 60 a second when the frame interrupt runs the KERNAL's clock */
+  private usesTimer = false;
   /** included assembler files, the lines that include them, and the variables they use */
   private asmFiles?: AsmFiles;
   private asmLines: (Stmt & { k: 'includeFile' })[] = [];
@@ -372,11 +374,31 @@ class Gen {
         const zp = WORK_ZP;
         a.bss('rt_tuneon', 1);
         a.op('LDA', 'abs', 'rt_tuneon'); a.op('BEQ', 'rel', skip);
+        if ([...this.includes.values()].some((i) => i.tune && !i.tune.ntsc)) {
+          // a tune made for PAL on an NTSC C64: leave out every sixth frame, so it plays 50 times a second there too
+          const go = a.fresh();
+          a.bss('rt_tunepal', 1); a.bss('rt_tune6', 1);
+          a.op('LDA', 'abs', 0x02a6); a.op('BNE', 'rel', go);
+          a.op('LDA', 'abs', 'rt_tunepal'); a.op('BEQ', 'rel', go);
+          a.op('DEC', 'abs', 'rt_tune6'); a.op('BPL', 'rel', go);
+          a.op('LDA', 'imm', 5); a.op('STA', 'abs', 'rt_tune6'); a.op('BNE', 'rel', skip);
+          a.label(go);
+        }
         for (const z of zp) { a.op('LDA', 'zp', z); a.op('PHA'); }
         a.label('rt_tunecall'); a.op('JSR', 'abs', 0);
         for (const z of [...zp].reverse()) { a.op('PLA'); a.op('STA', 'zp', z); }
         a.label(skip);
         this.names.set('rt_tunecall', 'play the tune');
+      }
+      if (this.usesTimer) {
+        // the KERNAL's clock counts 60 a second, but on PAL this comes 50 times: one more every fifth frame
+        const done = a.fresh();
+        a.bss('rt_jif5', 1);
+        a.op('LDA', 'abs', 0x02a6); a.op('BEQ', 'rel', done);
+        a.op('DEC', 'abs', 'rt_jif5'); a.op('BPL', 'rel', done);
+        a.op('LDA', 'imm', 4); a.op('STA', 'abs', 'rt_jif5');
+        a.op('INC', 'zp', 0xa2); a.op('BNE', 'rel', done); a.op('INC', 'zp', 0xa1); a.op('BNE', 'rel', done); a.op('INC', 'zp', 0xa0);
+        a.label(done);
       }
       a.label('rt_irqjmp'); a.op('JMP', 'abs', 0xea31); // the address is replaced by the old vector
       this.names.set('rt_irq', 'frame interrupt');
@@ -660,7 +682,7 @@ class Gen {
           if (from < 0x0900 || (to > 0xa000 && from < 0xc000) || to > 0xd000) {
             this.err(`"${s.path}" loads at ${hex4(from)}-${hex4(to - 1)}: tunes must sit in $0900-$9FFF or $C000-$CFFF (not over the screen, the BASIC ROM or the chips)`, s);
           }
-          inc.tune = { init: sid.init || sid.load, play: sid.play, songs: sid.songs, name: sid.name };
+          inc.tune = { init: sid.init || sid.load, play: sid.play, songs: sid.songs, name: sid.name, ntsc: sid.ntsc };
           inc.fixed = from;
           inc.size = sid.data.length;
           this.blobs.push({ from, bytes: sid.data, what: `tune ${s.name}${sid.name ? ` (${sid.name})` : ''}` });
@@ -1721,6 +1743,12 @@ class Gen {
         this.jsr('sin');
         return;
       case '$dleft': this.jsr('dleft'); return;
+      case '$frate': { // the KERNAL's PAL flag, set when the C64 starts
+        const ntsc = a.fresh(), out = a.fresh();
+        a.op('LDA', 'abs', 0x02a6); a.op('BEQ', 'rel', ntsc); a.op('LDA', 'imm', 50); a.op('BNE', 'rel', out);
+        a.label(ntsc); a.op('LDA', 'imm', 60);
+        a.label(out); a.op('LDX', 'imm', 0); return;
+      }
       case '$derr': this.jsr('dstatus'); a.op('LDA', 'abs', 'rt_dcode'); a.op('LDX', 'imm', 0); return;
       case '$reusize': this.jsr('reusize'); return;
       case '$isult': this.jsr('isult'); return;
@@ -1799,7 +1827,7 @@ class Gen {
       case 'charcolour': case 'charcolor': this.toArgs(args); this.jsr('getcolour'); return;
       case 'point': this.toArgs(args); a.bss('rt_pmode', 1); a.op('LDA', 'imm', 2); a.op('STA', 'abs', 'rt_pmode'); this.jsr('plot'); return;
       case 'raster': a.op('LDA', 'abs', 0xd011); a.op('ROL', 'acc'); a.op('LDA', 'imm', 0); a.op('ROL', 'acc'); a.op('TAX'); a.op('LDA', 'abs', 0xd012); return;
-      case 'timer': a.op('PHP'); a.op('SEI'); a.op('LDA', 'zp', 0xa2); a.op('LDX', 'zp', 0xa1); a.op('PLP'); return;
+      case 'timer': this.usesTimer = true; a.op('PHP'); a.op('SEI'); a.op('LDA', 'zp', 0xa2); a.op('LDX', 'zp', 0xa1); a.op('PLP'); return;
       case 'random': // a + rnd(b - a + 1)
         {
           // the lower end is used twice: work it out once (it may be random itself)
@@ -2479,6 +2507,7 @@ class Gen {
         a.op('LDA', 'imm', t.play >> 8); a.op('STA', 'abs', { l: 'rt_tunecall', off: 2 });
         if (s.song) { this.ev(s.song); a.op('SEC'); a.op('SBC', 'imm', 1); } else a.op('LDA', 'imm', 0);
         a.op('JSR', 'abs', t.init);
+        if ([...this.includes.values()].some((i) => i.tune && !i.tune.ntsc)) { a.bss('rt_tunepal', 1); a.op('LDA', 'imm', t.ntsc ? 0 : 1); a.op('STA', 'abs', 'rt_tunepal'); }
         a.op('LDA', 'imm', 1); a.op('STA', 'abs', 'rt_tuneon');
         return;
       }
@@ -2676,6 +2705,7 @@ class Gen {
         a.op('LDA', 'abs', 0xd011); a.op('AND', 'imm', 0x77); if (c(0) === 25) a.op('ORA', 'imm', 8); a.op('STA', 'abs', 0xd011);
         return;
       case 'resetTimer':
+        this.usesTimer = true;
         a.op('PHP'); a.op('SEI'); a.op('LDA', 'imm', 0); a.op('STA', 'zp', 0xa0); a.op('STA', 'zp', 0xa1); a.op('STA', 'zp', 0xa2); a.op('PLP');
         return;
       case 'copy': case 'fillmem': this.toArgs(s.args); this.jsr(s.op); return;

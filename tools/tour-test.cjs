@@ -5,7 +5,7 @@ if (!process.versions.electron) {
   const { spawn } = require('node:child_process');
   // first run / update / already seen, at different window sizes and with the toolbar's names on or off
   const cases = [['new', '1280,680', null], ['new', '800,600', null], ['update', '1366,728', { ui: { debugger: true }, ub: { open: true } }],
-    ['new', '1280,680', { ui: { newsSeen: 'new', toolbarLabels: false } }], ['seen', '1600,850', { ui: { newsSeen: '0.4.60' } }]];
+    ['new', '1280,680', { ui: { newsSeen: 'new', toolbarLabels: false } }], ['seen', '1600,850', { ui: { newsSeen: '0.4.61' } }]];
   Promise.all(cases.map(([want, area, settings]) => new Promise((done) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tour-test-'));
     if (settings) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(settings));

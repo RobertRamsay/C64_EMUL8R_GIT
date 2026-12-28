@@ -115,7 +115,7 @@ end define
 // ------------------------------------------------------------- parts
 // Each part below is on its own. With no --part, this program starts itself once for each part,
 // several side by side, and shows what they say in order.
-const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC'];
+const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC', 'fixes and additions of 0.4.61'];
 const EX_PARTS = 14;
 const arg = process.argv.indexOf('--part') < 0 ? '' : process.argv[process.argv.indexOf('--part') + 1];
 const EX_PART = /^examples#\d+$/.test(arg) ? +arg.split('#')[1] : -1;
@@ -1838,7 +1838,7 @@ if (part('fixes after the review of 6d-6f')) {
       const t0 = c.ram[0xc000], n0 = c.ram[0xc001];
       frames(c, 50);
       const dt = (c.ram[0xc000] - t0) & 0xff, dn = (c.ram[0xc001] - n0) & 0xff;
-      check(`a raster procedure moving itself down ${step} a frame runs once a frame and the frame work goes on`, dt >= 48 && dt <= 52 && dn >= 48 && dn <= 52, `timer +${dt}, calls +${dn} in 50 frames`);
+      check(`a raster procedure moving itself down ${step} a frame runs once a frame and the frame work goes on`, dt >= 58 && dt <= 62 && dn >= 48 && dn <= 52, `timer +${dt}, calls +${dn} in 50 frames`);
     }
   });
 
@@ -1857,7 +1857,7 @@ if (part('fixes after the review of 6d-6f')) {
     const t0 = c.ram[0xc000], n0 = c.ram[0xc001];
     frames(c, 50);
     const dt = (c.ram[0xc000] - t0) & 0xff, dn = (c.ram[0xc001] - n0) & 0xff;
-    check('on raster again and again from the program loses no interrupts', dt >= 48 && dt <= 52 && dn >= 48 && dn <= 52, `timer +${dt}, calls +${dn} in 50 frames`);
+    check('on raster again and again from the program loses no interrupts', dt >= 58 && dt <= 62 && dn >= 48 && dn <= 52, `timer +${dt}, calls +${dn} in 50 frames`);
   });
 
   tryIt('a worked-out raster line past 255 is the bottom line', () => {
@@ -2280,6 +2280,47 @@ if (part('assembler files')) {
   frames(c, 120);
   const s = screen(c);
   for (const want of ['FROM A FILE/BASIC', 'T1500L1', '123', 'N1505A-16384', `SUM${(80200 << 16) >> 16}`]) check(`assembler files: ${want}`, s.includes(want), s);
+}
+
+if (part('fixes and additions of 0.4.61')) {
+  // a constant can't be given another value, whichever way it's tried
+  const no = /"lives" is a constant \(const lives = 3\), so it can't change/;
+  for (const line of ['lives = 4', 'increase lives', 'decrease lives by 2', 'for lives = 1 to 3\nnext', 'input lives', 'read lives\ndata 1', 'a = 1\nswap a, lives', 'procedure p(lives)\nend procedure']) {
+    compileError(`const can't change: ${line.split('\n').pop()}`, `const lives = 3\n${line}`, no);
+  }
+  compileError('a second const with another value', 'const lives = 3\nprint lives\nconst lives = 5', /already a constant with the value 3/, 3);
+  screenHas('const: the same value twice is fine, and it can be watched', 'const lives = 3\nconst lives = 3\nwatch lives\nprint "L"; lives', ['L3']);
+  // timer, tunes and frame rate on both video standards
+  const at = (src: string, video: 'PAL' | 'NTSC', secs: number, files?: Map<string, Uint8Array>) => {
+    const c = new C64();
+    c.applyConfig({ video }); c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    attachMedia(c, 'test.prg', compile(src, { files }).prg, true);
+    untilReady(c, 400);
+    const get = () => c.ram[0xa2] + 256 * c.ram[0xa1], t = get(), n = c.ram[0xc002];
+    frames(c, Math.round(secs * (video === 'PAL' ? 985248 / 19656 : 1022727 / 17095)));
+    return { ticks: get() - t, calls: (c.ram[0xc002] - n) & 0xff, c };
+  };
+  // a tune that counts how often it's played
+  const tune = (ntsc: boolean) => {
+    const d = new Uint8Array(0x7c + 10);
+    d.set([0x50, 0x53, 0x49, 0x44, 0, 2, 0, 0x7c, 0x10, 0, 0x10, 0, 0x10, 6, 0, 1, 0, 1]);
+    d[0x77] = ntsc ? 8 : 4;
+    d.set([0xa9, 0, 0x8d, 2, 0xc0, 0x60, 0xee, 2, 0xc0, 0x60], 0x7c);
+    return new Map([['t.sid', d]]);
+  };
+  const go = 'poke 49152, 1\nforever\nend forever', play = `include music "t.sid" as t\nplay music t\n${go}`;
+  for (const v of ['PAL', 'NTSC'] as const) {
+    for (const [what, src] of [['alone', ''], ['with sprites', 'sprite on(0)\n'], ['with sound', 'sound zap\n']]) {
+      const { ticks } = at(`${src}reset timer\n${go}`, v, 5);
+      check(`timer counts 60 a second on ${v}, ${what}`, Math.abs(ticks - 300) <= 3, `${ticks} in 5 seconds`);
+    }
+    const { calls } = at(play, v, 4, tune(false));
+    check(`a PAL tune plays 50 times a second on ${v}`, Math.abs(calls - 200) <= 2, `${calls} in 4 seconds`);
+    const { c } = at(`poke 49155, frame rate\n${go}`, v, 0.1);
+    check(`frame rate on ${v}`, c.ram[0xc003] === (v === 'PAL' ? 50 : 60), String(c.ram[0xc003]));
+  }
+  const { calls } = at(play, 'NTSC', 4, tune(true));
+  check('an NTSC tune plays every frame on NTSC', Math.abs(calls - 240) <= 2, `${calls} in 4 seconds`);
 }
 
 console.log(failures ? `${failures} test(s) failed in "${arg}"` : `ok: ${arg}`);

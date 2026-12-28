@@ -911,7 +911,11 @@ class Parser {
         this.p++;
         const n = this.name('a constant name');
         this.expectOp('=');
-        this.consts.set(n.v, this.constExpr('a constant value'));
+        const v = this.constExpr('a constant value');
+        const was = this.constSet.get(n.v);
+        if (was !== undefined && was !== v) throw new UBError(`"${n.v}" is already a constant with the value ${was}. Give this one another name, or leave out "const" on both for a value that changes`, n.line, n.col);
+        this.constSet.set(n.v, v);
+        this.consts.set(n.v, v);
         return null;
       }
       case 'shared': {
@@ -933,7 +937,8 @@ class Parser {
               if (w === 'function') this.err('"byref" is for procedures: a function gives its answer with "return"');
               this.p++;
             }
-            const pn = this.name('a parameter name').v;
+            const pt = this.name('a parameter name'), pn = pt.v;
+            this.notConst(pt);
             const def = this.acceptOp('=') ? this.expr() : undefined;
             if (def && byref) this.err('A "byref" parameter changes a variable of the caller, so it can\'t have a default value');
             if (!def && params.some((q) => q.def)) this.err('Parameters with a default value must come last');
@@ -1033,7 +1038,7 @@ class Parser {
     if (RESERVED.has(w) && !BUILTINS[w]) this.err(`"${w}" can't start a line`);
     // assignment, array assignment or procedure call
     const nameTok = this.name('a variable or procedure name');
-    if (this.isOp('=')) { this.p++; return { ...at, k: 'assign', target: { ...at, name: nameTok.v }, e: this.expr() }; }
+    if (this.isOp('=')) { this.notConst(nameTok); this.p++; return { ...at, k: 'assign', target: { ...at, name: nameTok.v }, e: this.expr() }; }
     if (this.isOp('(')) {
       // a(1) = 5  or  proc(1, 2)
       const save = this.p;
@@ -1051,9 +1056,17 @@ class Parser {
     return { ...at, k: 'call', name: nameTok.v, args };
   }
 
-  private target(): Target {
+  private target(reading = false): Target {
     const t = this.name('a variable name');
+    if (!reading) this.notConst(t);
     return { line: t.line, col: t.col, name: t.v };
+  }
+
+  /** the constants met so far, in program order */
+  private constSet = new Map<string, number>();
+  /** a name that's about to be given a value: not a constant's */
+  private notConst(t: Tok & { t: 'id' }): void {
+    if (this.consts.has(t.v)) throw new UBError(`"${t.v}" is a constant (const ${t.v} = ${this.consts.get(t.v)}), so it can't change. For a value that changes, leave out "const"`, t.line, t.col);
   }
 
   /** a variable or list element to put something in */
@@ -1187,7 +1200,7 @@ class Parser {
         this.p++;
         const targets: Target[] = [];
         do {
-          const t = this.target();
+          const t = this.target(true);
           if (this.isOp('(')) t.idx = this.argList();
           targets.push(t);
         } while (this.acceptOp(','));
@@ -1554,6 +1567,7 @@ class Parser {
       this.p += 2;
       return { ...at, k: 'call', name: '$pfire', args: [this.bracketed('a paddle number (1-4)')] };
     }
+    if (w === 'frame' && this.isId('rate', this.peek())) { this.p += 2; return { ...at, k: 'call', name: '$frate', args: [] }; }
     if (w === 'data' && this.isId('left', this.peek())) { this.p += 2; return { ...at, k: 'call', name: '$dleft', args: [] }; }
     if (w === 'joy') {
       this.p++;
