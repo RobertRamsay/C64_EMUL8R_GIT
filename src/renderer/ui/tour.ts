@@ -8,6 +8,7 @@ import { btn, h } from './dom';
 /** The version NEWS is about. Change both together; a release with nothing to tell leaves them alone. */
 const NEWS_VERSION = '0.4.63';
 const NEWS: [string, string][] = [
+  ['Hear about new versions', 'C64EMUL8R now looks for a new version when it starts, and tells you if there is one. You can switch that off in Settings > Machine.'],
   ['ROMs in different folders', 'Choosing VICE\u2019s C64 folder now finds the 1541 ROM beside it too. You can also pick each ROM file yourself in Settings > ROMs.'],
   ['Faster turbo', 'Programs that run at Ultimate turbo speeds need much less from your PC, because the time a program only spends waiting is skipped. The result is the same to the cycle.'],
   ['Better answers in the BASIC reference', 'Many commands say more, and a new page, How it works inside, explains interrupts, PAL and NTSC, machine code and the disk.'],
@@ -112,6 +113,7 @@ export function greet(app: App): void {
   ui.newsSeen = NEWS_VERSION;
   app.persist();
   const go = btn(fresh ? 'Take the tour' : 'See what\u2019s new', { cls: 'primary small', onClick: () => (fresh ? startTour(app) : showNews(app)) });
+  dismissGreeting(); // a note about a new version, while the ROMs were being found
   document.body.append(h('div', { class: 'tour-hello', role: 'status' },
     h('b', {}, fresh ? 'New here? Take a quick tour' : `Updated to ${NEWS_VERSION}`),
     h('span', {}, fresh ? 'One minute, and you can skip it. It\u2019s in the Help menu too.' : 'There are some new things to show you. They\u2019re in the Help menu too.'),

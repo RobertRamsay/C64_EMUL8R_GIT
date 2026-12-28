@@ -32,6 +32,7 @@ import { btn, dropdown, h, icon, installTooltips, menuItem, toast, clear, hex4 }
 import { choose } from './ui/ubAssets';
 import { openSettings } from './ui/settingsDialog';
 import { greet, showNews, startTour } from './ui/tour';
+import { checkForUpdate } from './ui/update';
 import { FROM } from './ui/ubReference';
 import { openUltimateSetup } from './ui/ultimateSetup';
 import { DebuggerUI } from './ui/debugger';
@@ -168,6 +169,7 @@ export class App {
     // not when a build tool or a double-clicked file started it: that program comes first
     this.mayGreet = !launch?.file;
     this.greetOnce();
+    if (!launch?.file) void checkForUpdate(this);
     if (screen.availWidth < 800 || screen.availHeight < 600) toast(`This screen has room for ${screen.availWidth} x ${screen.availHeight}; C64EMUL8R needs 800 x 600, so some parts may not fit. A lower display scale in the system settings gives it more room.`, true, 9000);
   }
 
@@ -552,6 +554,7 @@ export class App {
     dropdown(help, () => [
       menuItem('Quick tour', () => startTour(this), '', 'play'),
       menuItem('What\u2019s new', () => showNews(this)),
+      menuItem('Check for updates', () => void checkForUpdate(this, true)),
       h('hr'),
       menuItem('EMUL8R BASIC reference', () => { this.ubEditor.toggle(true); this.ubEditor.reference(); }, '', 'code'),
       menuItem('Coming from C64 BASIC', () => { this.ubEditor.toggle(true); this.ubEditor.reference(FROM); }),

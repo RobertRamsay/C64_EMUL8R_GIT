@@ -62,6 +62,9 @@ Exported `_run.bat` launchers always use VICE.
 
 `npm test` runs the headless smoke tests: boot, BASIC, PRG autostart, a mid-line sprite register change, the binary monitor protocol, fast-drive save/load/directory, and true-1541 load/save.
 
+### Updates
+When it starts, the app looks up the latest version number (`latest.json` in this repository) and says so if there is a newer one. Nothing about you is sent. Switch it off in *Settings → Machine*; *Help → Check for updates* looks right away.
+
 ### ROMs
 The Commodore ROMs are copyrighted, so they are **not** included. Don't commit them. When the app starts it looks for `basic`, `kernal`, `chargen` and `dos1541` in these places:
 - files picked one by one in *Settings → ROMs* (*Choose file…*)

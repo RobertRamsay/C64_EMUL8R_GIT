@@ -210,6 +210,8 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
       field('Debug start', checkbox(app.settings.ui.debugStart, 'Start PRGs by jumping to their code: no SYS or RUN is typed', (v) => { app.settings.ui.debugStart = v; app.persist(); }),
         'Autostart normally types RUN or SYS at the READY prompt, which writes to the screen at $0400 and leaves the cursor blinking there. Debug start loads the PRG and jumps straight in, so code or data at the screen survives. Also from the command line: -debugstart, or -entry $1000.'),
       field('Debug start address', startAddr(app), 'Hex address to jump to. Blank: the address in a BASIC SYS line, else the load address.'),
+      field('Updates', checkbox(app.settings.ui.updateCheck, 'Tell me when a new version is out', (v) => { app.settings.ui.updateCheck = v; app.persist(); }),
+        'Looks up the latest version number on GitHub when C64EMUL8R starts. Nothing about you or your programs is sent. Help > Check for updates looks right away.'),
       field('Binary monitor', checkbox(app.settings.ui.binaryMonitor, 'Accept VICE binary monitor connections on 127.0.0.1:6502', (v) => {
         app.settings.ui.binaryMonitor = v; app.persist(); if (v) void app.startBinaryMonitor();
       }), 'Lets IDE debuggers and tools written for the VICE -binarymonitor option drive C64EMUL8R. Turning it off takes effect after a restart. The -binarymonitor command-line option starts it too.'),
