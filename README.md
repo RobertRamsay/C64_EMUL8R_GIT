@@ -65,6 +65,8 @@ Exported `_run.bat` launchers always use VICE.
 ### Updates
 When it starts, the app looks up the latest version number (`latest.json` in this repository) and says so if there is a newer one. Nothing about you is sent. Switch it off in *Settings → Machine*; *Help → Check for updates* looks right away.
 
+The easiest way to stay up to date is the free [itch app](https://itch.io/app): install C64EMUL8R from there and it fetches new versions itself. It looks when it starts and every 30 minutes. On Windows, pick the zip rather than the setup version. Settings are kept either way.
+
 ### ROMs
 The Commodore ROMs are copyrighted, so they are **not** included. Don't commit them. When the app starts it looks for `basic`, `kernal`, `chargen` and `dos1541` in these places:
 - files picked one by one in *Settings → ROMs* (*Choose file…*)

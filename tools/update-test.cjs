@@ -42,7 +42,7 @@ async function test(name, want, own) {
   if (name === 'same' || name === 'older') check('asked: says it is the latest', await until(() => document.body.textContent.includes('You have the latest version, ' + own)) && !note());
   else if (name === 'offline' || name === 'nonsense') check('asked: says it could not check', await until(() => document.body.textContent.includes('Could not check for updates')) && !note());
   else {
-    check('asked: the note', await until(note) && document.querySelectorAll('.tour-hello').length === 1 && note().textContent.includes('9.10.0') && note().textContent.includes(own), note()?.textContent);
+    check('asked: the note', await until(note) && document.querySelectorAll('.tour-hello').length === 1 && note().textContent.includes('9.10.0') && note().textContent.includes(own) && note().textContent.includes('itch app'), note()?.textContent);
     const r = note().getBoundingClientRect();
     check('it fits', r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && [...note().querySelectorAll('button')].every((b) => b.getBoundingClientRect().right <= r.right), r);
     window.shot = true; await wait(name === 'newer' ? 600 : 0);

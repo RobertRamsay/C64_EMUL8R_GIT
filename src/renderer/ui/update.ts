@@ -41,7 +41,7 @@ export async function checkForUpdate(app: App, asked = false): Promise<void> {
   const close = () => card.remove();
   const card = h('div', { class: 'tour-hello update-note', role: 'status' },
     h('b', {}, `Version ${v} is out`),
-    h('span', {}, `You have ${__APP_VERSION__}. The download page opens in your browser.`),
+    h('span', {}, `You have ${__APP_VERSION__}. \u201cGet it\u201d opens the download page. Installed with the itch app? It updates C64EMUL8R for you.`),
     h('div', { class: 'row' },
       btn('Get it', { cls: 'primary small', onClick: () => { close(); window.host.openUrl(PAGE).catch(() => toast(`Could not open ${PAGE}`, true, 6000)); } }),
       btn('Later', { cls: 'small', title: 'Tell me again next time', onClick: close }),
