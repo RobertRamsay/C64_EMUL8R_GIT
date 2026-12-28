@@ -37,13 +37,13 @@ export function thumbEl(app: App, kind: AssetKind, name: string, data: Uint8Arra
 }
 
 /** A window with a question and its answers; resolves to the answer's id, or '' when closed. */
-export function choose(title: string, text: string, answers: [id: string, label: string][]): Promise<string> {
+export function choose(title: string, text: string | HTMLElement, answers: [id: string, label: string][]): Promise<string> {
   return new Promise((resolve) => {
     const close = (v: string) => { back.remove(); resolve(v); };
     const cancel = btn('Cancel', { onClick: () => close('') });
     const back = h('div', { class: 'modal-back' }, h('div', { class: 'modal notice' },
       h('div', { class: 'modal-head' }, h('h2', {}, title), btn('', { icon: 'close', cls: 'icon small', title: 'Close', onClick: () => close('') })),
-      h('div', { class: 'modal-page' }, h('p', {}, text)),
+      h('div', { class: 'modal-page' }, typeof text === 'string' ? h('p', {}, text) : text),
       h('div', { class: 'modal-foot' }, cancel, ...answers.map(([id, label], i) => btn(label, { cls: i === answers.length - 1 ? 'primary' : '', onClick: () => close(id) })))));
     back.addEventListener('close', () => close(''));
     document.body.append(back);

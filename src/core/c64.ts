@@ -53,10 +53,10 @@ export type TurboControl = 'manual' | 'registers' | 'enableBit';
 export const TURBO_INDEX_MHZ = [1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48, 64];
 
 /**
- * CPU cycles per phi2 cycle for a turbo speed. The Ultimate's "64 MHz" measures
- * 63 CPU cycles per phi2 on a C64 Ultimate / U64 Elite-II; the other speeds run as labelled.
+ * CPU cycles per phi2 on a C64 Ultimate / U64 Elite-II. 64 MHz gives 63 (measured);
+ * 48 MHz gives 47 (from software that checks it on the real machine, not measured here).
  */
-export function turboCyclesPerPhi2(mhz: number): number { return mhz === 64 ? 63 : mhz; }
+export function turboCyclesPerPhi2(mhz: number): number { return mhz === 48 || mhz === 64 ? mhz - 1 : mhz; }
 
 export const DEFAULT_CONFIG: MachineConfig = {
   video: 'PAL', sidModel: '6581', sid2Address: 0, sid2Model: '8580', reuSize: 0, turbo: 1, badlines: false, turboControl: 'manual',

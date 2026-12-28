@@ -30,6 +30,7 @@ import { mergePads } from '../src/renderer/nativePads';
 import { isMovedOnly, findActors } from '../src/core/framediff';
 import { codeOverlap, immediateSource, parseColour, resolveField, rowsToSprite, spriteRows } from '../src/core/inspect';
 import { MemoryUciFs, parseUltimateCfg } from '../src/core/uci';
+import { harrierFiles, harrierLauncher } from '../src/core/harrier';
 
 const candidates = [
   process.env.C64_ROMS,
@@ -469,6 +470,8 @@ function check(name: string, ok: boolean, detail = ''): void {
     return c.ram[0xc000];
   };
   const t64 = ticks(64), t32 = ticks(32);
+  const t48 = ticks(48);
+  check('turbo 48 MHz runs 47x with CIA bus waits', t48 >= 133 && t48 <= 135, `48 MHz ${t48} ticks`);
   check('turbo 64 MHz runs 63x with CIA bus waits', t64 >= 99 && t64 <= 101 && t32 > 190 && t32 < 200, `64 MHz ${t64} ticks, 32 MHz ${t32}`);
 }
 
@@ -1276,6 +1279,31 @@ async function testTextMonitor(): Promise<void> {
   check('native joysticks merge into the gamepad list without duplicates', ok && ids, JSON.stringify(merged.map((p) => p?.id)));
 }
 
+async function testHarrier(): Promise<void> {
+  const signature = '/USB0/Ultimate-Space-Harrier\0MOS48_TITLE1.REU\0SH_ASSETS.BIN';
+  check('Harrier recognises both launchers by content only',
+    harrierLauncher(Buffer.from(signature)) === 'direct' &&
+    harrierLauncher(Buffer.from(signature + '\0Space Harrier DeskTop')) === 'desktop' &&
+    harrierLauncher(Buffer.from('SPACE HARRIER\0SH_ASSETS.BIN')) === null);
+  const source = new MemoryUciFs();
+  const reu = new Uint8Array(16777216), bin = new Uint8Array(64);
+  bin.set(Buffer.from('SHPACK03'));
+  bin[40] = 52; bin[48] = 12;
+  source.addFile('/mos48_title1.REU', reu);
+  const missing = await harrierFiles(source);
+  check('Harrier names the missing companion', typeof missing === 'string' && missing.includes('SH_ASSETS.BIN') && !missing.includes('MOS48'));
+  source.addFile('/sh_assets.bin', bin);
+  check('Harrier rejects mixed builds', typeof await harrierFiles(source) === 'string');
+  reu.set(bin.subarray(0, 25), 0xc6000);
+  source.addFile('/private.txt', new Uint8Array(1));
+  const mounted = await harrierFiles(source);
+  check('Harrier maps loose files without exposing the host folder',
+    mounted instanceof MemoryUciFs && (await mounted.loadFile('/USB0/Ultimate-Space-Harrier/SH_ASSETS.BIN'))?.data === bin &&
+    !await mounted.loadFile('/private.txt') && await harrierFiles(mounted) instanceof MemoryUciFs);
+  bin[48]++;
+  check('Harrier rejects a truncated title', typeof await harrierFiles(source) === 'string');
+}
+
 async function testUciDos(): Promise<void> {
   const c = machine(false);
   c.applyConfig({ reuSize: 512, uci: true });
@@ -1325,7 +1353,8 @@ async function testUciDos(): Promise<void> {
   check('UCI DOS: CD sub + OPEN_FILE + LOAD_REU',
     call([1, 0x11, ...str('sub')])[0].stat === '00,OK' &&
     call([1, 0x02, 0x01, ...str('data.u64')])[0].stat === '00,OK' &&
-    call([1, 0x21, 0x00, 0x01, 0, 0, 100, 0, 0, 0])[0].stat === '00,OK' &&
+    call([1, 0x21, 0x00, 0x01, 0, 0, 100, 0, 0, 0]).some(p =>
+      p.stat === '00,OK' && String.fromCharCode(...p.resp) === '$    64 BYTES LOADED TO REU $   100') &&
     c.reu!.ram[0x100] === payload[0] && c.reu!.ram[0x100 + 99] === payload[99]);
 
   // Seek back to 0 and READ_DATA 700 bytes -> 2 packets (512 + 188)
@@ -1369,6 +1398,9 @@ async function testUciDos(): Promise<void> {
   check('parseUltimateCfg parses Ultimate 64 .cfg settings',
     cfg.machine.reuSize === 16384 && cfg.machine.uci === true && cfg.machine.ultimateAudio === true &&
     cfg.machine.turboControl === 'registers' && cfg.machine.video === 'PAL' && cfg.mousePort === 1);
+  const timing = parseUltimateCfg('CPU Speed=48 MHz\nBadline Timing=Disabled\nTrue Drive Emulation=Disabled');
+  check('session config can disable badline timing and use the virtual drive',
+    timing.machine.turbo === 48 && timing.machine.badlines === false && timing.machine.trueDrive === false);
 }
 
 {
@@ -1383,7 +1415,7 @@ async function testUciDos(): Promise<void> {
   check('disassembly finds where earlier instructions start', wrong === 0, `${wrong} wrong`);
 }
 
-testTextMonitor().then(testUciDos).then(() => {
+testTextMonitor().then(testUciDos).then(testHarrier).then(() => {
   if (process.argv.includes('--dump')) writeFileSync('screen.txt', '');
   console.log(failures ? `${failures} test(s) failed` : 'all tests passed');
   process.exit(failures ? 1 : 0);

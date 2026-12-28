@@ -196,7 +196,7 @@ function again(app: App, el: HTMLElement, page: Page): () => void {
 const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)> = {
   machine(app, el) {
     const m = app.settings.machine;
-    const reconfig = (hard = false) => { app.persist(); app.c64.applyConfig({ ...m }); app.c64.updateTraps(); app.applyVideoSettings(); if (hard) app.c64.hardReset(); app.updateStatus(); };
+    const reconfig = (hard = false) => { app.persist(); app.c64.applyConfig(app.sessionMachine()); app.c64.updateTraps(); app.applyVideoSettings(); if (hard) app.c64.hardReset(); app.updateStatus(); };
     el.append(
       h('div', { class: 'page-title' }, 'Machine'),
       field('Video standard', select(m.video, [['PAL', 'PAL (6569, 50 Hz, Europe)'], ['NTSC', 'NTSC (6567R8, 60 Hz, USA)']], (v) => { m.video = v; reconfig(true); }), 'Changing the standard performs a hard reset.'),
@@ -417,7 +417,7 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
 
   ultimate(app, el) {
     const m = app.settings.machine;
-    const reconfig = () => { app.persist(); app.c64.applyConfig({ ...m }); app.updateStatus(); };
+    const reconfig = () => { app.persist(); app.c64.applyConfig(app.sessionMachine()); app.updateStatus(); };
     el.append(
       h('div', { class: 'page-title' }, 'C64 Ultimate / Ultimate-II+ features'),
       field('RAM Expansion Unit', select(m.reuSize, REU_SIZES.map((s) => [s, s === 0 ? 'Off' : s >= 1024 ? `${s / 1024} MB` : `${s} KB`] as [number, string]), (v) => { m.reuSize = v; reconfig(); }), '1700/1764/1750 compatible REU at $DF00 with DMA transfers, up to 16 MB like the Ultimate.'),

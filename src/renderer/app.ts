@@ -12,6 +12,7 @@ import { engineInfo, slowExplanation, type EngineInfo } from './perf';
 import { c64uSend, C64uError } from './c64u';
 import { attachMedia, detectMedia, loadReuImage, parseSid, reuCompanion, siblingReu, startSid, SidInfo, MEDIA_EXTENSIONS } from '../core/loaders';
 import { D64 } from '../core/d64';
+import { harrierConfig, harrierFiles, harrierLauncher } from '../core/harrier';
 import { crc32 } from '../core/sevenzip';
 import { archiveDir, filterMediaFiles, findArchiveCfg, isArchive, planArchive, shortName, unpackArchiveAll, type ArchiveFile } from '../core/archive';
 import { MemoryUciFs, normUciPath, parseUltimateCfg, type UltimateCfgOverride } from '../core/uci';
@@ -265,7 +266,8 @@ export class App {
   // ------------------------------------------------------------ settings
   applySettings(): void {
     const s = this.settings;
-    this.c64.applyConfig({ ...s.machine });
+    // Changing joystick or video preferences must not remove a running game's REU.
+    this.c64.applyConfig(this.sessionMachine());
     this.c64.updateTraps();
     this.applyVideoSettings();
     this.audio.setVolume(s.audio.volume / 100, !s.audio.enabled);
@@ -1052,10 +1054,22 @@ export class App {
     if (addr) toast(`Second SID switched on at $${hex4(addr)} for this program`, false, 4000);
   }
   private sessionCfg: UltimateCfgOverride | null = null;
+  /** the user's own machine settings when sessionCfg came in */
+  private sessionBase: Partial<Settings['machine']> = {};
+
+  /** The user's machine with the running program's settings over it. What the user has changed since wins. */
+  sessionMachine(): Settings['machine'] {
+    const own = this.settings.machine;
+    const cfg = Object.entries(this.sessionCfg?.machine ?? {})
+      .filter(([k]) => own[k as keyof typeof own] === this.sessionBase[k as keyof typeof own]);
+    return { ...own, ...Object.fromEntries(cfg) };
+  }
+
 
   private applySessionCfg(cfg: UltimateCfgOverride | null): void {
     const had = this.sessionCfg;
     this.sessionCfg = cfg;
+    this.sessionBase = { ...this.settings.machine };
     this.input.mousePortOverride = cfg?.mousePort ?? 0;
     // no .cfg now or before: leave the machine as it is (an REU image loaded for this program stays in)
     if (!cfg && !had) return;
@@ -1106,6 +1120,28 @@ export class App {
     this.c64.uci.setFs(this.createHostUciFs(f.dir, f.sep));
   }
 
+  /** Check before resetting the machine. A retry gets a fresh directory listing. */
+  private async prepareHarrier(path?: string, archiveFs?: MemoryUciFs): Promise<MemoryUciFs | null> {
+    const dir = !archiveFs && path ? await window.host.dirname(path) : null;
+    for (;;) {
+      const source = archiveFs ?? (dir ? this.createHostUciFs(dir, path!.includes('\\') ? '\\' : '/') : new MemoryUciFs());
+      const result = await harrierFiles(source);
+      if (typeof result !== 'string') return result;
+      const help = h('div', {}, h('p', {}, h('strong', {}, result)),
+        h('p', {}, 'Keep ', h('code', {}, 'MOS48_TITLE1.reu'), ' and ', h('code', {}, 'SH_ASSETS.BIN'),
+          ' from the same release in the folder with your D64.'),
+        dir ? h('p', {}, h('code', { style: 'overflow-wrap:anywhere' }, dir))
+          : h('p', {}, 'Extract the files first, then open the D64 from that folder.'));
+      const action = await choose('Ultimate Space Harrier setup', help,
+        dir ? [['files', 'View release'], ['retry', 'Check again']] : [['files', 'View release']]);
+      if (!action) return null;
+      if (action === 'files') {
+        await window.host.openUrl('https://beyond64.org/release/db-145#files');
+        if (!dir) return null;
+      }
+    }
+  }
+
   async attach(name: string, data: Uint8Array, autostart: boolean, path?: string, fromArchive?: ArchiveSource, ubSid2?: number, run?: ProgramRun): Promise<void> {
     if (!this.c64.hasRoms) { toast('Load ROMs first', true); return; }
     if (isArchive(data)) { await this.attachArchive(name, data, autostart, path); return; }
@@ -1116,9 +1152,12 @@ export class App {
       toast(`${name} is an Ultimate support file — open or drop the .prg or .zip instead`, true, 4500);
       return;
     }
-    // a program starting (or a snapshot): the last EMUL8R BASIC program's breakpoints and debug print go
-    if (autostart || detectMedia(name, data) === 'snapshot') this.ubEditor?.dropDebug();
     try {
+      const kind = detectMedia(name, data);
+      const launcher = autostart && kind === 'd64' && harrierLauncher(data);
+      const gameFs = launcher ? await this.prepareHarrier(path, fromArchive?.gameFs) : null;
+      if (launcher && !gameFs) return;
+      if (autostart || kind === 'snapshot') this.ubEditor?.dropDebug();
       if (path) {
         window.host.dirname(path).then((d: string) => { this.settings.ui.lastDir = d; });
         const r = this.settings.ui.recent.filter((p) => p !== path);
@@ -1126,7 +1165,6 @@ export class App {
         this.settings.ui.recent = r.slice(0, 12);
         this.persist();
       }
-      const kind = detectMedia(name, data);
       if (kind === 'snapshot') { this.loadStateObj(deserializeState(data)); void this.loadMediaSymbols(path); toast('Snapshot loaded'); return; }
       if (kind === 'sid') { this.programMachine(); this.programSid2(); this.playSid(data, name); void this.loadMediaSymbols(path); if (autostart) this.sendable = { name, data, path }; return; }
       // an REU image fills the REU (a session override, like -reuimage); opened to start,
@@ -1138,7 +1176,12 @@ export class App {
         else toast(`${desc} loaded. Now start the program that uses it.`, false, 4000);
         return;
       }
-      if (!fromArchive) await this.prepareFolderSession(name, path);
+      if (gameFs) {
+        this.setReuImage(null);
+        this.applySessionCfg(launcher === 'desktop' ? { ...harrierConfig, mousePort: 1 } : harrierConfig);
+        this.c64.uci.setFs(gameFs);
+        this.archive = fromArchive ?? null;
+      } else if (!fromArchive) await this.prepareFolderSession(name, path);
       if (autostart) { this.programMachine(run?.machine); this.programSid2(ubSid2 ?? (run?.machine?.sid2Address || undefined)); }
       // autostarting other media removes a cartridge that would take over on reset
       if (autostart && kind !== 'crt' && kind !== 'bin' && this.c64.cart) {
@@ -1158,7 +1201,7 @@ export class App {
       const desc = attachMedia(this.c64, name, data, autostart, direct);
       if (saved) this.useCartSave(saved);
       // a program started with an REU image of the same name next to it gets that image loaded
-      if (autostart && path && kind !== 'bin' && !this.skipSiblingReu) void this.loadSiblingReu(name, path);
+      if (autostart && path && kind !== 'bin' && !gameFs && !this.skipSiblingReu) void this.loadSiblingReu(name, path);
       this.skipSiblingReu = false;
       void this.loadMediaSymbols(path);
       if (autostart) {
@@ -1171,7 +1214,15 @@ export class App {
       this.updatePauseUi();
       this.updateStatus();
       const debugStart = direct !== undefined && (kind === 'prg' || kind === 't64');
-      toast((autostart ? (debugStart ? `Debug start (${direct === 'auto' ? 'auto' : '$' + hex4(direct)}, nothing typed) ` : 'Autostarting ') : 'Attached ') + desc);
+      if (launcher) {
+        const start = launcher === 'desktop' ? 'Click the screen to capture the mouse, then double-click Space Harrier. Esc releases the mouse.' : 'Press Return on Start Title.';
+        const input = this.settings.input;
+        const keyset = input.ports[2].find(d => d === 'keysetA' || d === 'keysetB');
+        const keys = keyset && !this.input.keysetsOff ? input.keysets[keyset === 'keysetA' ? 'A' : 'B'] : null;
+        const controls = keys ? `Press ${keyLabel(keys.fire)} to start and fire. Move with ${[keys.up, keys.down, keys.left, keys.right].map(keyLabel).join(' ')}.`
+          : input.ports[2].length ? `Use Fire on port 2 (${this.portLabel(2)}).` : 'Choose a joystick for port 2 in Input setup.';
+        toast(`Space Harrier files found. ${start} ${controls}`, false, 9000);
+      } else toast((autostart ? (debugStart ? `Debug start (${direct === 'auto' ? 'auto' : '$' + hex4(direct)}, nothing typed) ` : 'Autostarting ') : 'Attached ') + desc);
       window.host.setTitle(`C64EMUL8R — ${name}`);
       document.getElementById('screen-wrap')!.focus();
       if (kind === 'crt' && this.c64.cart && !this.c64.cart.supported) toast(`${name} is a ${this.c64.cart.typeName} cartridge, a type C64EMUL8R doesn't emulate yet: it probably won't run properly`, true, 8000);
@@ -1206,8 +1257,9 @@ export class App {
       name, disks: plan.disks,
       savedPath: (disk) => (dir && /\.d64$/i.test(disk) ? `${dir}${sep}${stem}${multi ? ' - ' + disk.replace(/\.d64$/i, '') : ''} (saved).d64` : undefined),
     };
-    const cfgFile = findArchiveCfg(allFiles, plan.main.name);
-    this.applySessionCfg(cfgFile ? parseUltimateCfg(new TextDecoder().decode(cfgFile.data)) : null);
+    const main = shortName(plan.main.name);
+    const isDisk = plan.kind === 'd64' || plan.kind === 'g64';
+    const mainData = isDisk ? await this.archiveDiskData(src, plan.main) : plan.main.data;
     const savePrefix = dir ? `${dir}${sep}${stem} - ` : null;
     const uciFs = new MemoryUciFs(savePrefix ? {
       writeFile: async (uciPath, fileData) => {
@@ -1218,6 +1270,14 @@ export class App {
     for (const f of allFiles) uciFs.addFile('/' + f.name, f.data);
     const home = normUciPath('/', archiveDir(plan.main.name));
     uciFs.homeDir = home;
+    if (autostart && plan.kind === 'd64' && harrierLauncher(mainData)) {
+      // Let the launcher load its own REU after checking the pair.
+      src.gameFs = uciFs;
+      await this.attach(main, mainData, true, path, src);
+      return;
+    }
+    const cfgFile = findArchiveCfg(allFiles, plan.main.name);
+    this.applySessionCfg(cfgFile ? parseUltimateCfg(new TextDecoder().decode(cfgFile.data)) : null);
     if (dir) {
       try {
         const list: { name: string; isDir: boolean }[] = await window.host.listDir(dir);
@@ -1240,9 +1300,7 @@ export class App {
       } catch (e) { toast('Cannot load REU image: ' + (e as Error).message, true); }
     }
     this.archive = src;
-    const main = shortName(plan.main.name);
-    const isDisk = plan.kind === 'd64' || plan.kind === 'g64';
-    await this.attach(main, isDisk ? await this.archiveDiskData(src, plan.main) : plan.main.data, autostart, path, src);
+    await this.attach(main, mainData, autostart, path, src);
     if (this.archive === src && files.length > 1) {
       const others = plan.disks.length > 1 ? `, ${plan.disks.length} disks (swap them from the Open menu)` : '';
       this.debugger.log(`${name}: started ${main}${others}. In it: ${files.map((f) => shortName(f.name)).join(', ')}`);
@@ -1684,6 +1742,10 @@ export class App {
   /** CPU speed in MHz (the Ultimate turbo setting): applied now and kept. */
   setTurbo(mhz: number): void {
     this.settings.machine.turbo = mhz;
+    if (this.sessionCfg) {
+      const { turbo: _, ...machine } = this.sessionCfg.machine;
+      this.sessionCfg = { ...this.sessionCfg, machine };
+    }
     this.c64.applyConfig({ turbo: mhz });
     this.persist();
     this.updateStatus();
@@ -2588,6 +2650,7 @@ export { MEDIA_EXTENSIONS };
 
 /** where media came from when it was in a .zip / .7z */
 interface ArchiveSource {
+  gameFs?: MemoryUciFs;
   /** the archive's file name */
   name: string;
   /** its disk images, disk 1 first */

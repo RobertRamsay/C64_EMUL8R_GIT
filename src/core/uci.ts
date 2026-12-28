@@ -247,7 +247,7 @@ interface UciPacket {
 }
 
 export interface UltimateCfgOverride {
-  machine: Partial<Pick<MachineConfig, 'reuSize' | 'uci' | 'ultimateAudio' | 'turboControl' | 'turbo' | 'video'>>;
+  machine: Partial<Pick<MachineConfig, 'reuSize' | 'uci' | 'ultimateAudio' | 'turboControl' | 'turbo' | 'video' | 'badlines' | 'trueDrive'>>;
   mousePort?: 1 | 2;
 }
 
@@ -275,7 +275,11 @@ export function parseUltimateCfg(text: string): UltimateCfgOverride {
       if (kb) reuSizeKB = kb;
     } else if (key === 'command interface') machine.uci = vlow === 'enabled' || vlow === 'on' || vlow === 'true';
     else if (key.startsWith('map ultimate audio')) machine.ultimateAudio = vlow === 'enabled' || vlow === 'on' || vlow === 'true';
-    else if (key === 'turbo control') {
+    else if (key === 'badline timing' || key === 'true drive emulation') {
+      const option = key === 'badline timing' ? 'badlines' : 'trueDrive';
+      if (['enabled', 'on', 'true'].includes(vlow)) machine[option] = true;
+      if (['disabled', 'off', 'false'].includes(vlow)) machine[option] = false;
+    } else if (key === 'turbo control') {
       if (vlow.includes('turbo registers')) machine.turboControl = 'registers';
       else if (vlow.includes('enable bit') || vlow.includes('c128')) machine.turboControl = 'enableBit';
       else if (vlow === 'manual' || vlow === 'off' || vlow === 'disabled') machine.turboControl = 'manual';
@@ -601,7 +605,9 @@ export class UltimateCommandInterface {
         for (let i = 0; i < count; i++) reu.ram[(reuAddr + i) & mask] = f.data[f.pos + i];
         reu.markAllDirty();
         f.pos += count;
-        this.finish([], '00,OK');
+        // Ultimate DOS returns a text receipt. Some loaders verify it before continuing.
+        const hex = (n: number) => n.toString(16).padStart(6, ' ');
+        this.finish(enc('$' + hex(count) + ' BYTES LOADED TO REU $' + hex(reuAddr & 0xffffff)), '00,OK');
         return;
       }
       case 0x22: { // DOS_CMD_SAVE_REU(u32 reuAddr, u32 len)
