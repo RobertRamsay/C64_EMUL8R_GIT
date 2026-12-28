@@ -64,7 +64,8 @@ Exported `_run.bat` launchers always use VICE.
 
 ### ROMs
 The Commodore ROMs are copyrighted, so they are **not** included. Don't commit them. When the app starts it looks for `basic`, `kernal`, `chargen` and `dos1541` in these places:
-- the folder chosen in *Settings → ROMs*
+- files picked one by one in *Settings → ROMs* (*Choose file…*)
+- the folder chosen in *Settings → ROMs*: the VICE folder, or its `C64` or `DRIVES` folder
 - folders passed with `-directory` (VICE's option; `;`-separated on Windows, `:` on macOS)
 - the app data folder `roms/`
 - any VICE installation: under Program Files on Windows; in `/Applications`, `~/Applications`, Desktop or Downloads on macOS, including inside `.app` bundles and the C64 Dev Machine app (VICE keeps them in `C64/` and `DRIVES/`)

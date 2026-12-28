@@ -5,7 +5,7 @@ import type { App } from '../app';
 import type { TurboControl } from '../../core/c64';
 import { ALL_C64_KEYS, C64Key } from '../../core/keyboard';
 import { DEVICE_NAMES } from '../input';
-import { JOY_DIRS, JoyDir, REU_SIZES, SID2_ADDRESSES, TURBO_SPEEDS, keyLabel } from '../settings';
+import { JOY_DIRS, JoyDir, REU_SIZES, ROM_SIZES, RomKind, SID2_ADDRESSES, TURBO_SPEEDS, keyLabel } from '../settings';
 import { openUltimateSetup } from './ultimateSetup';
 import { btn, clear, h, hex4, toast } from './dom';
 import { makeMovable } from './movable';
@@ -403,15 +403,21 @@ const renderers: Record<Page, (app: App, el: HTMLElement) => void | (() => void)
 
   roms(app, el) {
     const list = h('table', { class: 'kv' });
-    list.append(h('tr', {}, h('th', {}, 'ROM'), h('th', {}, 'File')));
-    for (const k of ['basic', 'kernal', 'chargen', 'dos1541']) list.append(h('tr', {}, h('td', {}, k), h('td', {}, app.romPaths[k] ?? '— not found —')));
+    list.append(h('tr', {}, h('th', {}, 'ROM'), h('th', {}, 'File'), h('th', {})));
+    const redraw = () => { clear(el); renderers.roms(app, el); };
+    for (const k of Object.keys(ROM_SIZES) as RomKind[]) {
+      const path = app.romPaths[k];
+      list.append(h('tr', {}, h('td', {}, k), h('td', { class: 'rom-path', title: path ?? '' }, path ?? '— not found —'), h('td', { class: 'rom-pick' },
+        app.settings.romFiles[k] ? btn('Find it for me', { cls: 'small', title: 'Forget the file you picked and look in the folders again', onClick: async () => { app.settings.romFiles[k] = ''; app.persist(); await app.loadRoms(); redraw(); } }) : '',
+        btn('Choose file…', { cls: 'small', title: `Pick the ${k} ROM yourself, from any folder`, onClick: async () => { await app.chooseRomFile(k); redraw(); } }))));
+    }
     el.append(
       h('div', { class: 'page-title' }, 'ROM images'),
-      h('p', { class: 'muted' }, 'ROMs are looked up in the chosen folder, the app data folder and any VICE installation. They are never copied into the repository.'),
+      h('p', { class: 'muted' }, 'Choose your VICE folder and all four are found in it. If yours are in different places, pick each one with Choose file. C64EMUL8R also looks in its app data folder and in any VICE it can find.'),
       list,
       h('div', { class: 'row', style: 'margin-top:10px' },
-        btn('Choose ROM folder…', { icon: 'open', onClick: async () => { await app.chooseRomDir(); clear(el); renderers.roms(app, el); } }),
-        btn('Re-scan', { icon: 'reset', onClick: async () => { await app.loadRoms(); clear(el); renderers.roms(app, el); toast('ROMs re-scanned'); } })),
+        btn('Choose ROM folder…', { icon: 'open', onClick: async () => { await app.chooseRomDir(); redraw(); } }),
+        btn('Re-scan', { icon: 'reset', onClick: async () => { await app.loadRoms(); redraw(); toast('ROMs re-scanned'); } })),
     );
   },
 

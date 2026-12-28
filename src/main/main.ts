@@ -197,6 +197,8 @@ function viceDirs(): string[] {
 async function findRomsIn(dir: string): Promise<Record<string, string>> {
   const found: Record<string, string> = {};
   const search = [dir, join(dir, 'C64'), join(dir, 'DRIVES'), join(dir, 'roms'), join(dir, 'ROM')];
+  // VICE's own C64 or DRIVES folder was chosen: the other ROMs are in the one beside it
+  if (/^(c64|drives)$/i.test(basename(dir))) search.push(join(dirname(dir), 'C64'), join(dirname(dir), 'DRIVES'));
   for (const d of search) {
     let entries: string[] = [];
     try { entries = readdirSync(d); } catch { continue; }

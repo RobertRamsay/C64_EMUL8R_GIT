@@ -6,8 +6,9 @@ import type { App } from '../app';
 import { btn, h } from './dom';
 
 /** The version NEWS is about. Change both together; a release with nothing to tell leaves them alone. */
-const NEWS_VERSION = '0.4.62';
+const NEWS_VERSION = '0.4.63';
 const NEWS: [string, string][] = [
+  ['ROMs in different folders', 'Choosing VICE\u2019s C64 folder now finds the 1541 ROM beside it too. You can also pick each ROM file yourself in Settings > ROMs.'],
   ['Faster turbo', 'Programs that run at Ultimate turbo speeds need much less from your PC, because the time a program only spends waiting is skipped. The result is the same to the cycle.'],
   ['Better answers in the BASIC reference', 'Many commands say more, and a new page, How it works inside, explains interrupts, PAL and NTSC, machine code and the disk.'],
   ['PAL and NTSC', 'frame rate tells your program which one it runs on. timer and included tunes now keep the same time on both.'],

@@ -27,7 +27,7 @@ import { Video } from './video';
 import { crtParamsOf } from './crt';
 import { AudioFx } from '../core/audiofx';
 import { C64_KEYS, InputManager, DEVICE_NAMES } from './input';
-import { Settings, flushSettings, keyLabel, loadSettings, saveSettings, REU_SIZES, TURBO_SPEEDS } from './settings';
+import { ROM_SIZES, RomKind, Settings, flushSettings, keyLabel, loadSettings, saveSettings, REU_SIZES, TURBO_SPEEDS } from './settings';
 import { btn, dropdown, h, icon, installTooltips, menuItem, toast, clear, hex4 } from './ui/dom';
 import { choose } from './ui/ubAssets';
 import { openSettings } from './ui/settingsDialog';
@@ -212,6 +212,15 @@ export class App {
   // --------------------------------------------------------------- ROMs
   async loadRoms(dir?: string): Promise<boolean> {
     const r = await window.host.findRoms(dir ?? (this.settings.romDir || undefined));
+    for (const k of Object.keys(ROM_SIZES) as RomKind[]) {
+      const p = this.settings.romFiles[k];
+      if (!p) continue;
+      // a picked file that has gone or changed: use the one found in the folders, if any
+      try {
+        const data: Uint8Array = await window.host.readFile(p);
+        if (ROM_SIZES[k].includes(data.length)) { r.paths[k] = p; r.data[k] = data; }
+      } catch { /* not there */ }
+    }
     this.romPaths = r.paths;
     const { basic, kernal, chargen, dos1541 } = r.data;
     const welcome = document.getElementById('welcome')!;
@@ -261,6 +270,19 @@ export class App {
     this.settings.romDir = d;
     saveSettings(this.settings);
     if (!(await this.loadRoms(d))) toast('No complete ROM set found in that folder', true);
+  }
+
+  /** Pick the file for one ROM, wherever it is. */
+  async chooseRomFile(kind: RomKind): Promise<void> {
+    const f = await window.host.openFile({ filters: [{ name: 'All files', extensions: ['*'] }], defaultPath: this.romPaths[kind] ?? (this.settings.romDir || undefined) });
+    if (!f) return;
+    if (!ROM_SIZES[kind].includes(f.data.length)) {
+      toast(`${f.name} is not a ${kind} ROM: that is ${ROM_SIZES[kind].map((n) => `${n / 1024} KB`).join(' or ')}`, true, 5000);
+      return;
+    }
+    this.settings.romFiles[kind] = f.path;
+    saveSettings(this.settings);
+    await this.loadRoms();
   }
 
   // ------------------------------------------------------------ settings

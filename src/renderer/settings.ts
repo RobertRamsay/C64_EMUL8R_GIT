@@ -53,6 +53,8 @@ export interface Settings {
     sidSocket: boolean;
   };
   romDir: string;
+  /** ROM files picked one by one; they win over the ones found in folders ('' = look for it) */
+  romFiles: Record<RomKind, string>;
   video: { palette: string; scale: number; scanlines: number; border: 'full' | 'normal' | 'none'; smoothing: boolean; blend: BlendMode; /** the CRT filter's look, the user's own one, its brightness in per cent and a curved screen */ crtLook: CrtLook; crtCustom: CrtParams | null; crtBright: number; curvature: boolean };
   audio: { volume: number; enabled: boolean; latencyMs: number; sidQuality: 'resample' | 'fast'; /** Adjust the sound */ fx: AudioFxSettings; /** WAV recordings get the effects too */ fxInRecordings: boolean };
   input: {
@@ -76,9 +78,14 @@ export interface Settings {
   ui: { debugger: boolean; lastDir: string; recent: string[]; heatmap: boolean; spriteBounds: boolean; autoSymbols: boolean; symbolPath: string; panelSizes: string; notesWidth: number; history: boolean; binaryMonitor: boolean; mcpLink: boolean; dbgBottom: number; /** width of the debugger's right column in px (0 = default) */ dbgRight: number; frameDir: string; frameSkipMoved: boolean; frameAutoCrop: boolean; frameIsolate: number; engineNotice: string; joyKeys: boolean; debugStart: boolean; startAddr: string; /** where the Settings window was dragged to (null = the middle) */ settingsBox: Box | null; /** the EMUL8R BASIC reference window, when moved or resized */ refBox: Box | null; /** names under the toolbar's icons */ toolbarLabels: boolean; /** the version whose news was offered; 'new': a first run, offer the tour; '': from before there was any */ newsSeen: string };
 }
 
+export type RomKind = 'basic' | 'kernal' | 'chargen' | 'dos1541';
+/** the sizes in bytes each ROM file can have */
+export const ROM_SIZES: Record<RomKind, number[]> = { basic: [8192], kernal: [8192], chargen: [4096], dos1541: [16384, 32768] };
+
 export const DEFAULT_SETTINGS: Settings = {
   machine: { video: 'PAL', sidModel: '6581', sid2Address: 0, sid2Model: '8580', reuSize: 0, turbo: 1, badlines: false, turboControl: 'manual', trueDrive: true, autoWarp: true, uci: true, ultimateAudio: false, sidSocket: false },
   romDir: '',
+  romFiles: { basic: '', kernal: '', chargen: '', dos1541: '' },
   video: { palette: 'Colodore', scale: 0, scanlines: 25, border: 'normal', smoothing: false, blend: 'none', crtLook: 'off', crtCustom: null, crtBright: 100, curvature: false },
   audio: { volume: 70, enabled: true, latencyMs: 60, sidQuality: 'resample', fx: DEFAULT_AUDIO_FX, fxInRecordings: false },
   input: {

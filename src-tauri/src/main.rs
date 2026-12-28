@@ -226,7 +226,11 @@ fn vice_dirs(app: &AppHandle) -> Vec<PathBuf> {
 
 fn find_roms_in(dir: &Path, pats: &[(&'static str, Regex, &'static [u64])]) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
-    for d in [dir.to_path_buf(), dir.join("C64"), dir.join("DRIVES"), dir.join("roms"), dir.join("ROM")] {
+    let mut search = vec![dir.to_path_buf(), dir.join("C64"), dir.join("DRIVES"), dir.join("roms"), dir.join("ROM")];
+    // VICE's own C64 or DRIVES folder was chosen: the other ROMs are in the one beside it
+    let own = dir.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if let (true, Some(up)) = (own == "c64" || own == "drives", dir.parent()) { search.push(up.join("C64")); search.push(up.join("DRIVES")); }
+    for d in search {
         let mut names = read_names(&d);
         names.sort_by_key(|n| rom_rank(n));
         for name in names {
