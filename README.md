@@ -1,6 +1,6 @@
 # C64EMUL8R
 
-A Commodore 64 emulator with C64 Ultimate features and a built-in debugger in the style of C64 Debugger and the VICE monitor. It runs on Electron and TypeScript.
+An emulator for the C64, C128 (its 2 MHz mode, for C64 programs) and C64 Ultimate, with a built-in debugger in the style of C64 Debugger and the VICE monitor. It runs on Electron and TypeScript.
 
 ## Running
 

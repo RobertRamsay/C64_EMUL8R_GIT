@@ -1,6 +1,6 @@
 # C64EMUL8R — Agent Guide
 
-Cycle-accurate **Commodore 64 / C64 Ultimate** emulator with built-in debugger (6510, VIC-II PAL/NTSC, SID 6581/8580 + dual SID, dual CIA 6526, true 1541 + virtual drive, REU, turbo, VICE CLI & binary monitor). Written in **TypeScript**, packaged with **Electron** and an in-progress **Tauri** (Rust/WebView2/WKWebView) host.
+Cycle-accurate **C64 / C128 (C64 mode, 2 MHz) / C64 Ultimate** emulator with built-in debugger (6510, VIC-II PAL/NTSC, SID 6581/8580 + dual SID, dual CIA 6526, true 1541 + virtual drive, REU, turbo, VICE CLI & binary monitor). Written in **TypeScript**, packaged with **Electron** and an in-progress **Tauri** (Rust/WebView2/WKWebView) host.
 
 ## Layout
 - `src/core/` — Pure TypeScript emulator core (zero DOM dependencies; runs headless in Node).
