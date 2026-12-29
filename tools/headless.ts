@@ -536,6 +536,47 @@ function check(name: string, ok: boolean, detail = ''): void {
     JSON.stringify({ manual, fast, slow, off, on, reset, resetOn, resetRegs }));
 }
 
+// 4g1. C128 mode: $D030 bit 0 is the 2 MHz mode of a C128 in C64 mode
+{
+  const detect = (turboControl: 'manual' | 'c128') => { const c = machine(false); c.applyConfig({ turboControl }); c.reset(); return [c.peek(0xd030), c.peek(0xd02f), c.peek(0xd031)].join(); };
+  check('C128 mode: only there when it is on', detect('manual') === '255,255,255' && detect('c128') === '252,248,255', detect('c128'));
+
+  // memory reads a whole number of lines takes, from the same place in the frame
+  const c = machine(false);
+  c.applyConfig({ turboControl: 'c128' });
+  c.reset(); runFrames(c, 120);
+  const reads = (line: number, lines: number, addr = 0x1000) => {
+    while (!(c.vic.raster === line && c.vic.cycle === 20)) c.read(0x1000);
+    const end = c.cycles + lines * 63; let n = 0;
+    while (c.cycles < end) { c.read(addr); n++; }
+    return n;
+  };
+  const slowBorder = reads(260, 8), slowText = reads(100, 8);
+  c.write(0xd030, 1);
+  const on = c.peek(0xd030) === 0xfd && c.cpuMhz === 2;
+  // 2 per cycle but for the 5 refresh cycles of a line; badlines don't stop the CPU; I/O stays at 1 MHz
+  const fastBorder = reads(260, 8), fastText = reads(100, 8), io = reads(260, 8, 0xd012);
+  const snap = c.saveState(); c.write(0xd030, 0); c.read(0x1000); c.read(0x1000);
+  const off = c.cpuMhz === 1 && c.peek(0xd030) === 0xfc; // from the cycle after next
+  c.loadState(snap); const kept = c.cpuMhz === 2;
+  c.reset(); const reset = c.cpuMhz === 1 && c.peek(0xd030) === 0xfc;
+  c.applyConfig({ turbo: 8 }); const turbo = c.cpuMhz === 8 && !c.isC128 && c.peek(0xd030) === 0xff;
+  const got = [slowBorder, slowText < slowBorder, fastBorder, fastText, io, on, off, kept, reset, turbo].join();
+  check('C128 mode: 2 MHz timing, snapshot, reset', got === '504,true,968,968,504,true,true,true,true,true', got);
+
+  // a program that goes fast below the screen only: more done per frame, and the picture stays as it was
+  const run = (turboControl: 'manual' | 'c128') => {
+    const m = machine(false); m.applyConfig({ turboControl }); m.reset(); runFrames(m, 120);
+    // SEI / LDA #$FB: CMP $D012 / BNE -5 / LDA #1 / STA $D030 / LDX #0 / LDY #0 / INX / BNE +1 / INY / BIT $D011 / BMI -8 (line 256 on)
+    const code = [0x78, 0xa9, 0xfb, 0xcd, 0x12, 0xd0, 0xd0, 0xfb, 0xa9, 1, 0x8d, 0x30, 0xd0, 0xa2, 0, 0xa0, 0, 0x2c, 0x11, 0xd0, 0x10, 0xfb,
+      0xe8, 0xd0, 1, 0xc8, 0x2c, 0x11, 0xd0, 0x30, 0xf7, 0xa9, 0, 0x8d, 0x30, 0xd0, 0x8e, 0, 0x10, 0x8c, 1, 0x10, 0x4c, 1, 0xc0];
+    code.forEach((b, i) => { m.ram[0xc000 + i] = b; }); m.cpu.pc = 0xc000; runFrames(m, 10);
+    return { n: m.ram[0x1000] | m.ram[0x1001] << 8, pic: Buffer.from(m.vic.framebuffer).toString('base64') };
+  };
+  const a = run('manual'), b = run('c128');
+  check('C128 mode: 2 MHz in the border', b.n > a.n * 1.4 && b.pic === a.pic, JSON.stringify([a.n, b.n, a.pic === b.pic]));
+}
+
 // 4g2. Ultimate "64 MHz" as measured: 63 CPU cycles per phi2, and CIA accesses
 // wait for the 1 MHz bus. A CIA timer around a ~6300 cycle delay loop (the speed
 // check of racing-the-beam demos for the C64 Ultimate) counts 99-101 ticks there.

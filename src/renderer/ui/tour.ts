@@ -6,8 +6,9 @@ import type { App } from '../app';
 import { btn, h } from './dom';
 
 /** The version NEWS is about. Change both together; a release with nothing to tell leaves them alone. */
-const NEWS_VERSION = '0.4.63';
+const NEWS_VERSION = '0.4.64';
 const NEWS: [string, string][] = [
+  ['C128 mode', 'Some C64 programs run at 2 MHz in the border when they find a C128. Switch on C128 mode in the speed button\u2019s menu and they do that here too.'],
   ['Hear about new versions', 'C64EMUL8R now looks for a new version when it starts, and tells you if there is one. You can switch that off in Settings > Machine.'],
   ['ROMs in different folders', 'Choosing VICE\u2019s C64 folder now finds the 1541 ROM beside it too. You can also pick each ROM file yourself in Settings > ROMs.'],
   ['Faster turbo', 'Programs that run at Ultimate turbo speeds need much less from your PC, because the time a program only spends waiting is skipped. The result is the same to the cycle.'],

@@ -420,6 +420,20 @@ export class VICII {
     }
   }
 
+  /**
+   * A C128 in 2 MHz mode: the CPU's access in the second half of the cycle just run
+   * is where a video matrix fetch takes its colour from (the low 4 bits). As with
+   * the CPU on the bus of a C64, the character code reads $FF, unless the CPU is
+   * writing to the VIC itself.
+   */
+  cpuFetch(v: number, char: number): void {
+    const c = this.cycle - 1;
+    if (this.badline && c >= 15 && c <= 54 && this.vmli < 40) { this.mxChar[this.vmli] = char; this.mxColor[this.vmli] = v & 15; }
+  }
+
+  /** Back at 1 MHz: only now does the VIC ask for the bus, and gets it 3 cycles later. */
+  restartBA(): void { this.baLowCycles = 0; }
+
   private updateBadline(): void {
     const r = this.raster;
     this.badline = this.denLatched && r >= 0x30 && r <= 0xf7 && (r & 7) === (this.regs[0x11] & 7);

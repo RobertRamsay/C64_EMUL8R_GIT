@@ -503,6 +503,8 @@ export class App {
       h('div', { class: 'menu-title' }, 'CPU speed (Ultimate turbo)'),
       ...TURBO_SPEEDS.map((s) => menuItem(`${s === this.settings.machine.turbo ? '\u25cf ' : '\u2003 '}${s} MHz${s === 1 ? ' (stock)' : ''}`, () => this.setTurbo(s))),
       h('hr'),
+      menuItem(`${this.c128Mode ? '☑ ' : '☐ '}C128 mode: programs can switch to 2 MHz ($D030)`, () => this.setC128(!this.c128Mode)),
+      h('hr'),
       menuItem('More turbo settings\u2026', () => openSettings(this), '', 'settings'),
     ]);
     const rewind = btn('', { icon: 'rewind', title: 'Rewind ~0.5 s (Ctrl+Z, hold to keep rewinding)', onClick: () => this.doRewind() });
@@ -574,7 +576,7 @@ export class App {
         menuItem('Load REU image (.reu)…', () => this.openDialog(true, REU_FILTERS), '', 'reu'),
         h('hr'),
         menuItem(`${tick(m.ultimateAudio)}Ultimate Audio sample player ($DF20–$DFFF)`, () => this.setMachine({ ultimateAudio: !m.ultimateAudio }, false, m.ultimateAudio ? 'Ultimate Audio off' : 'Ultimate Audio on')),
-        menuItem(`${tick(m.turboControl !== 'manual')}Programs may set the CPU speed ($D030/$D031)`, () => this.setMachine({ turboControl: m.turboControl === 'manual' ? 'registers' : 'manual' }, false, m.turboControl === 'manual' ? 'Programs can now set the CPU speed with $D031' : 'CPU speed set from the toolbar only')),
+        menuItem(`${tick(ultimateTurbo(m.turboControl))}Programs may set the CPU speed ($D030/$D031)`, () => this.setMachine({ turboControl: ultimateTurbo(m.turboControl) ? 'manual' : 'registers' }, false, !ultimateTurbo(m.turboControl) ? 'Programs can now set the CPU speed with $D031' : 'CPU speed set from the toolbar only')),
         h('hr'),
         menuItem('Set up your C64 Ultimate…', () => openUltimateSetup(this), '', 'ultimate'),
         menuItem('Ultimate file browser', () => void this.ultimate.open(), 'Ctrl+U', 'open'),
@@ -1664,9 +1666,9 @@ export class App {
     if (!b) return;
     if (!b.onclick) b.onclick = () => { if (!this.ultimateMode || b.classList.contains('warn')) this.setUltimateMode(true); else openSettings(this, 'ultimate'); };
     const cfg = this.c64.config, use = this.c64.ultimateUse;
-    const on = this.ultimateMode || (cfg.reuSize === 16384 && cfg.uci && cfg.turboControl !== 'manual');
+    const on = this.ultimateMode || (cfg.reuSize === 16384 && cfg.uci && ultimateTurbo(cfg.turboControl));
     const used = [use.reu && 'REU', use.turbo && 'turbo', use.uci && 'command interface', use.audio && cfg.ultimateAudio && 'Ultimate Audio'].filter(Boolean) as string[];
-    const missing = [use.reu && !cfg.reuSize && 'an REU', use.turbo && cfg.turboControl === 'manual' && 'the turbo registers', use.uci && !cfg.uci && 'the command interface',
+    const missing = [use.reu && !cfg.reuSize && 'an REU', use.turbo && !ultimateTurbo(cfg.turboControl) && 'the turbo registers', use.uci && !cfg.uci && 'the command interface',
       use.audio && !cfg.ultimateAudio && 'Ultimate Audio'].filter(Boolean) as string[];
     const mhz = this.c64.cpuMhz;
     let text = '', tip = '', cls = '';
@@ -1726,7 +1728,17 @@ export class App {
   /** Ultimate 64 mode: the hardware Ultimate programs expect is all on. */
   get ultimateMode(): boolean {
     const m = this.settings.machine;
-    return m.reuSize === 16384 && m.uci && m.turboControl !== 'manual';
+    return m.reuSize === 16384 && m.uci && ultimateTurbo(m.turboControl);
+  }
+
+  /** A C128 in C64 mode: $D030 bit 0 is its 2 MHz mode. Takes the place of the Ultimate's turbo. */
+  get c128Mode(): boolean {
+    const m = this.settings.machine;
+    return m.turboControl === 'c128' && m.turbo === 1;
+  }
+  setC128(on: boolean): void {
+    // programs look for a C128 when they start
+    this.setMachine(on ? { turboControl: 'c128', turbo: 1 } : { turboControl: 'manual' }, true, on ? 'C128 mode on: programs can switch to 2 MHz' : 'C128 mode off');
   }
 
   /**
@@ -2652,17 +2664,21 @@ export class App {
     sp.classList.toggle('slow', slow);
     sp.title = slow ? slowExplanation(this, this.msPerFrame, 1000 / this.c64.fps, this.engine) : 'Emulation speed';
     // the speed button shows what the CPU runs at now (a program may have changed it through $D030/$D031)
-    const mhz = this.c64.cpuMhz, lab = this.speedBtn?.querySelector('span');
-    if (lab && lab.textContent !== `${mhz} MHz`) lab.textContent = `${mhz} MHz`;
-    this.speedBtn?.classList.toggle('on', mhz > 1);
+    // (a C128 program does that every frame: just say it's a C128)
+    const c128 = this.c64.isC128, mhz = this.c64.cpuMhz, lab = this.speedBtn?.querySelector('span'), speed = c128 ? 'C128' : `${mhz} MHz`;
+    if (lab && lab.textContent !== speed) lab.textContent = speed;
+    this.speedBtn?.classList.toggle('on', c128 || mhz > 1);
     this.ultimateBtn?.classList.toggle('on', this.ultimateMode);
     this.paintUltimateBadge();
     this.paintSidBar();
     const cfg = this.c64.config;
     document.getElementById('st-model')!.textContent =
-      `${cfg.video} · SID ${cfg.sidModel}${cfg.sid2Address ? ' + $' + hex4(cfg.sid2Address) : ''}${cfg.reuSize ? ' · REU ' + (cfg.reuSize >= 1024 ? cfg.reuSize / 1024 + 'MB' : cfg.reuSize + 'K') : ''}${this.c64.cpuMhz > 1 ? ' · ' + this.c64.cpuMhz + 'MHz' : ''}`;
+      `${cfg.video} · SID ${cfg.sidModel}${cfg.sid2Address ? ' + $' + hex4(cfg.sid2Address) : ''}${cfg.reuSize ? ' · REU ' + (cfg.reuSize >= 1024 ? cfg.reuSize / 1024 + 'MB' : cfg.reuSize + 'K') : ''}${this.c64.isC128 ? ' · C128' : this.c64.cpuMhz > 1 ? ' · ' + this.c64.cpuMhz + 'MHz' : ''}`;
   }
 }
+
+/** programs can set the Ultimate's CPU speed (the C128's 2 MHz mode is not that) */
+const ultimateTurbo = (t: string): boolean => t === 'registers' || t === 'enableBit';
 
 function btnIcon(name: string): SVGSVGElement {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

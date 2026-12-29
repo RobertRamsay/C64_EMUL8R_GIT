@@ -33,7 +33,9 @@ export interface MachineConfig {
   /**
    * How programs can change the turbo, as the Ultimate's Turbo Control setting:
    * 'manual' only the settings ($D030/$D031 read $FF), 'registers' $D031,
-   * 'enableBit' $D031 and the $D030 turbo enable bit
+   * 'enableBit' $D031 and the $D030 turbo enable bit,
+   * 'c128' no Ultimate but a C128 in C64 mode: $D030 bit 0 is its 2 MHz mode
+   * (only while `turbo` is 1: a faster setting is the Ultimate's turbo)
    */
   turboControl: TurboControl;
   trueDrive: boolean;
@@ -47,7 +49,7 @@ export interface MachineConfig {
   sampleRate: number;
 }
 
-export type TurboControl = 'manual' | 'registers' | 'enableBit';
+export type TurboControl = 'manual' | 'registers' | 'enableBit' | 'c128';
 
 /** MHz for each $D031 speed index (the Ultimate 64 Elite-II and C64 Ultimate table) */
 export const TURBO_INDEX_MHZ = [1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32, 40, 48, 64];
@@ -163,6 +165,16 @@ export class C64 implements CpuBus, VicMemory {
   private regMhz = -1;
   private regBadlines: boolean | null = null;
   private regTurboOn = true;
+  /** a C128 in C64 mode: its VIC-IIe has $D02F (keyboard lines) and $D030 (bit 0: 2 MHz) */
+  private viciie = false;
+  private reg2f = 0; private reg30 = 0;
+  /** the C128's 2 MHz mode is on: see fastAccess */
+  private fast128 = false;
+  /** 2 MHz was switched off: the next phi2 cycle still runs at that speed */
+  private slowNext = false;
+  /** 2 MHz: the VIC has no memory cycles of its own and takes in whatever the CPU has on the bus */
+  private cpuBus = 0xff;
+  private busMem: VicMemory = { vicRead: () => this.cpuBus, colorRam: this.colorRam, vicAbs: () => -1 };
   /** interrupt lines changed since the CPU last sampled them */
   private linesChanged = true;
   private turboSub = 0;
@@ -202,7 +214,7 @@ export class C64 implements CpuBus, VicMemory {
   private updateMemHooks(): void { this.memHooks = this.heat || this.watchActive || !!this.writeTrace; this.updateFastRam(); }
   /** turbo speed, and neither BA nor a watchpoint has a say in a read from RAM */
   private fastRam = false;
-  private updateFastRam(): void { this.fastRam = this.turbo > 1 && !this.baStall && !this.watchActive; }
+  private updateFastRam(): void { this.fastRam = this.turbo > 1 && !this.fast128 && !this.baStall && !this.watchActive; }
   /** watchpoints or the heatmap need to see every memory access */
   private memHooks = false;
   /** CPU writes that changed something so far (and interrupt line changes); a loop without any can be skipped (see runFrame) */
@@ -339,6 +351,14 @@ export class C64 implements CpuBus, VicMemory {
   /** CPU speed and badline timing from the settings, as changed by the turbo registers */
   private applySpeed(): void {
     const cfg = this.config;
+    this.viciie = cfg.turboControl === 'c128' && cfg.turbo === 1;
+    this.fast128 = this.viciie && !!(this.reg30 & 1);
+    this.vic.mem = this.fast128 ? this.busMem : this;
+    if (this.viciie) {
+      this.turbo = this.turboMhz = this.fast128 ? 2 : 1; this.baStall = !this.fast128; this.updateFastRam();
+      if (this.turboSub >= this.turbo) this.turboSub = 0;
+      return;
+    }
     if (!this.regTurboOn) { this.turbo = this.turboMhz = 1; this.baStall = true; this.updateFastRam(); return; }
     this.turboMhz = Math.max(1, this.regMhz > 0 ? this.regMhz : cfg.turbo);
     this.turbo = turboCyclesPerPhi2(this.turboMhz);
@@ -354,11 +374,14 @@ export class C64 implements CpuBus, VicMemory {
     // C128 with $D030 = 0: the KERNAL (and its disk routines) run at normal speed
     // until a program sets $D030 bit 0. The other modes start at the set speed.
     this.regMhz = -1; this.regBadlines = null; this.regTurboOn = this.config.turboControl !== 'enableBit';
+    this.reg2f = this.reg30 = 0; this.slowNext = false;
     this.applySpeed();
   }
 
   /** Current CPU speed in MHz (the setting, or what a program set through $D030/$D031). */
   get cpuMhz(): number { return this.turboMhz; }
+  /** Whether this is a C128 in C64 mode, whose programs can switch to 2 MHz with $D030. */
+  get isC128(): boolean { return this.viciie; }
   /** Whether the CPU currently halts for badlines and sprite DMA. */
   get badlineStalls(): boolean { return this.baStall; }
 
@@ -366,7 +389,7 @@ export class C64 implements CpuBus, VicMemory {
   private readTurboReg(addr: number): number {
     const mode = this.config.turboControl;
     if (addr === 0xd031) {
-      if (mode === 'manual') return -1;
+      if (mode === 'manual' || mode === 'c128') return -1;
       let idx = 0;
       while (idx < 15 && TURBO_INDEX_MHZ[idx + 1] <= this.turboMhz) idx++;
       return idx | (this.baStall ? 0 : 0x80);
@@ -375,10 +398,16 @@ export class C64 implements CpuBus, VicMemory {
     return 0xfe | (this.turbo > 1 ? 1 : 0);
   }
 
+  /** $D02F/$D030 on a C128, or -1: unused bits read 1. ($D030 bit 1, the VIC-IIe's test mode, is only stored.) */
+  private readViciie(addr: number): number {
+    const reg = addr & 0x3f;
+    return reg === 0x30 ? 0xfc | this.reg30 : reg === 0x2f ? 0xf8 | this.reg2f : -1;
+  }
+
   private writeTurboReg(addr: number, v: number): boolean {
     const mode = this.config.turboControl;
     if (addr === 0xd031) {
-      if (mode === 'manual') return false;
+      if (mode === 'manual' || mode === 'c128') return false;
       this.regMhz = TURBO_INDEX_MHZ[v & 15];
       this.regBadlines = !(v & 0x80);
     } else {
@@ -387,6 +416,34 @@ export class C64 implements CpuBus, VicMemory {
     }
     this.applySpeed();
     return true;
+  }
+
+  /**
+   * One CPU access in the C128's 2 MHz mode. The CPU gets both halves of every phi2
+   * cycle, the VIC's as well, so badlines and sprites don't halt it. It is held to
+   * 1 MHz (the first half is lost) for I/O, and in cycles 11-15 of each line, where
+   * the VIC refreshes the memory. What it has on the bus is what the VIC shows, so
+   * programs do this in the border. As VICE's x128 and the tests in its testprogs
+   * that were compared with a real C128 (c128/2mhztest).
+   */
+  private fastAccess(addr: number, write: boolean, v: number): number {
+    if (this.turboSub === 0) {
+      const c = this.vic.cycle;
+      if ((c >= 11 && c <= 15) || (addr >> 12 === 0xd && this.readMap[0xd] === M_IO)) this.turboSub = 1;
+    }
+    this.cycle();
+    if (this.memHooks) {
+      if (this.watchActive) { if (write) this.writes++; this.checkWatch(addr, write, v); }
+      if (this.heat) (write ? this.heatWrite : this.heatRead)[addr] = 255;
+      if (write && this.writeTrace && this.writeTrace.addrs[addr]) { this.writes++; this.writeTrace.hit(addr, v, this.cpu.lastPc); }
+    }
+    if (!write) v = this.readMem(addr);
+    this.cpuBus = v;
+    if (this.turboSub === 0) {
+      this.vic.cpuFetch(v, write && addr >> 10 === 0xd000 >> 10 && this.readMap[0xd] === M_IO ? v : 0xff);
+      if (this.slowNext) { this.slowNext = false; this.applySpeed(); this.vic.restartBA(); }
+    }
+    return v;
   }
 
   get clockHz(): number { return this.config.video === 'PAL' ? 985248 : 1022727; }
@@ -575,6 +632,7 @@ export class C64 implements CpuBus, VicMemory {
       if (this.heat) this.heatRead[addr] = 255;
       return this.ram[addr];
     }
+    if (this.fast128) return this.fastAccess(addr, false, 0);
     // a read waits while BA is low; in turbo the rest of the phi2 cycle is lost too
     if (this.baStall && this.vic.ba) {
       this.turboSub = this.turbo - 1; this.cycle();
@@ -599,13 +657,14 @@ export class C64 implements CpuBus, VicMemory {
   }
 
   write(addr: number, v: number): void {
-    if (this.turbo > 1 && addr >= 0xd400 && addr < 0xe000 && this.readMap[0xd] === M_IO) {
+    if (this.fast128) this.fastAccess(addr, true, v);
+    else if (this.turbo > 1 && addr >= 0xd400 && addr < 0xe000 && this.readMap[0xd] === M_IO) {
       if (addr >= 0xdc00) { if (addr < 0xde00) this.busWait(); else this.cartBusWait(true); }
       else if (this.config.sidSocket && addr < 0xd800) this.cartBusWait(true);
       this.cycle();
       if (addr >= 0xdc00) this.turboSub = this.busWriteHold;
     } else this.cycle();
-    if (this.memHooks) {
+    if (this.memHooks && !this.fast128) {
       if (this.watchActive) { this.writes++; this.checkWatch(addr, true, v); }
       if (this.heat) this.heatWrite[addr] = 255;
       if (this.writeTrace && this.writeTrace.addrs[addr]) { this.writes++; this.writeTrace.hit(addr, v, this.cpu.lastPc); }
@@ -686,6 +745,7 @@ export class C64 implements CpuBus, VicMemory {
     const page = addr >> 8;
     if (page === 0xd0 && ((addr & 0x3f) === 0x11 || (addr & 0x3f) === 0x12)) this.rasterReads++; else this.liveReads++;
     if (page <= 0xd3) {
+      if (this.viciie) { const t = this.readViciie(addr); if (t >= 0) return t; }
       if (addr === 0xd030 || addr === 0xd031) { const t = this.readTurboReg(addr); if (t >= 0) return t; }
       return this.vic.read(addr);
     }
@@ -734,6 +794,18 @@ export class C64 implements CpuBus, VicMemory {
     if (this.ovActive) v = this.applyOverride(addr, v);
     const page = addr >> 8;
     if (page <= 0xd3) {
+      if (this.viciie) {
+        const reg = addr & 0x3f;
+        if (reg === 0x2f) { this.reg2f = v & 7; return; }
+        if (reg === 0x30) {
+          // either way, the cycle after the write still runs at the old speed
+          const was = this.fast128;
+          this.reg30 = v & 3;
+          this.slowNext = was && !(v & 1);
+          if (!was && v & 1) { this.applySpeed(); this.turboSub = 1; }
+          return;
+        }
+      }
       if (addr === 0xd030 || addr === 0xd031) {
         if (addr === 0xd031) this.ultimateUse.turbo = true;
         if (this.writeTurboReg(addr, v)) return;
@@ -789,7 +861,7 @@ export class C64 implements CpuBus, VicMemory {
     reu.execute(
       (a) => this.readMem(a),
       (a, val) => this.writeMem(a, val),
-      () => { this.cycle(); },
+      () => { if (this.fast128) this.phi2(); else this.cycle(); }, // the C128's 2 MHz mode is the CPU's only
     );
   }
 
@@ -802,6 +874,7 @@ export class C64 implements CpuBus, VicMemory {
     if (seg === M_IO) {
       const page = addr >> 8;
       if (page <= 0xd3) {
+        if (this.viciie) { const t = this.readViciie(addr); if (t >= 0) return t; }
         if (addr === 0xd030 || addr === 0xd031) { const t = this.readTurboReg(addr); if (t >= 0) return t; }
         return this.vic.peek(addr);
       }
@@ -1156,6 +1229,7 @@ export class C64 implements CpuBus, VicMemory {
 
   private skipPasses(): void {
     const cpu = this.cpu;
+    if (this.fast128) return; // a pass's length depends on where in the line it runs
     // JSR, RTS and JMP () to a lower address: a routine called in the loop (JSR GETIN / BEQ), not the loop's end
     if (cpu.lastOpcode === 0x20 || cpu.lastOpcode === 0x60 || cpu.lastOpcode === 0x6c) return;
     // an interrupt comes next, or passWait's last pass is still running
@@ -1620,7 +1694,7 @@ export class C64 implements CpuBus, VicMemory {
       cart: this.cart ? this.cart.saveState() : null,
       tape: this.tape.saveState(),
       iec: { ...this.iec },
-      turboRegs: { mhz: this.regMhz, badlines: this.regBadlines, on: this.regTurboOn },
+      turboRegs: { mhz: this.regMhz, badlines: this.regBadlines, on: this.regTurboOn, r2f: this.reg2f, r30: this.reg30, sub: this.fast128 ? this.turboSub : 0 },
       palette: this.uci.palette ? this.uci.palette.slice() : null,
       sampler: this.config.ultimateAudio ? this.sampler.saveState() : null,
       vdrive: this.vdrive.saveState(),
@@ -1652,9 +1726,11 @@ export class C64 implements CpuBus, VicMemory {
     Object.assign(this.iec, s.iec);
     const t = s.turboRegs ?? { mhz: -1, badlines: null, on: true };
     this.regMhz = t.mhz; this.regBadlines = t.badlines; this.regTurboOn = t.on;
+    this.reg2f = t.r2f ?? 0; this.reg30 = t.r30 ?? 0; this.slowNext = false;
     // the runtime palette (Ultimate SET_PALETTE or the palette editor); older snapshots have none
     if ('palette' in s) this.uci.setPalette(s.palette ? Array.from(s.palette as number[]) : null);
     this.applySpeed();
+    if (this.fast128) this.turboSub = t.sub ?? 0;
     this.updateMap();
   }
 }
