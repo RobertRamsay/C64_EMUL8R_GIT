@@ -17,6 +17,8 @@ export interface ReferenceActions {
   insert(text: string): void;
   /** compile and run a stand-alone example */
   tryIt(text: string): void;
+  /** puts the keyboard in the program */
+  toProgram(): void;
   /** where the window was moved to (null: in the middle) */
   box: Box | null;
   boxChanged(b: Box | null): void;
@@ -51,7 +53,9 @@ let cameFrom: HTMLElement | null = null;
 export function openReference(actions: ReferenceActions, name?: string): void {
   // opened again while open: closing the old one gives the keyboard back first
   closeOpen?.();
-  cameFrom = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+  // a button or a menu that opened it is no place to go back to: then it's the program
+  const at = document.activeElement;
+  cameFrom = at instanceof HTMLElement && (at.matches('textarea, input') || at.id === 'screen-wrap') ? at : null;
   const before = lastSel;
   const named = name ? CATALOGUE.find((e) => e.name.toLowerCase() === name.toLowerCase()) : undefined;
   let cat: Page = name === FROM || name === INSIDE || name === LIMITS ? name : name ? 'All' : lastCat;
@@ -67,7 +71,7 @@ export function openReference(actions: ReferenceActions, name?: string): void {
     // moved aside, the keyboard may already be somewhere else: then it stays there
     const had = modal.contains(document.activeElement) || !document.activeElement || document.activeElement === document.body;
     back.remove(); movable.stop(); document.removeEventListener('keydown', keys, true); closeOpen = null;
-    if (had && cameFrom?.isConnected) cameFrom.focus({ preventScroll: true });
+    if (had) { if (cameFrom?.isConnected) cameFrom.focus({ preventScroll: true }); else actions.toProgram(); }
     cameFrom = null;
   };
   // moved aside it stays open, so the example can be read next to the program

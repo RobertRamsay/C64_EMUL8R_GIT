@@ -445,7 +445,8 @@ export class UBEditor {
     this.drawBtn = btn('Draw', { icon: 'sprite', cls: 'small', title: '', onClick: () => void this.draw() });
     this.drawBtn.hidden = true;
     this.code = h('div', { class: 'ub-code' }, this.pre);
-    this.assist = new UBAssist(() => this.ta, this.code, () => this.changed(), (name) => this.reference(name));
+    this.assist = new UBAssist(() => this.ta, this.code, () => this.changed(), (name) => this.reference(name),
+      () => (this.isProject || this.folder ? this.proj.scripts.map((x, i) => (i === this.cur ? this.ta.value : x.text)).join('\n') : this.ta.value));
 
     // dropdown() wraps the button: put the wrapper in the bar, not the bare button
     const examples = () => EXAMPLES.map((ex) => menuItem(ex.name, () => void this.openExample(ex)));
@@ -1823,6 +1824,7 @@ export class UBEditor {
   /** The command reference, at a command's page if named. */
   reference(name?: string): void {
     openReference({
+      toProgram: () => { if (this.isOpen) this.edit.focus(); },
       insert: (text) => {
         this.ta.focus();
         const v = this.ta.value, pos = this.ta.selectionStart;

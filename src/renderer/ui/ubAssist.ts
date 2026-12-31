@@ -50,7 +50,9 @@ export class UBAssist {
   private hoverTimer = 0;
 
   /** `textarea` gives the one being edited (each script of a project has its own, for its own undo) */
-  constructor(private textarea: () => HTMLTextAreaElement, private host: HTMLElement, private changed: () => void, private help: (name?: string) => void) {
+  constructor(private textarea: () => HTMLTextAreaElement, private host: HTMLElement, private changed: () => void, private help: (name?: string) => void,
+    /** the whole program: every script of a project */
+    private program: () => string) {
     this.list = h('div', { class: 'ub-ac-list' });
     this.detail = h('div', { class: 'ub-ac-detail' });
     this.pop = h('div', { class: 'ub-ac', hidden: true }, this.list, this.detail);
@@ -176,7 +178,7 @@ export class UBAssist {
     const owner = /([a-z_][a-z0-9_]*)\s*(?:\((?:[^()]|\([^()]*\))*\))?\.$/i.exec(before)?.[1].toLowerCase();
     if (owner || /^\s*dim\b.*\sas\s+$/i.test(before)) {
       const types = this.yourTypes();
-      const type = owner && new RegExp(`\\b${owner}\\s*(?:\\([^)\\n]*\\))?\\s+as\\s+([a-z_][a-z0-9_]*)`, 'i').exec(this.ta.value)?.[1].toLowerCase();
+      const type = owner && new RegExp(`\\b${owner}\\s*(?:\\([^)\\n]*\\))?\\s+as\\s+([a-z_][a-z0-9_]*)`, 'i').exec(this.program())?.[1].toLowerCase();
       for (const x of owner ? types.get(type ?? '') ?? [] : types.keys()) {
         const s = p ? score(x, p) : 1;
         if (s) items.push({ label: x, detail: owner ? `field of ${type}` : 'a type in your program', insert: x, yours: true, score: s });
@@ -236,7 +238,7 @@ export class UBAssist {
   /** The structures the program describes, with their fields. */
   private yourTypes(): Map<string, string[]> {
     const out = new Map<string, string[]>();
-    for (const m of this.ta.value.matchAll(/^[ \t]*type[ \t]+([a-z_][a-z0-9_]*)[^\n]*\n([\s\S]*?)^[ \t]*end[ \t]+type\b/gim)) {
+    for (const m of this.program().matchAll(/^[ \t]*type[ \t]+([a-z_][a-z0-9_]*)[^\n]*\n([\s\S]*?)^[ \t]*end[ \t]+type\b/gim)) {
       out.set(m[1].toLowerCase(), m[2].replace(/('|\/\/|^[ \t]*;).*$/gm, '').toLowerCase().match(/[a-z_][a-z0-9_]*\$?/g) ?? []);
     }
     return out;

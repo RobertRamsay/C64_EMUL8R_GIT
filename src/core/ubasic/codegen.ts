@@ -2833,7 +2833,11 @@ class Gen {
     };
     for (const { text, at } of lines) {
       this.lineMap.push({ line: at.line, addr: a.pc });
-      if (text.endsWith(':')) { a.label(own.get(text.slice(0, -1).toLowerCase())!); continue; }
+      if (text.endsWith(':')) {
+        const l = own.get(text.slice(0, -1).toLowerCase());
+        if (!l) this.err('A colon only goes after a label, at the start of a line, like loop:', at);
+        a.label(l); continue;
+      }
       const d = /^[.!](byte|word|text)\s+(.+)$/i.exec(text);
       if (d) {
         const kind = d[1].toLowerCase();

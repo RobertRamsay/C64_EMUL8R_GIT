@@ -26,6 +26,10 @@ async function test() {
   }
   key('F1'); $('.ub-ref .modal-head button:last-child').click();
   check('so does its close button', !open() && document.activeElement === ta, at());
+  $('.ub-ref-btn').focus(); $('.ub-ref-btn').click(); key('Escape');
+  check('opened with its button: Esc goes to the program', !open() && document.activeElement === ta, at());
+  $('[data-tour="help"]').click(); [...document.querySelectorAll('.menu button')].find((b) => b.textContent.includes('BASIC reference')).click(); await wait(50); key('Escape');
+  check('opened from the Help menu: too', !open() && document.activeElement === ta, at());
   // moved aside: it stays open while the program is typed in
   window.app.settings.ui.refBox = { x: 700, y: 40, w: 600, h: 500 };
   key('F1'); ta.focus(); key('F1'); check('F1 again while it is open beside the program', document.querySelectorAll('.ub-ref').length === 1, at());
@@ -54,6 +58,11 @@ async function test() {
   type('x'); key('Enter'); type('end type'); key('Enter');
   check('and end type comes back out', ta.value === 'type car\n  x\nend type\n', JSON.stringify(ta.value));
   ta.setSelectionRange(0, ta.value.length); document.execCommand('insertText', false, before);
+  // in a project the type can be in another script
+  await ed.mcpWrite({ name: 'p', start: 0, scripts: [{ name: 'main', text: 'print 1\n' }, { name: 'more', text: 'type car\n  speed, name$\nend type\ndim cars(3) as car\n' }] }, true);
+  { const t = ed.ta; t.focus(); t.setSelectionRange(t.value.length, t.value.length); for (const c of 'cars(1).') document.execCommand('insertText', false, c);
+    check('fields of a type in another script', offered().join() === 'speed,name$', offered().join()); }
+  await ed.mcpWrite({ name: 'p', start: 0, scripts: [{ name: 'main', text: before }] }, false);
   await ed.report();
   check('the compile report', /Result +compiled/.test($('.ub-report')?.textContent) && $('.ub-report').textContent.includes('Main program'), $('.ub-report')?.textContent);
   const b = $('.ub-report-box').getBoundingClientRect();

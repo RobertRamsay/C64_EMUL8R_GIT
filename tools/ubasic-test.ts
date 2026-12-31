@@ -2486,7 +2486,7 @@ if (part('sort, triangle, hex$, either, keep (0.4.70)')) {
   screenHas('and the program\'s own procedures', 'procedure sort(n)\nprint "S"; n\nend procedure\nprocedure triangle(n)\nprint "T"; n\nend procedure\nsort 1\ntriangle 2', ['S1', 'T2']);
 
   // sort against JavaScript's: the numbers go in and come out through $C000
-  let seed = 7; const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  let seed = 7; const rnd = (n: number) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >> 8) % n; };
   const sorted = (list: number[], how: string, want: number[]) => {
     const n = list.length;
     const r = compile(`dim a(${n + 1})\nwhile peek(52999) <> 9\nend while\na(0) = 111\na(${n + 1}) = 222\nfor i = 1 to ${n}\na(i) = peekw(49150 + i * 2)\nnext\nsort a ${how}\nfor i = 0 to ${n + 1}\npokew 51198 + i * 2, a(i)\nnext\npoke 53000, 1\nforever\nend forever`);
@@ -2562,6 +2562,9 @@ if (part('fixes after the review of 0.4.70')) {
   screenHas('defaults: a variable with its dim further down', 'option explicit\nprocedure p(a = score)\nprint "D"; a\nend procedure\ndim score = 5\np', ['D5']);
   compileError('defaults: still need a dim', 'option explicit\nprocedure p(a = scoer)\nprint a\nend procedure\ndim score\np', /"scoer" has no dim/);
   screenHas('defaults: either, hex$, sqr, fields', `${T}dim f(2) as enemy\nf(1).x = 3\nprocedure p(a = either(1, 2, 3), b$ = hex$(255), c = sqr(81), d = f(1).x)\nprint "D"; a; b$; c; d\nend procedure\np`, ['D2FF93']);
+  compileError('asm: a colon at the end of an instruction', 'x = 1\nasm\ninc x:\nend asm', /only goes after a label/, 3);
+  compileError('asm: a colon alone', 'asm\n:\nend asm', /only goes after a label/, 2);
+  check('asm: labels with something after them, or not', compile('asm\nldx #2\nloop: dex\nbne loop\ndone:\nend asm').end > 0);
   compileError('defaults: a field that is not there', `${T}dim f(2) as enemy\nprocedure p(d = f(1).z)\nend procedure\np`, /no field "z"/);
   compileError('hints: choice is an ordinary name', 'option explicit\nchoice = 1', /Add dim choice/);
   compileError('hints: the real mistake is said', 'local = val(a$', /Expected "\)"/);
