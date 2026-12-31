@@ -59,6 +59,7 @@ import ex41 from '../../../examples/emul8r-basic/41-plasma.ub';
 import ex42 from '../../../examples/emul8r-basic/42-sorting.ub';
 import ex43 from '../../../examples/emul8r-basic/43-ultimate-lights.ub';
 import ex44 from '../../../examples/emul8r-basic/44-assembler-file.ub';
+import ex45 from '../../../examples/emul8r-basic/45-structures.ub';
 import { PaletteEditor } from './paletteEditor';
 import { detectAsset, freeAssetName, freeFrames, guessWidth, includeLine, includeSpot, isFullPath, listAssets, missingFile, pathInside, whyNot, type Asset, type AssetKind } from '../../core/ubasic/assets';
 import { readSpriteFile } from '../../core/sprites';
@@ -204,6 +205,7 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '42 Sorting', text: ex42 },
   { name: '43 Ultimate lights, settings, your own palette', text: ex43 },
   { name: '44 Assembler files: a wave of colours', text: ex44 },
+  { name: '45 Structures: a flock of birds', text: ex45 },
 ];
 
 /** what well-known addresses are, for the machine code view */
@@ -225,7 +227,7 @@ const SWATCH = ['#3a3a3a', '#ffffff', '#68372b', '#70a4b2', '#6f3d86', '#588d43'
   '#6f4f25', '#433900', '#9a6759', '#444444', '#6c6c6c', '#9ad284', '#6c5eb5', '#959595'];
 
 /** words shown as commands (some only mean something after another word, like "at" or "times") */
-const KEYWORDS = new Set([...RESERVED, 'option', 'explicit', 'command', 'setting', 'lights', 'at', 'times', 'frame', 'frames', 'key', 'seconds', 'second', 'seed', 'stop', 'byref', 'recursive', 'include', 'asm', 'endif', 'wend', 'elseif',
+const KEYWORDS = new Set([...RESERVED, 'as', 'option', 'explicit', 'command', 'setting', 'lights', 'at', 'times', 'frame', 'frames', 'key', 'seconds', 'second', 'seed', 'stop', 'byref', 'recursive', 'include', 'asm', 'endif', 'wend', 'elseif',
   'speed', 'define', 'sprites', 'sid2', 'shift', 'music', 'fire', 'edge', 'hit', 'hits', 'moving', 'on', 'off', 'wave', 'envelope', 'pulse', 'note', 'frequency', 'cutoff', 'resonance', 'type',
   'colour1', 'colour2', 'shape', 'multicolour', 'wide', 'tall', 'behind', 'up', 'down', 'left', 'right', 'code',
   'beep', 'zap', 'explosion', 'pickup', 'jump', ...COMMAND_WORDS, ...LATER_WORDS, 'text', 'size', 'by', 'from', 'centre', 'center', 'clear', 'memory', 'length', 'with', 'upper', 'lower', 'raster', 'timer']);
@@ -258,7 +260,7 @@ function closingIndent(above: string[], line: string): string | null {
 function opensBlock(line: string): boolean {
   const code = bare(line);
   if (code.includes(':')) return false;
-  if (/^sprite\s+define\b/.test(code)) return true;
+  if (/^sprite\s+define\b/.test(code) || /^type\s+[a-z_][a-z0-9_]*$/.test(code)) return true;
   if (/^if\b/.test(code)) return /\bthen$/.test(code) || !/\bthen\b/.test(code);
   return /^(else|elseif|for|while|forever|function|procedure|select|case|repeat|asm)\b/.test(code);
 }

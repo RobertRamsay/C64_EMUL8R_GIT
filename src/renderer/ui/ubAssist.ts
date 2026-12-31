@@ -130,7 +130,7 @@ export class UBAssist {
     }
     const ch = e.data ?? '';
     if (e.inputType === 'insertText' && /^[a-z_0-9$]+$/i.test(ch)) this.suggest(false);
-    else if (e.inputType === 'insertText' && (ch === ' ' || ch === '(')) this.suggest(false, true);
+    else if (e.inputType === 'insertText' && (ch === ' ' || ch === '(' || ch === '.')) this.suggest(false, true);
     else if (e.inputType === 'deleteContentBackward' && this.open) this.suggest(false);
     else this.close();
   }
@@ -172,6 +172,20 @@ export class UBAssist {
     const named = (prefix: string) => {
       for (const en of CATALOGUE) if (en.kind === 'value' && en.name.toLowerCase().startsWith(prefix)) add({ label: en.name, detail: firstSentence(en.desc), insert: en.name, entry: en }, en.name.slice(prefix.length));
     };
+    // a structure's fields after its dot, the program's types after "as"
+    const owner = /([a-z_][a-z0-9_]*)\s*(?:\((?:[^()]|\([^()]*\))*\))?\.$/i.exec(before)?.[1].toLowerCase();
+    if (owner || /^\s*dim\b.*\sas\s+$/i.test(before)) {
+      const types = this.yourTypes();
+      const type = owner && new RegExp(`\\b${owner}\\s*(?:\\([^)\\n]*\\))?\\s+as\\s+([a-z_][a-z0-9_]*)`, 'i').exec(this.ta.value)?.[1].toLowerCase();
+      for (const x of owner ? types.get(type ?? '') ?? [] : types.keys()) {
+        const s = p ? score(x, p) : 1;
+        if (s) items.push({ label: x, detail: owner ? `field of ${type}` : 'a type in your program', insert: x, yours: true, score: s });
+      }
+      if (!items.length || (items.length === 1 && items[0].label === p)) { this.close(); return; }
+      if (p) items.sort((a, b) => b.score - a.score);
+      this.show(items, c.start);
+      return;
+    }
     // what fits here?
     const head = HEADS.has(last2) ? last2 : HEADS.has(last) ? last : '';
     if (/(border|background|ink|pen|colour[12]?|color[12]?|charcolou?r\s*\([^)]*\))\s*(\([^)]*\))?\s*=?\s*$/i.test(before) || p.startsWith('c_')) named('c_');
@@ -207,12 +221,25 @@ export class UBAssist {
     if (items[0].score >= 2) for (let i = items.length - 1; i >= 0; i--) if (items[i].score < 2) items.splice(i, 1);
     // just typed a whole name exactly, and it's the only one: nothing to offer
     if (items.length === 1 && items[0].label.toLowerCase() === p && !forced) { this.close(); return; }
+    this.show(items, c.start);
+  }
+
+  private show(items: Item[], start: number): void {
     this.items = items.slice(0, 60);
     this.sel = 0;
-    this.start = c.start;
+    this.start = start;
     this.open = true;
     this.render();
     this.place();
+  }
+
+  /** The structures the program describes, with their fields. */
+  private yourTypes(): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    for (const m of this.ta.value.matchAll(/^[ \t]*type[ \t]+([a-z_][a-z0-9_]*)[^\n]*\n([\s\S]*?)^[ \t]*end[ \t]+type\b/gim)) {
+      out.set(m[1].toLowerCase(), m[2].replace(/('|\/\/|^[ \t]*;).*$/gm, '').toLowerCase().match(/[a-z_][a-z0-9_]*\$?/g) ?? []);
+    }
+    return out;
   }
 
   /** Is the word at the cursor complete as it is? */

@@ -39,6 +39,21 @@ async function test() {
   const s = $('.ub-ref-search'); s.value = 'explicit'; s.dispatchEvent(new Event('input'));
   check('a search from there finds commands', [...document.querySelectorAll('.ub-ref-row')].some((r) => r.textContent === 'option explicit'));
   s.focus(); key('Escape');
+  // structures: fields after the dot, types after as
+  const type = (t) => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); for (const c of t) document.execCommand('insertText', false, c); };
+  const offered = () => ($('.ub-ac')?.hidden ? [] : [...document.querySelectorAll('.ub-ac-row b')].map((x) => x.textContent));
+  const before = ta.value;
+  ta.setSelectionRange(0, ta.value.length); document.execCommand('insertText', false, 'type enemy\n  x, y // place\n  name$\nend type\ndim foes(7) as enemy\n');
+  type('dim boss as '); check('types are offered after as', offered().join() === 'enemy', offered().join());
+  type('enemy'); ta.setRangeText('\n', ta.value.length, ta.value.length, 'end');
+  type('foes(min(1, 2)).'); check('fields are offered after a dot', offered().join() === 'x,y,name$', offered().join());
+  type('na'); check('and while typing one', offered().join() === 'name$', offered().join());
+  key('Tab'); check('Tab puts it in', ta.value.endsWith('foes(min(1, 2)).name$'), ta.value.slice(-30));
+  ta.setSelectionRange(0, ta.value.length); document.execCommand('insertText', false, 'type car'); key('Enter');
+  check('Enter after type goes in a step', ta.value === 'type car\n  ', JSON.stringify(ta.value));
+  type('x'); key('Enter'); type('end type'); key('Enter');
+  check('and end type comes back out', ta.value === 'type car\n  x\nend type\n', JSON.stringify(ta.value));
+  ta.setSelectionRange(0, ta.value.length); document.execCommand('insertText', false, before);
   await ed.report();
   check('the compile report', /Result +compiled/.test($('.ub-report')?.textContent) && $('.ub-report').textContent.includes('Main program'), $('.ub-report')?.textContent);
   const b = $('.ub-report-box').getBoundingClientRect();

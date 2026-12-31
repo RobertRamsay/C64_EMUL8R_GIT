@@ -1,0 +1,54 @@
+// 45 STRUCTURES: a sky full of birds, each with its own place, speed, colour and name
+//
+// A type says what belongs together. dim makes one of them, or a whole list,
+// and a dot reaches one field: flock(3).x is where bird 3 is.
+
+type bird
+  x, y
+  speed, colour
+  name$
+end type
+
+const last = 7
+dim flock(last) as bird
+dim leader as bird
+
+border C_BLUE
+background C_BLUE
+ink C_WHITE
+cls
+print centre 0, "WHO IS IN FRONT?"
+
+for i = 0 to last
+  read flock(i).name$
+  flock(i).y = 4 + i * 2
+  flock(i).speed = random(2, 6)
+  flock(i).colour = choose(C_WHITE, C_YELLOW, C_CYAN, C_LIGHT_GREEN)
+next
+
+repeat 300
+  for i = 0 to last
+    fly i
+  next
+  leader = flock(0)                       // copies every field
+  for i = 1 to last
+    if flock(i).x > leader.x then leader = flock(i)
+  next
+  ink C_WHITE
+  print at 14, 22, "LEADER: "; leader.name$; "   "
+  wait frames 2
+end repeat
+
+print at 0, 23, "THAT'S ALL"
+end
+
+// a procedure is given the bird's number, and uses the list itself
+procedure fly(n)
+  char(flock(n).x / 8, flock(n).y) = 32
+  increase flock(n).x by flock(n).speed
+  if flock(n).x > 319 then flock(n).x = 0
+  char(flock(n).x / 8, flock(n).y) = 22   // V: a bird far away
+  charcolour(flock(n).x / 8, flock(n).y) = flock(n).colour
+end procedure
+
+data "ADA", "BOB", "CLEO", "DOT", "ELLA", "FINN", "GUS", "HOPE"

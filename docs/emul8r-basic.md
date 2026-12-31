@@ -81,6 +81,7 @@ words stay free for variables.
 | `const speed = 3` | fixed value (giving it another value is an error) |
 | `dim map(40, 25)` | arrays (several on one line: `dim a(5), b(5)`) |
 | `dim score = 10, name$` | declares plain variables; only needed with `option explicit` |
+| `type enemy` … `end type`, `dim foes(7) as enemy`, `foes(i).x` | structures: fields are numbers or texts; `foes(1) = foes(2)` and `swap` do all of them (each field is a variable or list of its own: `structs.ts`) |
 | `option explicit` | every variable needs a `dim` before it is used (in a project: in all scripts) |
 | `data`, `read`, `restore [label]`, `data left` | value lists (numbers and texts) |
 | `increase x by 5`, `decrease x`, `swap a, b` | change variables or list places |

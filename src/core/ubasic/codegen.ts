@@ -23,6 +23,7 @@ import type { SrcItem } from './asm';
 import { AsmFileError, AsmFiles, parseAsmFile, type AsmUnit } from './asmfile';
 import { decodeSample, sampleDivider, SAMPLE_MAX } from './ultimate-rt';
 import type { ReportData, ReportPart } from './report';
+import { expandStructs } from './structs';
 
 export interface CompileResult {
   /** the .prg file: load address then bytes */
@@ -142,6 +143,7 @@ function build(prog: Program, basicOff: boolean, opts: CompileOptions): CompileR
 
 /** Compile a program that's already been read (a project checks it first). */
 export function compileProgram(prog: Program, opts: CompileOptions = {}): CompileResult {
+  expandStructs(prog);
   prog = withLibrary(prog);
   let first = build(prog, false, opts);
   // included files with fixed places (a tune at $1000, a character set) are in the way: the code goes after them
@@ -575,12 +577,12 @@ class Gen {
           else { set.add(key(t.name)); if (s.k === 'for' || s.k === 'swap' || s.k === 'watch') seen(t.name); }
         }
         // machine code can use anything it names
-        if (s.k === 'asm') for (const l of s.lines) for (const w of l.text.toLowerCase().match(/[a-z_][a-z0-9_]*\$?/g) ?? []) seen(w);
+        if (s.k === 'asm') for (const l of s.lines) for (const w of l.text.toLowerCase().match(/[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?\$?/g) ?? []) seen(w);
         walkExprs(s, (e) => { if (e.k === 'var' || e.k === 'call') seen(e.name); });
       });
       if (!info) {
         for (const l of this.asmLines.length ? [...this.opts.files ?? []].filter(([p]) => this.asmLines.some((x) => x.path === p) || /\.(asm|s|a|inc|65s)$/i.test(p)) : []) {
-          for (const w of new TextDecoder('latin1').decode(l[1]).toLowerCase().match(/[a-z_][a-z0-9_]*\$?/g) ?? []) seen(w);
+          for (const w of new TextDecoder('latin1').decode(l[1]).toLowerCase().match(/[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?\$?/g) ?? []) seen(w);
         }
       }
     };
@@ -1019,6 +1021,8 @@ class Gen {
     for (const info of this.routines.values()) {
       scan(info.r.body, info);
       info.shared.forEach((n) => info.locals.delete(n));
+      // a structure's fields are the main program's, unless the procedure has a dim for it
+      for (const n of info.locals) if (n.includes('.') && !info.dims.has(n)) info.locals.delete(n);
     }
     // a name is one thing: a variable or a list, the procedure's own or the main program's
     for (const [n, at] of [...this.dims, ...[...this.routines.values()].flatMap((i) => [...i.dims])]) {
@@ -1058,6 +1062,7 @@ class Gen {
       case 'dimVar': return [{ line: s.line, col: s.col, name: s.name }];
       case 'read': return s.targets;
       case 'swap': return [s.a, s.b];
+      case 'copyStruct': return (s.swap ? [s.a, s.b] : [s.a]).flatMap((t) => s.fields.map((f) => fieldOf(t, f)));
       case 'call': {
         const params = this.routines.get(s.name)?.r.params ?? [];
         return s.args.flatMap((e, i) => (params[i]?.byref && e.k === 'var' ? [{ line: e.line, col: e.col, name: e.name }] : []));
@@ -1152,6 +1157,7 @@ class Gen {
         case 'spriteSet': return s.prop === 'speedx' || s.prop === 'speedy' ? 'set a sprite\'s speed' : null;
         case 'assign': case 'increase': return s.target.name.endsWith('$') ? 'use text' : null;
         case 'swap': return s.a.name.endsWith('$') ? 'use text' : null;
+        case 'copyStruct': return s.fields.some((f) => f.endsWith('$')) ? 'use text' : null;
         case 'waitFrac': return 'wait';
         case 'printCentre': return 'print';
         case 'drawText': return 'draw on the bitmap';
@@ -1383,6 +1389,7 @@ class Gen {
   /** option explicit: is there a dim for this variable, before this place? */
   private needDim(name: string, at: Pos): void {
     const r = this.cur;
+    if (name.includes('.') && !(r?.dims ?? this.dims).has(name) && !this.dims.has(name)) this.err(`There's no "${name}"`, at);
     if (!this.prog.explicit || r?.r.lib || r?.params.includes(name)) return;
     const own = !!r?.locals.has(name);
     const d = (own ? r!.dims : this.dims).get(name);
@@ -2465,7 +2472,16 @@ class Gen {
       case 'randomize': this.jsr('randomize'); return;
       // its memory is kept even when nothing uses it (the compile report says so)
       case 'dimVar': if (s.name.endsWith('$')) this.textLabel(s.name, s, true); else this.varLabel(s.name, s, true); return;
-      case 'dim': case 'shared': case 'spriteDefine': case 'includeSprites': return;
+      case 'copyStruct': {
+        // the places are worked out once, then each field is copied or swapped
+        const x = this.pinTarget(s.a), y = this.pinTarget(s.b);
+        for (const f of s.fields) {
+          if (s.swap) this.stmt({ line: s.line, col: s.col, k: 'swap', a: fieldOf(x, f), b: fieldOf(y, f) });
+          else this.assign(fieldOf(x, f), this.valueOf(fieldOf(y, f)));
+        }
+        return;
+      }
+      case 'dim': case 'dimStruct': case 'shared': case 'spriteDefine': case 'includeSprites': return;
       case 'spriteOnOff': case 'spriteSet': case 'move': case 'stopSprite': case 'waitSprite': case 'waitFire': case 'animate':
         return this.spriteStmt(s);
       case 'volume': case 'voiceGate': case 'voiceSet': case 'play': case 'stopMusic': case 'waitMusic': case 'sound': case 'filter':
@@ -2707,7 +2723,7 @@ class Gen {
       : /^\d+$/.test(t) ? parseInt(t, 10) : /^'.'$/.test(t) ? petscii(t[1])[0] : s.consts.get(t.toLowerCase()));
     const value = (text: string, at: Pos, writes = false): Operand => {
       const part = text[0] === '<' ? 'lo' : text[0] === '>' ? 'hi' : undefined;
-      const m = /^('.'|[$%]?[a-z0-9_]+\$?)\s*(?:([+-])\s*(\$[0-9a-f]+|\d+))?$/i.exec((part ? text.slice(1) : text).trim().replace(/^\((.*)\)$/, '$1').trim());
+      const m = /^('.'|[$%]?[a-z0-9_]+(?:\.[a-z_][a-z0-9_]*)?\$?)\s*(?:([+-])\s*(\$[0-9a-f]+|\d+))?$/i.exec((part ? text.slice(1) : text).trim().replace(/^\((.*)\)$/, '$1').trim());
       if (!m) this.err(`I can't read "${text}". Values are numbers ($D020, 53280, %1010), names, name+1, <name or >name`, at);
       const off = m[3] ? (m[2] === '-' ? -1 : 1) * literal(m[3])! : 0;
       const n = literal(m[1]);
@@ -3289,9 +3305,12 @@ function children(s: Stmt): Stmt[][] {
   return [];
 }
 
-function walk(body: Stmt[], fn: (s: Stmt) => void): void {
+export function walk(body: Stmt[], fn: (s: Stmt) => void): void {
   for (const s of body) { fn(s); for (const b of children(s)) walk(b, fn); }
 }
+
+/** one field of a whole structure */
+const fieldOf = (t: Target, f: string): Target => ({ line: t.line, col: t.col, name: `${t.name}.${f}`, ...(t.idx ? { idx: t.idx } : {}) });
 
 function exprsOf(s: Stmt): Expr[] {
   switch (s.k) {
@@ -3308,6 +3327,7 @@ function exprsOf(s: Stmt): Expr[] {
     case 'poke': case 'pokew': return [s.addr, s.e];
     case 'read': return s.targets.flatMap((t) => t.idx ?? []);
     case 'swap': return [...(s.a.idx ?? []), ...(s.b.idx ?? [])];
+    case 'copyStruct': return [...(s.a.idx ?? []), ...(s.swap ? [s.a, s.b] : [s.b]).flatMap((t) => s.fields.map((f) => fieldOf(t, f))).map((t): Expr => (t.idx ? { line: t.line, col: t.col, k: 'call', name: t.name, args: t.idx } : { line: t.line, col: t.col, k: 'var', name: t.name }))];
     case 'increase': return [...(s.target.idx ?? []), ...(s.by ? [s.by] : [])];
     case 'shuffle': return [s.from, s.to].filter((x): x is Expr => !!x);
     case 'printCentre': return [s.row, ...s.items.flatMap((i) => ('e' in i ? [i.e] : []))];
@@ -3348,7 +3368,7 @@ function walkExpr(e: Expr, fn: (e: Expr) => void): void {
   else if (e.k === 'joy') walkExpr(e.port, fn);
 }
 
-function walkExprs(s: Stmt, fn: (e: Expr) => void): void { for (const e of exprsOf(s)) walkExpr(e, fn); }
+export function walkExprs(s: Stmt, fn: (e: Expr) => void): void { for (const e of exprsOf(s)) walkExpr(e, fn); }
 
 /** Is this expression text (rather than a number)? Text names end in $. */
 export function isText(e: Expr): boolean {

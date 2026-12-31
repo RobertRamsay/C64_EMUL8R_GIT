@@ -94,6 +94,8 @@ export function lex(src: string): Tok[] {
     }
     const two = src.slice(i, i + 2);
     if (OPS2.includes(two)) { out.push({ t: 'op', v: two, line, col: start }); i += 2; continue; }
+    // a field: boss.x, foes(1).x
+    if (c === '.' && /[a-z_]/i.test(src[i + 1] ?? '') && /[a-z0-9_$)]/i.test(src[i - 1] ?? '')) { out.push({ t: 'op', v: c, line, col: start }); i++; continue; }
     if ('+-*/(),;:=<>'.includes(c)) { out.push({ t: 'op', v: c, line, col: start }); i++; continue; }
     throw new UBError(`Unexpected character "${c}"${charHint(two)}`, line, start);
   }
@@ -158,6 +160,10 @@ export type Stmt = Pos & (
   | { k: 'dim'; name: string; dims: number[] }
   /** dim score: a plain variable, declared (its first value is an assign after it) */
   | { k: 'dimVar'; name: string }
+  /** dim foes(7) as enemy: a structure; each field has a dim or dimVar of its own ("foes.x") beside this */
+  | { k: 'dimStruct'; name: string; type: string; fields: string[]; list: boolean }
+  /** foes(1) = foes(2) or swap foes(1), foes(2): every field (made by structs.ts) */
+  | { k: 'copyStruct'; a: Target; b: Target; fields: string[]; swap: boolean }
   /** several statements from one line (dim a(5), b(5)) */
   | { k: 'group'; body: Stmt[] }
   /** wait 0.5 seconds: the number of frames on PAL and on NTSC */
@@ -243,7 +249,7 @@ export interface Program { main: Stmt[]; routines: Routine[]; /** where the mach
   /** in a project: the last line of each script but the last */ scriptEnds?: number[] }
 
 import { EFFECT_NAMES, parseNote } from './sound-rt';
-import { otherWord } from './hints';
+import { closest, otherWord } from './hints';
 
 // ------------------------------------------------------------------ names
 
@@ -342,7 +348,18 @@ export function parse(src: string): Program {
     i = j;
   }
   const toks = lex(lines.join('\n'));
-  return new Parser(toks, defs, constants(toks, defs)).program();
+  return new Parser(toks, defs, constants(toks, defs), types(toks)).program();
+}
+
+/** All the structure types first too: a dim can come before its type, or be in another script. */
+function types(toks: Tok[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (let i = 0; i < toks.length - 1; i++) {
+    const prev = toks[i - 1];
+    if (toks[i].t !== 'id' || toks[i].v !== 'type' || toks[i + 1].t !== 'id' || (prev && prev.t !== 'nl' && prev.t !== 'eof' && !(prev.t === 'op' && prev.v === ':'))) continue;
+    try { const t = new Parser(toks).typeAt(i); if (!out.has(t.name)) out.set(t.name, t.fields); } catch { /* the real pass reports it */ }
+  }
+  return out;
 }
 
 /** All the constants first, so one can be used before the line that makes it (or in another script). */
@@ -388,6 +405,9 @@ export function spriteRows(rows: { text: string; line: number }[], defLine: numb
   return out;
 }
 
+/** what other languages call the types of numbers and texts */
+const OTHER_TYPES = new Set(['integer', 'int', 'number', 'string', 'text', 'byte', 'word', 'long', 'float', 'single', 'double', 'boolean', 'char']);
+
 class Parser {
   private p = 0;
   private routines: Routine[] = [];
@@ -401,12 +421,54 @@ class Parser {
   /** the program's own procedures and functions, wherever they are */
   private own = new Set<string>();
 
-  constructor(private toks: Tok[], private defs = new Map<number, { text: string; line: number }[]>(), private consts = new Map<string, number>()) {
+  constructor(private toks: Tok[], private defs = new Map<number, { text: string; line: number }[]>(), private consts = new Map<string, number>(), private types = new Map<string, string[]>()) {
     toks.forEach((t, i) => { if (t.t === 'id' && (t.v === 'procedure' || t.v === 'function')) { const n = toks[i + 1]; if (n?.t === 'id') this.own.add(n.v); } });
   }
 
   /** read just the "const" statement at token i (for the first pass) */
   constAt(i: number): void { this.p = i; this.statement(); }
+
+  /** read just the type block at token i (for the first pass) */
+  typeAt(i: number): { name: string; fields: string[] } { this.p = i; return this.typeBlock(); }
+
+  private typesMade = new Set<string>();
+  /** type name, then its fields (one or more to a line), then end type */
+  private typeBlock(): { name: string; fields: string[] } {
+    const t = this.tok;
+    this.p++;
+    const n = this.name('a name for the type');
+    if (n.v.endsWith('$')) this.err('A type\'s name has no $', n);
+    if (!this.atEol()) this.err(`The fields go on the lines after "type ${n.v}", then end type`);
+    const fields: string[] = [];
+    for (;;) {
+      this.skipNewlines();
+      if (this.isId('end') && this.isId('type', this.peek())) { this.p += 2; break; }
+      const f = this.tok;
+      if (f.t === 'eof') this.err('This type is missing its "end type"', t);
+      if (f.t !== 'id') this.err(`Expected a field's name but found ${this.desc(f)}`);
+      if (['end', 'type', 'const', 'dim', 'procedure', 'function', 'asm'].includes(f.v)) this.err(f.v === 'dim' ? 'Fields need no dim: just their names' : `"${f.v}" can't be a field. Is the "end type" missing?`);
+      this.p++;
+      if (this.isId('as')) { if (this.peek().t === 'id' && !OTHER_TYPES.has(String(this.peek().v))) this.err('A field is a number or a text (with $): it can\'t be another structure'); this.noTypes(); }
+      if (this.isOp('(')) this.err('A field can\'t be a list. Use more fields, or a list beside the structure');
+      if (this.isOp('=')) this.err('Fields have no first values here: they start at 0 (texts empty). Set them after the dim');
+      if (fields.includes(f.v)) this.err(`"${f.v}" is in this type twice`, f);
+      fields.push(f.v);
+      if (!this.acceptOp(',') && !this.atEol()) this.err(`Expected "," or the next line but found ${this.desc(this.tok)}`);
+    }
+    if (!fields.length) this.err('This type has no fields: write their names between type and end type, like x, y', t);
+    return { name: n.v, fields };
+  }
+
+  /** ".x" after the name of a structure, if it's there: "boss.x". Any word can be a field. */
+  private field(base: string): string {
+    if (!this.acceptOp('.')) return base;
+    const f = this.tok;
+    if (f.t !== 'id') return this.err(`Expected a field's name but found ${this.desc(f)}`);
+    this.p++;
+    if (this.isOp('.')) this.err('A field can\'t have fields of its own');
+    if (this.isOp('(') && this.toks[this.p - 3]?.t === 'id') this.err(`The number goes after the list's name: ${base}(0).${f.v}`);
+    return `${base}.${f.v}`;
+  }
 
   // --- token helpers
   private get tok(): Tok { return this.toks[this.p]; }
@@ -563,7 +625,22 @@ class Parser {
     if (t.t === 'num') this.err(`A line can't start with ${this.desc(t)}. Lines have no numbers here: to jump, write label again and goto again`);
     if (t.t !== 'id') this.err(`A line can't start with ${this.desc(t)}`);
     const w = t.v;
+    if (this.isOp('.', this.peek())) {
+      const target = this.place();
+      if (!this.isOp('=')) this.err(`To change a field write ${target.name} = value`);
+      this.p++;
+      return { ...at, k: 'assign', target, e: this.expr() };
+    }
     switch (w) {
+      case 'type':
+        if (this.peek().t === 'id' && !this.own.has(w)) {
+          if (this.inRoutine) this.err('A type goes in the main program, not in a procedure or function');
+          const made = this.typeBlock();
+          if (this.typesMade.has(made.name)) this.err(`There are two types called "${made.name}"`, t);
+          this.typesMade.add(made.name);
+          return null;
+        }
+        break;
       case 'print': this.p++; return { ...at, ...this.print() };
       case 'cls': this.p++; return { ...at, k: 'cls' };
       case 'border': case 'ink': {
@@ -590,8 +667,8 @@ class Parser {
         const endLine = this.tok.line;
         this.p++; // next
         if (this.kind() === 'id' && !this.atEol()) {
-          if (this.tok.v !== v.name) this.err(`This "next" is for "${this.tok.v}", but the loop is for "${v.name}"`);
-          this.p++;
+          const nt = this.tok, n = this.field(String(this.next().v));
+          if (n !== v.name) this.err(`This "next" is for "${n}", but the loop is for "${v.name}"`, nt);
         }
         return { ...at, endLine, k: 'for', v, from, to, step, body };
       }
@@ -913,7 +990,7 @@ class Parser {
           if (!this.isOp('(')) {
             // a plain variable, with a first value or without
             this.notConst(n);
-            if (this.isId('as')) this.noTypes();
+            if (this.isId('as')) return this.dimAs(n, p);
             const made: Stmt = { ...p, k: 'dimVar', name: n.v };
             return this.acceptOp('=') ? [made, { ...p, k: 'assign', target: { ...p, name: n.v }, e: this.expr() }] : [made];
           }
@@ -923,6 +1000,7 @@ class Parser {
           if (this.isOp(',')) this.err('Arrays can have one or two sizes, like dim map(40, 25)');
           this.expectOp(')');
           if (dims.some((d) => d < 0 || d > 8000)) this.err('An array size must be between 0 and 8000');
+          if (this.isId('as')) return this.dimAs(n, p, dims);
           if (this.isOp('=')) this.err('A list is filled one place at a time, like a(0) = 5, or with read and data');
           return [{ ...p, k: 'dim', name: n.v, dims }];
         };
@@ -989,10 +1067,9 @@ class Parser {
           this.p++;
           if (!this.acceptOp(';') && !this.acceptOp(',')) this.err('Put ; between the question and the variable, like: input "YOUR NAME"; name$');
         }
-        const n = this.target();
-        const idx = this.isOp('(') ? this.argList() : undefined;
+        const target = this.place();
         if (this.isOp(',')) this.err('One answer for each input: write a second input for the next one');
-        return { ...at, k: 'input', prompt, target: { ...n, idx } };
+        return { ...at, k: 'input', prompt, target };
       }
       case 'include': {
         this.p++;
@@ -1066,6 +1143,12 @@ class Parser {
       // a(1) = 5  or  proc(1, 2)
       const save = this.p;
       const args = this.argList();
+      if (this.isOp('.')) {
+        const name = this.field(nameTok.v);
+        if (!this.isOp('=')) this.err(`To change a field write ${nameTok.v}(0).${name.split('.')[1]} = value`);
+        this.p++;
+        return { ...at, k: 'assign', target: { ...at, name, idx: args }, e: this.expr() };
+      }
       if (this.acceptOp('=')) return { ...at, k: 'assign', target: { ...at, name: nameTok.v, idx: args }, e: this.expr() };
       if (this.atEol()) return { ...at, k: 'call', name: nameTok.v, args };
       this.p = save;
@@ -1082,7 +1165,7 @@ class Parser {
   private target(reading = false): Target {
     const t = this.name('a variable name');
     if (!reading) this.notConst(t);
-    return { line: t.line, col: t.col, name: t.v };
+    return { line: t.line, col: t.col, name: this.field(t.v) };
   }
 
   /** the constants met so far, in program order */
@@ -1095,8 +1178,25 @@ class Parser {
   /** a variable or list element to put something in */
   private place(): Target {
     const t = this.target();
-    if (this.isOp('(')) t.idx = this.argList();
+    if (this.isOp('(')) { t.idx = this.argList(); t.name = this.field(t.name); }
     return t;
+  }
+
+  /** dim boss as enemy / dim foes(7) as enemy: every field becomes a variable or a list */
+  private dimAs(n: Tok & { t: 'id' }, p: Pos, dims?: number[]): Stmt[] {
+    this.p++; // as
+    const t = this.tok, type = String(t.v), fields = t.t === 'id' ? this.types.get(type) : undefined;
+    if (!fields) {
+      if (t.t === 'id' && OTHER_TYPES.has(type)) this.noTypes();
+      const near = t.t === 'id' ? closest(type, this.types.keys()) : undefined;
+      return this.err(t.t === 'id' ? `There's no type called "${type}"${near ? `. Did you mean ${near}?` : `. Make it with type ${type}, its fields, and end type`}` : `Expected the name of a type but found ${this.desc(t)}`);
+    }
+    if (n.v.endsWith('$')) this.err('A structure\'s name has no $', n);
+    this.notConst(n);
+    this.p++;
+    if (this.isOp('=')) this.err(`A structure's fields start at 0 (texts empty). Set them on their own lines, like ${n.v}${dims ? '(0)' : ''}.${fields[0]} = 5`);
+    return [{ ...p, k: 'dimStruct', name: n.v, type, fields, list: !!dims },
+      ...fields.map((f): Stmt => (dims ? { ...p, k: 'dim', name: `${n.v}.${f}`, dims } : { ...p, k: 'dimVar', name: `${n.v}.${f}` }))];
   }
 
   private noTypes(): never { return this.err('Variables don\'t need a type: numbers are whole numbers from -32768 to 32767, and names ending in $ (like name$) hold text'); }
@@ -1224,7 +1324,7 @@ class Parser {
         const targets: Target[] = [];
         do {
           const t = this.target(true);
-          if (this.isOp('(')) t.idx = this.argList();
+          if (this.isOp('(')) { t.idx = this.argList(); t.name = this.field(t.name); }
           targets.push(t);
         } while (this.acceptOp(','));
         return { ...at, k: 'watch', targets };
@@ -1543,6 +1643,7 @@ class Parser {
       this.err(`Expected a number or a name but found ${this.desc(t)}`);
     }
     const w = t.v;
+    if (this.isOp('.', this.peek())) { const n = this.name('a value'); return { ...at, k: 'var', name: this.field(n.v) }; }
     if (w.startsWith('c_')) {
       const c = COLOURS[w.slice(2).replace('gray', 'grey')];
       if (c === undefined) this.err(`There's no colour called ${w.toUpperCase()}. The colours are C_BLACK, C_WHITE, C_RED, C_CYAN, C_PURPLE, C_GREEN, C_BLUE, C_YELLOW, C_ORANGE, C_BROWN, C_LIGHT_RED, C_DARK_GREY, C_GREY, C_LIGHT_GREEN, C_LIGHT_BLUE and C_LIGHT_GREY`);
@@ -1556,7 +1657,7 @@ class Parser {
     if ((w === 'address' || w === 'size') && this.isId('of', this.peek())) {
       this.p += 2;
       const n = this.anyName('the name of an included file');
-      return { ...at, k: 'call', name: w === 'address' ? '$address' : '$size', args: [{ line: n.line, col: n.col, k: 'var', name: n.v }] };
+      return { ...at, k: 'call', name: w === 'address' ? '$address' : '$size', args: [{ line: n.line, col: n.col, k: 'var', name: this.field(n.v) }] };
     }
     if (w === 'mouse' && this.peek().t === 'id' && ['x', 'y', 'left', 'right', 'button'].includes(String(this.peek().v))) {
       this.p += 2;
@@ -1634,7 +1735,7 @@ class Parser {
     }
     if (this.consts.has(w)) { this.p++; return { ...at, k: 'num', v: this.consts.get(w)! }; }
     const n = this.name('a value');
-    if (this.isOp('(')) return { ...at, k: 'call', name: n.v, args: this.argList() };
+    if (this.isOp('(')) { const args = this.argList(); return { ...at, k: 'call', name: this.field(n.v), args }; }
     return { ...at, k: 'var', name: n.v };
   }
 }

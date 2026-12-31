@@ -58,6 +58,7 @@ export const LIMITS_GROUPS: { title: string; points: string[] }[] = [
       'Numbers are whole, from -32768 to 32767. Going past the end wraps round. Only speeds and waits take fractions.',
       'A text holds up to 80 characters, or up to 255 with text size. A text in a data line holds up to 253, and input takes up to two screen lines.',
       'A list has one or two sizes, each up to 8000, so dim a(8000) has 8001 places. A number takes 2 bytes. A text takes 81, or its text size and one more, and one text list can take up to 24576 bytes.',
+      'A structure (type) can have any number of fields, each a number or a text. A field can\'t be a list or another structure, and a whole structure can\'t be given to a procedure.',
       'Names can be any length, and every letter counts. Capitals and small letters are the same.',
       'There is no limit on how many variables, constants, lists, procedures or labels you have, apart from memory.',
     ],

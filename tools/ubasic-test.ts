@@ -116,7 +116,7 @@ end define
 // ------------------------------------------------------------- parts
 // Each part below is on its own. With no --part, this program starts itself once for each part,
 // several side by side, and shows what they say in order.
-const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC', 'fixes and additions of 0.4.61', 'option explicit, dim and the compile report (0.4.65)'];
+const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC', 'fixes and additions of 0.4.61', 'option explicit, dim and the compile report (0.4.65)', 'structures (0.4.65)'];
 const EX_PARTS = 14;
 const arg = process.argv.indexOf('--part') < 0 ? '' : process.argv[process.argv.indexOf('--part') + 1];
 const EX_PART = /^examples#\d+$/.test(arg) ? +arg.split('#')[1] : -1;
@@ -2392,6 +2392,53 @@ if (part('option explicit, dim and the compile report (0.4.65)')) {
   check('limits: blocks 80 deep', run(nest + 'poke 49152, 55\n' + 'end if\nnext\n'.repeat(40)).ram[49152] === 55);
   compileError('limits: a text list too big', 'dim t$(303)\nprint t$(1)', /make it smaller/);
   check('limits: the biggest text list', compile('dim t$(302)\nprint t$(1)').end > 0);
+}
+
+if (part('structures (0.4.65)')) {
+  const T = 'type enemy\n  x, y // place\n  hp\n  name$\nend type\n';
+  screenHas('fields of one and of a list', `${T}dim boss as enemy\ndim foes(3) as enemy\nboss.x = 7\nboss.name$ = "ZORG"\nfor i = 0 to 3\nfoes(i).x = i * 10\nfoes(i).name$ = "F" + str$(i)\nnext\nprint boss.name$; boss.x; "/"; foes(2).x + foes(3).x; foes(1).name$; foes(1).y`, ['ZORG7/50F10']);
+  screenHas('copying whole ones', `${T}dim boss as enemy, foes(3) as enemy\nfoes(1).x = 5 : foes(1).hp = 6 : foes(1).name$ = "A"\nboss = foes(1)\nfoes(2) = boss\nboss.x = 1\nfoes(3) = foes(2)\nprint boss.x; boss.hp; boss.name$; foes(3).x; foes(3).hp; foes(3).name$`, ['16A56A']);
+  screenHas('swapping whole ones', `${T}dim foes(3) as enemy\nfoes(1).x = 5 : foes(1).name$ = "A"\nfoes(2).x = 8 : foes(2).name$ = "B"\nswap foes(1), foes(2)\nprint foes(1).x; foes(1).name$; foes(2).x; foes(2).name$`, ['8B5A']);
+  screenHas('the place is worked out once, also from a field that changes', `${T}dim boss as enemy, foes(3) as enemy\nfunction n()\nshared calls\nincrease calls\nreturn 2\nend function\nfoes(2).x = 1 : foes(2).y = 9 : foes(1).y = 4\nboss = foes(n())\nprint calls; boss.x; boss.y\nboss.x = 2\nboss = foes(boss.x)\nprint "K"; boss.x; boss.y`, ['119', 'K19']);
+  screenHas('procedures use the main program\'s without shared, dim makes their own', `${T}dim boss as enemy, foes(3) as enemy\nprocedure hit(n)\ndecrease foes(n).hp by 2\nboss.hp = boss.hp + 1\nend procedure\nprocedure other\ndim boss as enemy\nboss.hp = 99\nend procedure\nfoes(1).hp = 10\nhit 1\nhit 1\nother\nprint foes(1).hp; "-"; boss.hp`, ['6-2']);
+  screenHas('other commands on fields', `${T}dim b as enemy, f(3) as enemy\nread b.x, f(1).y, b.name$\nincrease f(1).y by b.x\nswap b.x, f(1).y\nfor b.hp = 1 to 3\nnext b.hp\nprint b.x; f(1).y; b.name$; b.hp; len(b.name$)\nif b.x > f(1).y and b.name$ = "HI" then print "YES"\ndata 3, 4, "HI"`, ['73HI42', 'YES']);
+  screenHas('byref with fields', `${T}dim b as enemy, f(3) as enemy\nprocedure add(byref v, n)\nv = v + n\nend procedure\nadd b.x, 5\nadd f(2).x, 6\nprint b.x; f(2).x`, ['56']);
+  screenHas('two sizes, option explicit, command words as fields', `option explicit\ntype cell\ncolour, speed, key, print, x\nend type\ndim g(4, 3) as cell, c as cell\ng(2, 1).colour = 3\ng(2, 1).print = 4\ng(2, 2) = g(2, 1)\nc = g(2, 2)\nc.key = 5\nprint g(2, 2).colour; c.print; c.key; g(1, 2).colour`, ['3450']);
+  screenHas('names that are command words', `${T}dim line as enemy, fill(3) as enemy\nline.x = 4\nfill(1).x = 5\nfill(2) = line\nprint line.x; fill(1).x; fill(2).x`, ['454']);
+  screenHas('fields in asm, address of', `${T}dim b as enemy, f(3) as enemy\nb.x = 5\nf(0).y = 8\nasm\ninc b.x\nlda f.y\nsta b.y\nlda b.x+1\nsta b.hp\nend asm\nprint b.x; b.y; b.hp; peek(address of f.y); size of f.y`, ['68088']);
+  screenHas('type and as are still names', 'type = 4\nas = 5\nprint type; as', ['45']);
+  screenHas('in a raster procedure', 'type bar\nline, col\nend type\ndim b as bar, c as bar\non raster 100 call show\nc.col = 7\nwait frames 3\nprint "R"; b.col\nprocedure show\nb = c\nend procedure', ['R7']);
+  // no slower or bigger than lists
+  const size = (s: string) => { const r = compile(s); return r.codeEnd - r.start; };
+  check('a field costs what a list does', size('type t\nx\nend type\ndim f(9) as t\nfor i = 0 to 9\nf(i).x = i\nnext') === size('dim f(9)\nfor i = 0 to 9\nf(i) = i\nnext'));
+  compileError('no such field', `${T}dim b as enemy\nb.z = 1`, /enemy has no field "z".*Its fields are x, y, hp, name\$/, 7);
+  compileError('a text field without its $', `${T}dim b as enemy\nprint b.name`, /Did you mean name\$/, 7);
+  compileError('no such structure', `${T}dim boss as enemy\nbos.x = 1`, /"bos" isn't a structure/, 7);
+  compileError('a list without a place', `${T}dim f(3) as enemy\nf.x = 1`, /say which one, like f\(0\)\.x/, 7);
+  compileError('one with a place', `${T}dim b as enemy\nb(1).x = 1`, /not a list: write b\.x/, 7);
+  compileError('the place after the field', `${T}dim f(3) as enemy\nf.x(1) = 1`, /f\(0\)\.x/, 7);
+  compileError('a whole one in print', `${T}dim b as enemy\nprint b`, /whole enemy/, 7);
+  compileError('a whole one as a number', `${T}dim b as enemy\nb = 5`, /set its fields/, 7);
+  compileError('a number from a whole one', `${T}dim b as enemy\nq = b`, /whole enemy/, 7);
+  compileError('two types', `${T}type car\nx\nend type\ndim b as enemy, c as car\nb = c`, /same type/, 10);
+  compileError('given to a procedure', `${T}dim f(3) as enemy\nprocedure p(n)\nend procedure\np f(1)`, /number of the place/, 9);
+  compileError('no such type', `${T}dim b as enmy`, /no type called "enmy".*Did you mean enemy/, 6);
+  compileError('dim as integer', 'dim b as integer', /don't need a type/);
+  compileError('dim(…) as string', 'dim b(3) as string', /don't need a type/);
+  compileError('type without end type', 'type enemy\nx\ny', /missing its "end type"/, 1);
+  compileError('type with no fields', 'type enemy\nend type', /no fields/, 1);
+  compileError('a field twice', 'type e\nx\nx\nend type', /twice/, 3);
+  compileError('a field that is a list', 'type e\nx(3)\nend type', /can't be a list/, 2);
+  compileError('two types of one name', 'type e\nx\nend type\ntype e\ny\nend type', /two types/, 4);
+  compileError('dim twice', `${T}dim b as enemy\ndim b as enemy`, /already has a dim/, 7);
+  compileError('a structure and a variable', `${T}dim b as enemy\ndim b`, /something else too/, 6);
+  compileError('a place outside', `${T}dim f(3) as enemy\nf(4).x = 1`, /outside/, 7);
+  compileError('a field nobody has, in asm', `${T}dim b as enemy\nasm\nlda b.q\nend asm`, /no field "q"/, 8);
+  const p: Project = { name: 'p', start: 0, scripts: [{ name: 'main', text: 'foes(1).x = 4\nshow' }, { name: 'more', text: `${T}dim foes(3) as enemy\nprocedure show\nprint foes(1).x\nend procedure` }] };
+  let bad = ''; try { compileProject(p); } catch (e) { bad = String(e); }
+  check('project: the type and dim in another script', !bad, bad);
+  const rep = compileProject({ name: 'p', start: 0, scripts: [{ name: 'a', text: `${T}dim b as enemy, f(3) as enemy\nb.x = f(1).x\nprint b.x` }] }, { report: true }).report!;
+  check('report: each field by name', ['b.x', 'b.name$', 'f.x(3)'].every((n) => rep.vars.some((v) => v.name === n)) && rep.vars.find((v) => v.name === 'b.y')?.unused === 'never used' && !rep.vars.find((v) => v.name === 'b.x')?.unused, JSON.stringify(rep.vars));
 }
 
 console.log(failures ? `${failures} test(s) failed in "${arg}"` : `ok: ${arg}`);

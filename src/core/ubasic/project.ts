@@ -76,7 +76,7 @@ export function badScriptName(name: string, others: string[]): string | null {
 }
 
 /** Which commands may be outside a function or procedure in a script other than the start script. */
-const DECLARATIONS = new Set(['dim', 'dimVar', 'spriteDefine', 'includeSprites', 'watch']);
+const DECLARATIONS = new Set(['dim', 'dimVar', 'dimStruct', 'spriteDefine', 'includeSprites', 'watch']);
 
 export interface ProjectResult extends CompileResult {
   /** each script's first line in the joined program, less one (by script index) */
