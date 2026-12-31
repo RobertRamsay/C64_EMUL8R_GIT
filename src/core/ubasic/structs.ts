@@ -117,7 +117,17 @@ export function expandStructs(prog: Program): void {
           }
           break;
         case 'asm':
-          for (const l of s.lines) for (const m of l.text.replace(/;.*$|\/\/.*$/, '').toLowerCase().matchAll(/([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*\$?)/g)) check(m[0], false, { line: l.line, col: m.index + 1 }, true);
+          {
+            const labels = new Set(s.lines.flatMap((l) => /^\s*([a-z_][a-z0-9_]*)\s*:/i.exec(l.text)?.[1].toLowerCase() ?? []));
+            for (const l of s.lines) {
+              // what the instruction works on: not its label, its name, texts or the comment
+              const text = l.text.replace(/"[^"]*"|'.'/g, (q) => ' '.repeat(q.length)).replace(/;.*$|\/\/.*$/, '').toLowerCase();
+              const from = /^\s*(?:[a-z_][a-z0-9_]*\s*:)?\s*[.!]?[a-z]*/.exec(text)![0].length;
+              for (const m of text.slice(from).matchAll(/(?<![a-z0-9_$%.])[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?\$?/g)) {
+                if (m[0].includes('.') || !labels.has(m[0])) check(m[0], false, { line: l.line, col: from + m.index + 1 }, true);
+              }
+            }
+          }
           break;
       }
       // address of foes.x and size of foes.x are about the whole list
@@ -130,7 +140,8 @@ export function expandStructs(prog: Program): void {
   };
   run(prog.main, null);
   for (const r of prog.routines) {
-    for (const p of r.params) if (p.def?.k === 'var' && main.has(p.def.name)) err('A parameter can\'t be a whole structure', p.def);
+    // a default value is worked out where the procedure is called: it uses the main program's
+    for (const p of r.params) if (p.def) run([{ line: r.line, col: r.col, k: 'return', e: p.def }], null);
     run(r.body, r);
   }
 }

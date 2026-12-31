@@ -250,7 +250,8 @@ export interface Program { main: Stmt[]; routines: Routine[]; /** where the mach
   /** where the text screen is (screen at $0C00) */ screenAt?: { addr: number } & Pos;
   /** how many characters each text holds (text size 255); 80 without it */ textSize?: { max: number } & Pos;
   /** option explicit: every variable needs a dim before it's used */ explicit?: Pos;
-  /** in a project: the last line of each script but the last */ scriptEnds?: number[] }
+  /** in a project: the last line of each script but the last */ scriptEnds?: number[];
+  /** a command taken for an assembler file's label: its mistake, if there's no such label after all */ notRead?: UBError }
 
 import { EFFECT_NAMES, parseNote } from './sound-rt';
 import { closest, otherWord } from './hints';
@@ -425,13 +426,29 @@ class Parser {
   private inRoutine: Routine | null = null;
   /** the program's own procedures and functions, wherever they are */
   private own = new Set<string>();
+  /** it includes assembler files: their labels are commands too, and may have the name of a later one */
+  private hasAsm = false;
 
   constructor(private toks: Tok[], private defs = new Map<number, { text: string; line: number }[]>(), private consts = new Map<string, number>(), private types = new Map<string, string[]>()) {
+    this.hasAsm = toks.some((t, i) => t.t === 'id' && t.v === 'include' && this.isId('asm', toks[i + 1]));
     toks.forEach((t, i) => { if (t.t === 'id' && (t.v === 'procedure' || t.v === 'function')) { const n = toks[i + 1]; if (n?.t === 'id') this.own.add(n.v); } });
   }
 
   /** read just the "const" statement at token i (for the first pass) */
   constAt(i: number): void { this.p = i; this.statement(); }
+
+  /** Reads a command, unless it makes no sense as one and may be a label in an assembler file: then null, to call it. */
+  private orLabel<T>(read: () => T): T | null {
+    const from = this.p;
+    try { return read(); } catch (e) {
+      if (!this.hasAsm || !(e instanceof UBError)) throw e;
+      this.p = from;
+      this.notRead ??= e;
+      return null;
+    }
+  }
+  /** why the first of those wasn't a command (see Program.notRead) */
+  private notRead?: UBError;
 
   /** read just the type block at token i (for the first pass) */
   typeAt(i: number): { name: string; fields: string[] } { this.p = i; return this.typeBlock(); }
@@ -583,7 +600,7 @@ class Parser {
       scriptEnds.push(this.tok.line);
       this.p++;
     }
-    return { main, routines: this.routines, codeAt: this.codeAt, sid2: this.sid2, screenAt: this.screenAt, textSize: this.textSize, explicit: this.explicit, scriptEnds };
+    return { main, routines: this.routines, codeAt: this.codeAt, sid2: this.sid2, screenAt: this.screenAt, textSize: this.textSize, explicit: this.explicit, scriptEnds, notRead: this.notRead };
   }
 
   /** Is the next thing one of these block enders? ('end x' is two words.) */
@@ -625,7 +642,7 @@ class Parser {
     const t = this.tok;
     const at = this.pos(t);
     const before = this.toks[this.p - 1];
-    this.other = t.t === 'id' && otherWord(t.v) && !(t.v === 'on' && this.isId('raster', this.peek())) ? t : null;
+    this.other = t.t === 'id' && otherWord(t.v) && !this.isOp('=', this.peek()) && !(t.v === 'on' && this.isId('raster', this.peek())) ? t : null;
     if (t.t === 'num' && before && (this.isId('then', before) || this.isId('else', before))) this.err(`Lines have no numbers here. Put label again at that place, and write goto again after ${before.v}`);
     if (t.t === 'num') this.err(`A line can't start with ${this.desc(t)}. Lines have no numbers here: to jump, write label again and goto again`);
     if (t.t !== 'id') this.err(`A line can't start with ${this.desc(t)}`);
@@ -640,7 +657,8 @@ class Parser {
       case 'type':
         if (this.peek().t === 'id' && !this.own.has(w)) {
           if (this.inRoutine) this.err('A type goes in the main program, not in a procedure or function');
-          const made = this.typeBlock();
+          const made = this.orLabel(() => this.typeBlock());
+          if (!made) break;
           if (this.typesMade.has(made.name)) this.err(`There are two types called "${made.name}"`, t);
           this.typesMade.add(made.name);
           return null;
@@ -744,7 +762,7 @@ class Parser {
           this.explicit ??= at;
           return null;
         }
-        if (this.peek().t === 'id' && !this.own.has(w)) this.err('The only option is option explicit: every variable then needs a dim before it\'s used', this.peek());
+        if (this.peek().t === 'id' && !this.own.has(w) && !this.hasAsm) this.err('The only option is option explicit: every variable then needs a dim before it\'s used', this.peek());
         break;
       case 'text':
         if (this.isId('size', this.peek())) {
@@ -1127,7 +1145,7 @@ class Parser {
       }
     }
     if (LATER_WORDS.has(w) && !this.own.has(w) && !this.isOp('=', this.peek()) && !this.isOp('(', this.peek())) {
-      const c = this.later(w);
+      const c = this.orLabel(() => this.later(w));
       if (c) return { ...at, ...c } as Stmt;
     }
     if (w === 'charset' && this.peek().t === 'id' && !['upper', 'lower'].includes(String(this.peek().v))) { this.p++; return { ...at, k: 'charsetUse', name: this.name('a character set name').v }; }

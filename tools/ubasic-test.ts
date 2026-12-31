@@ -116,7 +116,7 @@ end define
 // ------------------------------------------------------------- parts
 // Each part below is on its own. With no --part, this program starts itself once for each part,
 // several side by side, and shows what they say in order.
-const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC', 'fixes and additions of 0.4.61', 'option explicit, dim and the compile report (0.4.70)', 'text on a bitmap (0.4.70)', 'structures (0.4.70)', 'sort, triangle, hex$, either, keep (0.4.70)'];
+const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC', 'fixes and additions of 0.4.61', 'option explicit, dim and the compile report (0.4.70)', 'text on a bitmap (0.4.70)', 'structures (0.4.70)', 'sort, triangle, hex$, either, keep (0.4.70)', 'fixes after the review of 0.4.70'];
 const EX_PARTS = 14;
 const arg = process.argv.indexOf('--part') < 0 ? '' : process.argv[process.argv.indexOf('--part') + 1];
 const EX_PART = /^examples#\d+$/.test(arg) ? +arg.split('#')[1] : -1;
@@ -2374,6 +2374,7 @@ if (part('option explicit, dim and the compile report (0.4.70)')) {
   const about = { name: 'game', path: 'C:/x/game.ub', date: new Date(2026, 0, 2, 3, 4, 5), version: '9.9', errors: [], warnings: [] };
   const text = compileReport(r, about);
   check('report: the text', ['game', 'C:/x/game.ub', '2 January 2026, 03:04:05', 'C64EMUL8R 9.9', 'any C64', 'onlynever', 'option explicit'].every((t) => text.includes(t)), text);
+  check('report: a second SID is said', /second SID chip/.test(compileReport(compileProject(proj('voice note(4) = "C4"'), { report: true }), about)));
   check('report: a program with a mistake', /NOT compiled/.test(compileReport(null, { ...about, errors: ['Line 1: x'] })));
   // every example: the pieces add up there too
   const dir = 'examples/emul8r-basic', bad: string[] = [];
@@ -2517,6 +2518,19 @@ if (part('sort, triangle, hex$, either, keep (0.4.70)')) {
   compileError('sort a plain list by', 'dim t(4)\nsort t by x', /isn't one/, 2);
   compileError('sort in a raster procedure', 'dim q(3)\non raster 100 call p\nprocedure p\nsort q\nend procedure', /takes too long/, 4);
 
+  // the built-in commands written in BASIC don't trip over the program's own names
+  {
+    const uses = ['mode M_BITMAP\ncircle 50, 50, 9', 'mode M_BITMAP\nfilled circle 50, 50, 9', 'mode M_BITMAP\nbox 1, 1 to 9, 9', 'mode M_BITMAP\nfilled box 1, 1 to 9, 9', 'fill 1, 1, 2, 2, 42, 1', 'print centre 1, "A"',
+      'print distance(1, 2, 3, 4)', 'print digits$(1, 2)', 'print repeat$("A", 2)', 'mode M_BITMAP\ntriangle 1, 1 to 2, 2 to 3, 3', 'mode M_BITMAP\nfilled triangle 1, 1 to 2, 2 to 3, 3', 'print hex$(1)', 'print bin$(1)'];
+    const bad: string[] = [];
+    for (const n of 'a b d e h j l n r s t w x y xa xb ha hb da db sa sb ea eb x1 y1 x2 y2 x3 y3 cx cy ch col row t$ r$'.split(' ')) {
+      for (const u of uses) for (const d of [`dim ${n}(3)\n`, ...(n.endsWith('$') ? [] : [`procedure ${n}\nend procedure\n`, `type z9\nq\nend type\ndim ${n} as z9\n`])]) try { compile(d + u); } catch (e) { bad.push(`${n}, ${u}: ${e}`); }
+    }
+    check('built-in commands and lists or procedures called x, y, t$...', !bad.length, bad.slice(0, 5).join('\n'));
+  }
+  screenHas('lists called x and t$ beside commands that use such names', 'text size 255\ndim x(3), t$(3), n(2)\nx(1) = 5\nt$(1) = "KEPT"\nn(1) = 8\nfill 0, 20, 3, 1, 42, 1\nprint repeat$("AB", 2); digits$(7, 3); hex$(255); x(1); t$(1); n(1)', ['ABAB007FF5KEPT8', '***']);
+  compileError('a built-in command given text', 'print hex$("A")', /^hex\$ needs a number here/);
+
   // filled triangles: every pixel well inside is set, every one well outside is not, and no gaps in a row
   const pixels = (src: string) => { const c = run(`mode M_BITMAP\n${src}\npoke 53000, 1\nforever\nend forever`, 400); return { done: c.ram[53000] === 1, at: (x: number, y: number) => (c.ram[0x2000 + (y >> 3) * 320 + (x >> 3) * 8 + (y & 7)] >> (7 - (x & 7))) & 1 }; };
   for (const t of [[160, 20, 60, 180, 260, 120], [0, 0, 319, 199, 319, 0], [10, 10, 10, 190, 300, 100], [50, 100, 250, 100, 150, 20], [20, 150, 300, 150, 100, 150], [100, 50, 102, 190, 104, 51], [-40, 60, 200, -30, 380, 230], [30, 30, 30, 30, 30, 30]]) {
@@ -2537,6 +2551,43 @@ if (part('sort, triangle, hex$, either, keep (0.4.70)')) {
     }
     check(`filled triangle ${t.join(' ')}`, !bad, bad);
   }
+}
+
+if (part('fixes after the review of 0.4.70')) {
+  const T = 'type enemy\nx, y\nname$\nend type\n';
+  const bm = (src: string, files?: Map<string, Uint8Array>) => compile(src, { files }).warnings.filter((w) => /shows a bitmap/.test(w.message)).length;
+  screenHas('text with dots in asm is no structure', `${T}dim b as enemy\nb.x = 6\nasm\njmp over\n.text "WWW.C64.COM b.q"\nover: inc b.x ; b.q too\nend asm\nprint "N"; b.x`, ['N7']);
+  compileError('a whole structure in asm', `${T}dim b as enemy\nasm\nlda b\nend asm`, /whole enemy/, 7);
+  check('a label in asm with a structure\'s name is fine', compile(`${T}dim loop as enemy\nasm\nldx #3\nloop: dex\nbne loop\nend asm`).end > 0);
+  screenHas('defaults: a variable with its dim further down', 'option explicit\nprocedure p(a = score)\nprint "D"; a\nend procedure\ndim score = 5\np', ['D5']);
+  compileError('defaults: still need a dim', 'option explicit\nprocedure p(a = scoer)\nprint a\nend procedure\ndim score\np', /"scoer" has no dim/);
+  screenHas('defaults: either, hex$, sqr, fields', `${T}dim f(2) as enemy\nf(1).x = 3\nprocedure p(a = either(1, 2, 3), b$ = hex$(255), c = sqr(81), d = f(1).x)\nprint "D"; a; b$; c; d\nend procedure\np`, ['D2FF93']);
+  compileError('defaults: a field that is not there', `${T}dim f(2) as enemy\nprocedure p(d = f(1).z)\nend procedure\np`, /no field "z"/);
+  compileError('hints: choice is an ordinary name', 'option explicit\nchoice = 1', /Add dim choice/);
+  compileError('hints: the real mistake is said', 'local = val(a$', /Expected "\)"/);
+  // no warning about a bitmap when something else may change the mode
+  const split = (body: string) => `mode M_BITMAP\non raster 150 call split\nprint "S"\nprocedure split\n${body}\nend procedure`;
+  check('bitmap: none with a split screen in asm', bm(split('asm\nlda #$1b\nsta $d011\nend asm')) === 0);
+  check('bitmap: none with a poke worked out, sys, or an interrupt of its own', bm('v = 53248\nmode M_BITMAP\npoke v + 17, 27\nprint "S"') === 0 && bm(split('sys 49152')) === 0
+    && bm('asm\nlda #0\nsta $0314\nend asm\nmode M_BITMAP\nprint "S"') === 0);
+  check('bitmap: still said beside pokes to the screen, colours and the border', bm('mode M_BITMAP\nfor i = 0 to 9\npoke 1024 + i, 16\npoke 55296 + i * 40 + 3, 1\npoke 53280, i\nnext\nprint "S"') === 1 && bm(split('border 1')) === 1);
+  check('bitmap: a jump out of a procedure back in text mode', bm('mode M_BITMAP\nif key then p\nlabel menu\nprint "S"\nprocedure p\nmode M_TEXT\ngoto menu\nend procedure') === 0);
+  // the report
+  const rep = (text: string) => compileProject({ name: 'p', start: 0, scripts: [{ name: 'a', text }] }, { report: true }).report!;
+  check('report: the Ultimate in a value', rep('print ultimate time$').ultimate.join() === 'ultimate commands' && rep('print is ultimate').ultimate.length === 0);
+  const by = rep('procedure middle(byref x, byref y)\nx = 160\ny = 100\nend procedure\nmiddle a, b\nprint a; b');
+  check('report: byref answers are used', !by.vars.some((v) => v.unused), JSON.stringify(by.vars));
+  const df = rep('score = 4\nprocedure p(a = f(), b = score)\nprint a; b\nend procedure\nfunction f()\nreturn 2\nend function\np');
+  check('report: what defaults use is used', !df.vars.some((v) => v.unused) && !df.parts.some((x) => x.unused), JSON.stringify(df));
+  // assembler files' labels with the names of new commands
+  const asm = (label: string) => new Map([['s.asm', new TextEncoder().encode(`${label}:\n  sta $c000\n  stx $c001\n  rts\n`)]]);
+  const runs = (label: string, call: string) => { const c = boot(`include asm "s.asm"\nq = 9\n${call}`, asm(label)); for (let i = 0; i < 20; i++) c.runFrame(); return `${c.ram[0xc000]},${c.ram[0xc001]}`; };
+  for (const [l, call, want] of [['sort', 'sort 1, 2', '1,2'], ['sort', 'sort q', '9,0'], ['triangle', 'triangle 5', '5,0'], ['keep', 'keep q', '9,0'], ['type', 'type q', '9,0'], ['option', 'option q', '9,0']]) {
+    let got = ''; try { got = runs(l, call); } catch (e) { got = String(e); }
+    check(`an assembler file's label: ${call}`, got === want, got);
+  }
+  { let got = ''; try { compile('include asm "s.asm"\ntriangle 5', { files: asm('other') }); } catch (e) { got = (e as Error).message; } check('without such a label the mistake is the command\'s', /between x and y/.test(got), got); }
+  { let ok = false; try { const c = boot('include asm "s.asm"\ndim a(2)\na(0) = 5\nsort a\nprint a(2)', asm('other')); for (let i = 0; i < 20; i++) c.runFrame(); ok = screen(c).includes('5'); } catch (e) { console.log(String(e)); } check('sort itself works beside an assembler file', ok); }
 }
 
 console.log(failures ? `${failures} test(s) failed in "${arg}"` : `ok: ${arg}`);

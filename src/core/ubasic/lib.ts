@@ -211,12 +211,23 @@ export const LIB_NAMES: Record<string, string> = { ub_fill: 'fill (built in)', u
   ub_tri: 'triangle (built in)', ub_ftri: 'filled triangle (built in)', 'ub_hex$': 'hex$ (built in)', 'ub_bin$': 'bin$ (built in)',
   ub_distance: 'distance (built in)', 'ub_digits$': 'digits$ (built in)', 'ub_repeat$': 'repeat$ (built in)' };
 
+/** what the library's own variables start with: a program's list, procedure or file called x mustn't get in their way */
+export const LIB_VAR = 'ub__';
+
+/** The library with its variables (its parameters, and what it gives a value) renamed. */
+function privateNames(src: string): string {
+  const mine = new Set<string>();
+  for (const m of src.matchAll(/^(?:procedure|function)\s+\S+?\((.*)\)\s*$/gm)) for (const p of m[1].split(',')) mine.add(p.split('=')[0].trim());
+  for (const m of src.matchAll(/(?:^\s*|\bthen\s+|\bfor\s+)([a-z][a-z0-9]*\$?)\s*=/gm)) mine.add(m[1]);
+  return src.replace(/^\s*'.*$/gm, '').replace(/"[^"]*"|[a-z_][a-z0-9_]*\$?/g, (w) => (mine.has(w) ? LIB_VAR + w : w));
+}
+
 const parsed = new Map<number, Routine[]>();
 
 /** A fresh copy of the library's procedures (marked lib), for texts of up to textMax characters. */
 export function libRoutines(textMax = 80): Routine[] {
   let lib = parsed.get(textMax);
-  if (!lib) parsed.set(textMax, lib = parse(LIB_SOURCE.replace(/TEXTMAX/g, String(textMax))).routines);
+  if (!lib) parsed.set(textMax, lib = parse(privateNames(LIB_SOURCE).replace(/TEXTMAX/g, String(textMax))).routines);
   // the tree is never changed by the code generator, so sharing it is fine
   return lib.map((r) => ({ ...r, lib: true }));
 }

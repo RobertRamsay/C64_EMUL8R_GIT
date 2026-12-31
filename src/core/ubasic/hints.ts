@@ -18,7 +18,6 @@ const OTHER = new Map<string, string>([
   ['local', 'A variable you set in a procedure is its own already. To say so write dim name'],
   ['static', 'To keep a value between calls write keep name'],
   ['iif', 'To pick one of two values write either(condition, a, b)'],
-  ['choice', 'To pick one of two values write either(condition, a, b)'],
   ['def', 'Write function name(a) ... end function, or procedure name ... end procedure'],
   ['true', 'Write 1 for true (anything but 0 counts as true)'],
   ['false', 'Write 0 for false'],

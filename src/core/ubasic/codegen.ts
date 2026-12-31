@@ -16,7 +16,7 @@ import { parseSid } from '../loaders';
 import { bitmapTextWarnings } from './bitmap-text';
 import { closest, hintFor, otherWord } from './hints';
 import { BUILTINS, COLOURS, COMMAND_WORDS, foldConst, LATER_FUNCS, LATER_WORDS, parse, RESERVED, UBError, type CmdOp, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
-import { LIB_FOR, LIB_FUNCS, LIB_NAMES, libRoutines } from './lib';
+import { LIB_FOR, LIB_FUNCS, LIB_NAMES, LIB_VAR, libRoutines } from './lib';
 import { TEXT_BUILTINS, type PrintItem, type Target } from './parser';
 import { opcodeFor, type Mode } from '../disasm';
 import { FRAME_LINE, RASTER_MAX } from './input-rt';
@@ -186,7 +186,7 @@ function withLibrary(prog: Program): Program {
     add1(s.k === 'cmd' ? LIB_FOR[s.op] : s.k === 'call' && s.name.startsWith('ub_') ? s.name : s.k === 'printCentre' ? 'ub_centre' : undefined);
   });
   look(prog.main);
-  prog.routines.forEach((r) => look(r.body));
+  prog.routines.forEach((r) => { look(r.body); for (const p of r.params) if (p.def) look([{ line: r.line, col: r.col, k: 'return', e: p.def }]); });
   const add = lib.filter((r) => need.has(r.name) && !prog.routines.some((u) => u.name === r.name));
   return add.length ? { ...prog, routines: [...prog.routines, ...add] } : prog;
 }
@@ -229,6 +229,8 @@ class Gen {
   private arrays = new Map<string, { dims: number[]; label: string; at: Pos }>();
   /** the main program's variables declared with dim */
   private dims = new Map<string, Pos>();
+  /** default values of parameters: worked out at the call, not where they're written */
+  private defaults = new Set<Pos>();
   /** for the compile report: the pieces of the program as they're made */
   private parts: ReportPart[] = [];
   private userLabels = new Map<string, Pos>();
@@ -583,6 +585,11 @@ class Gen {
         if (s.k === 'asm') for (const l of s.lines) for (const w of l.text.toLowerCase().match(/[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?\$?/g) ?? []) seen(w);
         walkExprs(s, (e) => { if (e.k === 'var' || e.k === 'call') seen(e.name); });
       });
+      // defaults are worked out by the caller; what comes back through byref is used there
+      for (const p of info?.r.params ?? []) {
+        if (p.byref) read.add(key(p.name));
+        if (p.def) walkExpr(p.def, (e) => { if (e.k !== 'var' && e.k !== 'call') return; if (this.arrays.has(e.name)) lists.add(e.name); else if (this.routines.has(e.name)) called.add(e.name); else read.add('|' + e.name); });
+      }
       if (!info) {
         for (const l of this.asmLines.length ? [...this.opts.files ?? []].filter(([p]) => this.asmLines.some((x) => x.path === p) || /\.(asm|s|a|inc|65s)$/i.test(p)) : []) {
           for (const w of new TextDecoder('latin1').decode(l[1]).toLowerCase().match(/[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?\$?/g) ?? []) seen(w);
@@ -614,6 +621,7 @@ class Gen {
     const ultimate = new Set<string>();
     const all = (body: Stmt[]) => walk(body, (s) => {
       if (s.k === 'ultimate') ultimate.add('ultimate commands');
+      walkExprs(s, (e) => { if (e.k === 'call' && /^\$u(rep\$|stat\$|byte|len|err|time\$|model\$)$/.test(e.name)) ultimate.add('ultimate commands'); });
       if (s.k === 'reu') ultimate.add('REU memory');
       if (s.k === 'playSample') ultimate.add('samples');
       if (s.k === 'cmd' && s.op === 'speed') ultimate.add('speed');
@@ -933,6 +941,7 @@ class Gen {
       const info: RInfo = { r, label: 'r_' + r.name, params, locals: new Set(), dims: new Map(), kept: new Set(), shared: new Set(), calls: [] };
       this.names.set(info.label, LIB_NAMES[r.name] ?? r.name);
       this.routines.set(r.name, info);
+      for (const p of r.params) if (p.def) walkExpr(p.def, (e) => this.defaults.add(e));
     }
     const scan = (body: Stmt[], info: RInfo | null) => walk(body, (s) => {
       if (s.k === 'dimVar') {
@@ -1387,7 +1396,7 @@ class Gen {
   }
 
   private undeclared(name: string, at: Pos, names: Iterable<string>, where = ''): never {
-    const hint = COLOURS[name] !== undefined ? `Did you mean C_${name.toUpperCase()}?` : hintFor(name, names) ?? `Add dim ${name}`;
+    const hint = COLOURS[name] !== undefined ? `Did you mean C_${name.toUpperCase()}?` : (() => { const near = closest(name, names); return near && `Did you mean ${near}?`; })() ?? `Add dim ${name}`;
     this.err(`"${name}" has no dim${where}, and with option explicit every variable needs one. ${hint}`, at);
   }
 
@@ -1403,7 +1412,7 @@ class Gen {
       this.undeclared(name, at, [...(r ? [...r.params, ...r.dims.keys()] : []), ...this.dims.keys()]);
     }
     // a procedure can be written above the main program's dims: it runs when it's called
-    if (r && !own) return;
+    if ((r && !own) || this.defaults.has(at)) return;
     const script = (line: number) => (this.prog.scriptEnds ?? []).filter((e) => e < line).length;
     if (script(at.line) === script(d.line) && (at.line < d.line || (at.line === d.line && at.col < d.col))) this.err(`"${name}" is used before its dim: put the dim above this`, at);
   }
@@ -1426,7 +1435,7 @@ class Gen {
   }
   private slot(label: string, name?: string): string {
     this.a.bss(label, 2);
-    if (name && !this.names.has(label)) this.names.set(label, name);
+    if (name && !this.names.has(label)) this.names.set(label, name.replace(LIB_VAR, ''));
     return label;
   }
   private hiddenVar(): string { return this.slot(`t_${this.hidden++}`, '(work space)'); }
@@ -1434,7 +1443,7 @@ class Gen {
   // ------------------------------------------------------------ text
   private tslot(label: string, name?: string): string {
     this.a.bss(label, this.textBytes);
-    if (name && !this.names.has(label)) this.names.set(label, name);
+    if (name && !this.names.has(label)) this.names.set(label, name.replace(LIB_VAR, ''));
     return label;
   }
 
@@ -2085,6 +2094,7 @@ class Gen {
     }
     const all = params.map((p, i) => args[i] ?? p.def!);
     params.forEach((p, i) => {
+      if (r.r.lib && p.name.endsWith('$') !== isText(all[i])) this.err(`${(LIB_NAMES[r.r.name] ?? r.r.name).replace(' (built in)', '')} needs ${p.name.endsWith('$') ? 'text here, but this is a number. str$(n) turns a number into text' : 'a number here, but this is text. val(…) reads a number from text'}`, all[i]);
       if (p.name.endsWith('$') && !isText(all[i])) this.err(`"${p.name}" of "${r.r.name}" is text: give it text, like "HELLO" or str$(n)`, all[i]);
       if (!p.name.endsWith('$') && isText(all[i])) this.err(`"${p.name}" of "${r.r.name}" is a number, but this is text. val(…) reads a number from text`, all[i]);
     });
@@ -2379,6 +2389,7 @@ class Gen {
         const r = this.routines.get(s.name);
         if (!r) {
           if (this.callAsm(s.name, s.args, s)) return;
+          if (this.prog.notRead?.line === s.line) throw this.prog.notRead;
           if (this.arrays.has(s.name)) this.err(`"${s.name}" is an array: to set a value write ${s.name}(number) = value`, s);
           const own = [...this.routines.values()].filter((x) => !x.r.lib && !x.r.isFunction).map((x) => x.r.name);
           const words = [...own, ...[...RESERVED, ...COMMAND_WORDS, ...LATER_WORDS].filter((x) => !BUILTINS[x])];
@@ -2415,6 +2426,8 @@ class Gen {
       }
       case 'sort': {
         const key = s.by ? `${s.name}.${s.by}` : s.name, arr = this.arrays.get(key);
+        // an assembler file's label called sort, given a variable
+        if (!arr && !s.by && !s.from && this.callAsm('sort', [{ line: s.line, col: s.col, k: 'var', name: s.name }], s)) return;
         if (!arr) this.err(`There's no list called "${s.name}". Make one first with dim ${s.name}(size)`, s);
         if (arr.dims.length > 1) this.err(`"${s.name}" is a table with two sizes; sort works on a list with one`, s);
         const p = { line: s.line, col: s.col };

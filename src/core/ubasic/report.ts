@@ -69,7 +69,7 @@ export function compileReport(result: ProjectResult | null, about: ReportAbout):
     ['Compiled', `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`],
     ['Made with', `C64EMUL8R ${about.version}`],
     ...(about.machine ? [['Emulating', about.machine]] : []),
-    ...(result?.report ? [['Runs on', result.report.ultimate.length ? `C64 Ultimate (it uses ${result.report.ultimate.join(', ')})` : 'any C64, and the C64 Ultimate']] : []),
+    ...(result?.report ? [['Runs on', result.report.ultimate.length ? `C64 Ultimate (it uses ${result.report.ultimate.join(', ')})` : result.sid2 ? 'a C64 with a second SID chip, or the C64 Ultimate' : 'any C64, and the C64 Ultimate']] : []),
     ['Result', result ? `compiled${about.warnings.length ? `, with ${about.warnings.length} warning${about.warnings.length === 1 ? '' : 's'}` : ', no problems'}` : 'NOT compiled'],
   ].map(([k, v]) => `${k.padEnd(10)} ${v}`));
   if (about.errors.length) { title('Mistakes'); out.push(...about.errors.map((x) => '  ' + x)); }
