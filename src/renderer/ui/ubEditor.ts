@@ -11,6 +11,7 @@ import { disassemble } from '../../core/disasm';
 import { btn, dropdown, h, menuItem, toast } from './dom';
 import { UBAssist } from './ubAssist';
 import { openReference } from './ubReference';
+import { linesApart, sameVersion, UBHistory, type Version } from './ubHistory';
 import { compileReport } from '../../core/ubasic/report';
 import { editCharset, editSpriteFrame, readCharset, type CharsetFile } from './ubPixels';
 import { devMachineProject } from '../../core/ubasic/devmachine';
@@ -498,6 +499,7 @@ export class UBEditor {
       this.folder ? menuItem('Project settings…', () => void this.settingsOfProject()) : null,
       this.folder ? menuItem('Show the project folder', () => void this.reveal('')) : null,
     ]);
+    const backMenu = dropdown(btn('Go back', { icon: 'back', cls: 'small ub-back-btn', title: 'Go back to the program as it was one of the last times it compiled' }), () => this.versions(), false, 'scroll');
     const resize = h('div', { class: 'ub-resize', title: 'Drag to resize' });
 
     this.pane.append(
@@ -505,7 +507,7 @@ export class UBEditor {
         this.titleEl,
         btn('Run', { icon: 'play', cls: 'small primary', title: 'Compile and run (Ctrl+Enter or F5)', onClick: () => void this.run() }),
         btn('Run on Ultimate', { icon: 'ultimate', cls: 'small ub-ult-btn', title: 'Compile and run on a real C64 Ultimate on your network (Ctrl+Shift+Enter). Its address is in Settings > Ultimate', onClick: () => void this.sendToUltimate() }),
-        newMenu, openMenu, saveMenu, examplesMenu, moreMenu,
+        backMenu, newMenu, openMenu, saveMenu, examplesMenu, moreMenu,
         btn('Reference', { icon: 'help', cls: 'small ub-ref-btn', title: 'Every command, with examples (F1 on a word opens its page)', onClick: () => this.reference() }),
         this.mcBtn,
         this.todoBtn,
@@ -554,6 +556,7 @@ export class UBEditor {
     document.getElementById('screen-wrap')!.addEventListener('focus', () => this.setFull(false));
     resize.addEventListener('mousedown', (e) => this.startResize(e));
     this.check();
+    this.openHistory();
     this.setOpen(s.open, false);
     if (folderAt) void this.reopen(folderAt);
     window.addEventListener('focus', () => { if (this.folder) void this.syncFolder(); else void this.lookAgain(); });
@@ -1221,6 +1224,7 @@ export class UBEditor {
       // a project is saved as .ubp: the .ub file stays as it was
       if (this.app.settings.ub.path) {
         this.app.settings.ub.path = '';
+        this.openHistory(true, true);
         toast('This program is a project now: Save puts it in a new .ubp file (the .ub file stays as it was)', false, 5000);
       }
     }
@@ -1731,6 +1735,7 @@ export class UBEditor {
       if (err) { toast(`${this.where(err)}: ${err.msg}`, true, 5000); this.jumpTo(err); }
       return { problem: err };
     }
+    this.keepVersion();
     await this.app.attach(`${this.baseName()}.prg`, r.prg, true, undefined, undefined, r.sid2, { machine: this.folder?.config.machine });
     this.debugHooks(r);
     document.getElementById('screen-wrap')?.focus();
@@ -1870,6 +1875,7 @@ export class UBEditor {
     const r = this.check();
     const err = this.problems.find((p) => p.kind === 'err');
     if (!r || err) { if (err) { toast(`Fix ${this.where(err).toLowerCase()} first: ${err.msg}`, true, 5000); this.jumpTo(err); } return; }
+    this.keepVersion();
     const path = await window.host.saveFile(`${this.baseName()}.prg`, r.prg, PRG_FILTERS);
     if (path) toast(`Saved ${path.split(/[\\/]/).pop()} (${r.prg.length} bytes): it runs on any C64`);
   }
@@ -2040,6 +2046,7 @@ export class UBEditor {
     const r = this.check();
     const err = this.problems.find((p) => p.kind === 'err');
     if (!r || err) { if (err) { toast(`${this.where(err)}: ${err.msg}`, true, 5000); this.jumpTo(err); } return; }
+    this.keepVersion();
     await this.app.sendToUltimate({ name: `${this.baseName()}.prg`, data: r.prg },
       r.sid2 ? `. Its second SID is at ${hex4(r.sid2)}: the Ultimate needs one set there too` : '');
   }
@@ -2121,15 +2128,16 @@ export class UBEditor {
   }
 
   /** Everything needed to put the editor back as it was. */
-  mcpSnapshot(): { proj: Project; isProject: boolean; path: string; saved: string; drafts: ReadonlyMap<string, string>; tabs?: string[]; active?: string } {
+  mcpSnapshot(): { proj: Project; isProject: boolean; path: string; saved: string; drafts: ReadonlyMap<string, string>; tabs?: string[]; active?: string; scratch?: number } {
     this.flush();
     const s = this.app.settings.ub;
-    return { proj: { ...this.proj, scripts: this.proj.scripts.map((x) => ({ ...x })), todo: copyTodo(this.proj.todo ?? emptyTodo()) }, isProject: this.isProject, path: s.path, saved: s.saved, drafts: this.folder ? this.allDrafts() : new Map(this.drafts), tabs: this.folder ? [...this.folder.tabs] : undefined, active: this.folder?.active };
+    return { proj: { ...this.proj, scripts: this.proj.scripts.map((x) => ({ ...x })), todo: copyTodo(this.proj.todo ?? emptyTodo()) }, isProject: this.isProject, path: s.path, saved: s.saved, scratch: s.scratch, drafts: this.folder ? this.allDrafts() : new Map(this.drafts), tabs: this.folder ? [...this.folder.tabs] : undefined, active: this.folder?.active };
   }
 
-  async mcpRestore(x: { proj: Project; isProject: boolean; path: string; saved: string; drafts: ReadonlyMap<string, string>; tabs?: string[]; active?: string }): Promise<void> {
+  async mcpRestore(x: { proj: Project; isProject: boolean; path: string; saved: string; drafts: ReadonlyMap<string, string>; tabs?: string[]; active?: string; scratch?: number }): Promise<void> {
     if (x.tabs) { await this.openFolder(x.path, { drafts: x.drafts, tabs: x.tabs, active: x.active, todo: x.proj.todo }); return; }
     await this.replace(x.proj, x.isProject, x.path, 'the program from before', x.saved, false, x.drafts);
+    if (!x.path && x.scratch !== undefined) { this.app.settings.ub.scratch = x.scratch; this.openHistory(); }
   }
 
   /** Put a program or project in the editor (the caller has checked for unsaved work). */
@@ -2174,6 +2182,103 @@ export class UBEditor {
     return { started: true, ...summary(result), warnings: this.problems.filter((p) => p.kind === 'warn').map((p) => this.problemOut(p)) };
   }
 
+  // ------------------------------------------------------------ go back
+  private history = new UBHistory((e) => { if (!this.historyFailed) toast(`Could not keep this version for Go back: ${(e as Error).message ?? e}`, true, 6000); this.historyFailed = true; });
+  private historyFailed = false;
+
+  /** The versions of what's in the editor now. fresh: a new program without a file; carry: the same program under a new name. */
+  private openHistory(fresh = false, carry = false): void {
+    const s = this.app.settings.ub;
+    if (fresh) s.scratch = ++s.scratchLast;
+    void this.history.open(s.path || `not saved ${s.scratch}`, carry);
+  }
+
+  /** The program and the assembler files with it, as they are now. */
+  private async sources(): Promise<Version['files']> {
+    this.flush();
+    const f = this.folder, out: Version['files'] = {};
+    if (!f) {
+      out[''] = this.isProject ? writeProject({ ...this.proj, todo: undefined }) : this.proj.scripts[0].text;
+      for (const { path } of neededFiles(this.allText(), this.files)) if (isAsm(path)) { const d = this.drafts.get(path) ?? this.files.get(path); if (d !== undefined) out[path] = typeof d === 'string' ? d : decodeText(d); }
+      return out;
+    }
+    if (!f.blank) for (const x of this.proj.scripts) out[`${x.name}.ub`] = x.text;
+    for (const { path } of f.files.filter((x) => isAsm(x.path) && !x.path.startsWith(`${BUILD_DIR}/`))) {
+      const d = this.drafts.get(path) ?? await window.host.readFile(f.abs(path)).then(decodeText, () => undefined);
+      if (d !== undefined) out[path] = d;
+    }
+    return out;
+  }
+
+  /** It compiled: keep it in the list. */
+  private keepVersion(): void {
+    const at = Date.now();
+    this.keeping = this.sources().then((files) => this.history.add({ at, ok: true, files }));
+  }
+  private keeping: Promise<void> = Promise.resolve();
+
+  /** The Go back menu. */
+  private versions(): HTMLElement[] {
+    const box = h('div', {}), note = h('div', { class: 'ub-versions-note' });
+    void (async () => {
+      await this.keeping;
+      const [list, now] = await Promise.all([this.history.ready(), this.sources()]);
+      note.textContent = list.length ? `What you have now is kept in this list too. Your saved files change only when you save${this.folder ? ' or run' : ''}.`
+        : 'Nothing to go back to yet. Each time this program compiles when you run, send or build it, it\'s kept here: the last 10 times.';
+      const today = new Date().toDateString();
+      box.replaceChildren(...list.map((v) => {
+        const d = new Date(v.at), same = sameVersion(v, now), n = same ? 0 : linesApart(v.files, now);
+        const it = menuItem('', () => { if (!same) void this.goBack(v); });
+        const day = d.toDateString() === today ? 'today' : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+        it.replaceChildren(h('span', { class: 'ub-version' + (v.ok ? '' : ' not') }, h('b', {}, `${v.ok ? 'COMPILE OK' : 'NOT COMPILED'}  ${d.toLocaleTimeString()}`),
+          h('small', {}, `${day} \u00b7 ${same ? 'what you have now' : n ? `${n} line${n === 1 ? '' : 's'} different` : 'lines in another order'}`)));
+        it.disabled = same;
+        return it;
+      }));
+    })();
+    return [h('div', { class: 'menu-title' }, 'Go back to'), box, note];
+  }
+
+  private async goBack(v: Version): Promise<void> {
+    const f = this.folder, now = await this.sources();
+    if (f !== this.folder) return;
+    await this.history.add({ at: Date.now(), ok: false, files: now });
+    if (f !== this.folder) return;
+    clearTimeout(this.checkTimer);
+    const gone: string[] = [];
+    for (const [path, text] of Object.entries(v.files)) {
+      if (!path || now[path] === text) continue;
+      const i = f ? this.scriptAt(path) : -1;
+      if (i >= 0) {
+        const ta = this.tas[i], pos = Math.min(ta.selectionStart, text.length), top = ta.scrollTop;
+        this.proj.scripts[i].text = ta.value = text;
+        ta.setSelectionRange(pos, pos);
+        ta.scrollTop = top;
+        continue;
+      }
+      if (now[path] === undefined && f) { gone.push(path); continue; }
+      if (f && !f.base.has(path)) f.base.set(path, now[path]);
+      this.asm.reload(path, text);
+      this.asmChanged(path, text, now[path] ?? '');
+    }
+    if (!f && v.files[''] !== now['']) {
+      const text = v.files[''], pos = this.ta.selectionStart, top = this.ta.scrollTop, was = this.cur, todo = this.proj.todo;
+      this.isProject = /^'[^\n]*\n@project /.test(text);
+      this.proj = this.isProject ? { ...readProject(text), todo } : { name: 'program', start: 0, scripts: [{ name: 'main', text }], todo };
+      this.cur = Math.min(was, this.proj.scripts.length - 1);
+      this.showList();
+      this.buildTextareas();
+      if (this.cur === was) { const p = Math.min(pos, this.ta.value.length); this.ta.setSelectionRange(p, p); this.ta.scrollTop = top; }
+    }
+    await this.loadIncludes(false);
+    this.store();
+    this.check();
+    this.updateDraw();
+    this.edit.focus();
+    const kept = this.history.list.some((x) => x.ok && sameVersion(x, now)) ? 'COMPILE OK' : 'NOT COMPILED';
+    toast(`Back to ${new Date(v.at).toLocaleTimeString()}. What you had is in the list as ${kept}${gone.length ? `. Not in the project any more, so left out: ${gone.join(', ')}` : ''}`, false, 5000);
+  }
+
   // ------------------------------------------------------------ files
   /** Ask before throwing away unsaved changes. */
   private async okToDiscard(): Promise<boolean> {
@@ -2212,6 +2317,7 @@ export class UBEditor {
     const s = this.app.settings.ub;
     s.path = path;
     s.saved = saved;
+    this.openHistory(!path);
     this.files.clear(); this.tried.clear(); this.missing.clear();
     this.drafts = new Map(drafts);
     this.closeAsm();
@@ -2295,6 +2401,7 @@ export class UBEditor {
         const p = await window.host.saveFile(`${base}.${this.isProject ? PROJECT_EXT : 'ub'}`, data, this.isProject ? PROJECT_FILTERS : PROGRAM_FILTERS);
         if (!p) return false;
         s.path = p;
+        this.openHistory(false, true);
         this.files.clear(); this.tried.clear(); this.missing.clear();
       }
     } catch (e) {
@@ -2814,6 +2921,7 @@ export class UBEditor {
         this.built = `✓ Built ${name} in ${(ms / 1000).toFixed(1)} s · ${(data.length - 2).toLocaleString('en')} bytes at ${hex4(load)}-${hex4(load + data.length - 3)}`;
       } catch (e) { this.problems.push({ script: 0, line: 0, col: 0, msg: `KickAssembler finished, but ${(e as Error).message ?? e}`, kind: 'err', built: true }); }
     }
+    if (out) this.keepVersion();
     void this.syncFolder();
     this.check();
     const first = this.problems.find((p) => p.kind === 'err');

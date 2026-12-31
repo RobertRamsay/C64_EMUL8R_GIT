@@ -566,13 +566,16 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-file { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
 .ub-bar:not(.tight) .ub-narrow, .ub-bar.tight .ub-wide, .ub-bar.tight .ub-title { display: none; }
 .ub-bar.tight:not(.rows) { flex-wrap: nowrap; }
+.ub-bar.tight { gap: 3px; }
+.ub-bar.tight .btn.small { padding-left: 4.5px; padding-right: 4.5px; }
 .ub-bar.tight > * { flex: none; }
 .ub-bar.tight > .ub-file { flex: 0 1 auto; min-width: 50px; }
 .ub-bar.tight > .tb-spacer { flex: 1; }
 .ub-bar.tight .btn.primary ~ .btn:not(.ub-ref-btn):not(.primary) span { display: none; }
 .ub-bar.tight .ub-ult-btn svg { display: none; }
 .ub-bar.tight .ub-ult-btn::after { content: 'Ultimate'; }
-.ub-bar.tight .dropdown svg, .ub-bar.tight .ub-ref-btn svg { display: none; }
+.ub-bar.tight .dropdown .btn:not(.ub-back-btn) svg, .ub-bar.tight .ub-ref-btn svg { display: none; }
+.ub-bar.tight .btn.ub-back-btn span { display: none; }
 .ub-file.dirty::after { content: ' ●'; color: var(--warn); }
 .modal.us { width: min(820px, 94vw); height: min(640px, 90vh); }
 .us .modal-nav { width: 200px; }
@@ -877,6 +880,20 @@ body.pure.idle, body.pure.idle * { cursor: none !important; }
 .ub-popup { position: fixed; top: 0; left: 0; z-index: 90; max-height: 90vh; overflow-y: auto; font-size: 13px; }
 .menu .ub-recent { min-width: 0; width: 225px; }
 .menu .ub-recent b, .menu .ub-recent small { display: block; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the Go back menu, and Help > How to update */
+.menu .ub-version { min-width: 215px; }
+.menu .ub-version b, .menu .ub-version small { display: block; }
+.menu .ub-version b { font-weight: 600; white-space: pre; }
+.menu .ub-version.not b { color: var(--warn, #e0b050); }
+.menu .ub-version small { color: var(--muted); font-size: 11px; }
+.menu button:disabled { opacity: .55; cursor: default; }
+.ub-versions-note { padding: 6px 10px; max-width: 260px; white-space: normal; color: var(--muted); font-size: 11.5px; line-height: 1.4; }
+.howto-page { overflow: auto; line-height: 1.5; }
+.howto-page ol { margin: 0; padding: 14px 20px 0 40px; }
+.howto-page li { margin-bottom: 7px; }
+.howto-page p { margin: 6px 20px 0; color: var(--muted); }
+.howto-page dd { display: flex; align-items: center; gap: 10px; }
+.howto-path { overflow-wrap: anywhere; user-select: text; color: var(--silver-hi); }
 .menu .ub-recent small { color: var(--muted); font-size: 11px; }
 .ub-tabs { flex: none; display: flex; overflow-x: auto; scrollbar-width: none; background: var(--bg1); border-bottom: 1px solid var(--line); font-size: 12px; }
 .ub-tabs::-webkit-scrollbar { display: none; }

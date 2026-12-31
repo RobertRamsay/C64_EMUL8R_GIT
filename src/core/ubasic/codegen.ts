@@ -2433,8 +2433,10 @@ class Gen {
         const p = { line: s.line, col: s.col };
         const num = (v: number): Expr => ({ ...p, k: 'num', v });
         const bin = (op: string, l: Expr, r: Expr): Expr => ({ ...p, k: 'bin', op, l, r });
-        const lo = this.pin(s.from ?? num(0)), hi = this.pin(s.to ?? num(arr.dims[0]));
-        for (const x of [lo, hi]) { const c = foldConst(x); if (c !== undefined && (c < 0 || c > arr.dims[0])) this.err(`${c} is outside "${s.name}", which goes from 0 to ${arr.dims[0]}`, x); }
+        for (const x of [s.from, s.to]) { const c = x && foldConst(x); if (c !== undefined && (c < 0 || c > arr.dims[0])) this.err(`${c} is outside "${s.name}", which goes from 0 to ${arr.dims[0]}`, x!); }
+        // worked out while it runs: never past the ends of the list, where other variables are
+        const inside = (e: Expr, name: string, end: number): Expr => (foldConst(e) !== undefined ? e : this.pin({ ...p, k: 'call', name, args: [e, num(end)] }));
+        const lo = inside(s.from ?? num(0), 'max', 0), hi = inside(s.to ?? num(arr.dims[0]), 'min', arr.dims[0]);
         const done = a.fresh();
         this.jumpIfFalse(bin('<', lo, hi), done);
         if (!s.by && !key.endsWith('$')) {
@@ -2525,8 +2527,10 @@ class Gen {
         const p = { line: s.line, col: s.col };
         const num = (v: number): Expr => ({ ...p, k: 'num', v });
         const bin = (op: string, l: Expr, r: Expr): Expr => ({ ...p, k: 'bin', op, l, r });
-        const lo = this.pin(s.from ?? num(0)), hi = this.pin(s.to ?? num(arr.dims[0]));
-        for (const x of [lo, hi]) { const c = foldConst(x); if (c !== undefined && (c < 0 || c > arr.dims[0])) this.err(`${c} is outside "${s.name}", which goes from 0 to ${arr.dims[0]}`, x); }
+        for (const x of [s.from, s.to]) { const c = x && foldConst(x); if (c !== undefined && (c < 0 || c > arr.dims[0])) this.err(`${c} is outside "${s.name}", which goes from 0 to ${arr.dims[0]}`, x!); }
+        // worked out while it runs: never past the ends of the list, where other variables are
+        const inside = (e: Expr, name: string, end: number): Expr => (foldConst(e) !== undefined ? e : this.pin({ ...p, k: 'call', name, args: [e, num(end)] }));
+        const lo = inside(s.from ?? num(0), 'max', 0), hi = inside(s.to ?? num(arr.dims[0]), 'min', arr.dims[0]);
         const i: Target = { ...p, name: '#' + this.hiddenVar() }, j: Target = { ...p, name: '#' + this.hiddenVar() };
         const at = (t: Target): Target => ({ ...p, name: s.name, idx: [this.valueOf(t)] });
         this.stmt({ ...p, k: 'for', v: i, from: hi, to: bin('+', lo, num(1)), step: num(-1), body: [

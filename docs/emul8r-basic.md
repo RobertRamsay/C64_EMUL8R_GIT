@@ -476,6 +476,10 @@ in the debugger with variables by name in the Watch tab.
   the line the cursor is on, as soon as the line compiles: address, bytes,
   instruction, and a plain note ("; prints a number", "; border colour").
   Loop counting and jumping back are shown on the closing line (`next`, `end while`).
+- **Go back** (beside Run): the last 10 versions of each program that compiled when it was run, sent
+  or built, with their time. Going back keeps what was there as NOT COMPILED (the last 5 of those).
+  The program's own file isn't changed; in a project folder, running saves as always. The lists are in
+  `history/` in the app's data folder (`src/renderer/ui/ubHistory.ts`).
 - **Compile report** (Save menu; `npm run ub -- game.ub --report`): sizes, addresses of the
   procedures and variables, what is never used, and the settings, as text to copy or save
   (`src/core/ubasic/report.ts`).

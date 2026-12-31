@@ -25,6 +25,7 @@ const ICONS: Record<string, string> = {
   play: '<path d="M7 5l12 7-12 7z"/>',
   freeze: '<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5"/>',
   pause: '<path d="M8 5v14M16 5v14"/>',
+  back: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a5.5 5.5 0 0 1 0 11h-4"/>',
   reset: '<path d="M4 12a8 8 0 1 0 3-6.2"/><path d="M4 4v5h5"/>',
   reboot: '<path d="M12 3v9"/><path d="M7.5 6.5a7.5 7.5 0 1 0 9 0"/>',
   speed: '<path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4-6"/><circle cx="12" cy="17" r="1.2"/>',

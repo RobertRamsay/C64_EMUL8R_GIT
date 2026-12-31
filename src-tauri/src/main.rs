@@ -540,6 +540,15 @@ fn home_dir(app: AppHandle) -> String { show(&home(&app)) }
 #[tauri::command]
 fn user_data_dir(app: AppHandle) -> String { let d = user_data(&app); let _ = std::fs::create_dir_all(&d); show(&d) }
 
+/// Where this copy is, as the user sees it: the .app on a Mac, the .AppImage on Linux.
+#[tauri::command]
+fn exe_path() -> Result<String, String> {
+    if cfg!(target_os = "linux") { if let Ok(p) = std::env::var("APPIMAGE") { if !p.is_empty() { return Ok(p); } } }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bundle = exe.ancestors().find(|p| p.extension().is_some_and(|x| x == "app"));
+    Ok(show(if cfg!(target_os = "macos") { bundle.unwrap_or(&exe) } else { &exe }))
+}
+
 #[tauri::command]
 fn app_args(app: AppHandle) -> LaunchArgs {
     *app.state::<Shell>().page_ready.lock().unwrap() = true;
@@ -1190,7 +1199,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             roms_find, roms_palettes, open_file, save_file, choose_dir, read_file, read_text, write_file,
-            list_dir, make_dir, rename_path, trash_path, reveal, open_url, run_tool, join_path, dirname, home_dir, user_data_dir, app_args, settings_load, settings_save,
+            list_dir, make_dir, rename_path, trash_path, reveal, open_url, run_tool, join_path, dirname, home_dir, user_data_dir, exe_path, app_args, settings_load, settings_save,
             toggle_fullscreen, set_fullscreen, set_title, close_window, toggle_devtools, capture_config, capture_log, capture_eval, capture_quit,
             binmon_listen, binmon_send, c64u_request, c64u_scan, c64u_ftp_put, c64u_ftp_clean, native_pads
         ])

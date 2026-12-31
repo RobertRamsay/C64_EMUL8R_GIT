@@ -33,6 +33,7 @@ import { choose } from './ui/ubAssets';
 import { openSettings } from './ui/settingsDialog';
 import { greet, showNews, startTour } from './ui/tour';
 import { checkForUpdate } from './ui/update';
+import { howToUpdate } from './ui/howToUpdate';
 import { FROM } from './ui/ubReference';
 import { openUltimateSetup } from './ui/ultimateSetup';
 import { DebuggerUI } from './ui/debugger';
@@ -557,6 +558,7 @@ export class App {
       menuItem('Quick tour', () => startTour(this), '', 'play'),
       menuItem('What\u2019s new', () => showNews(this)),
       menuItem('Check for updates', () => void checkForUpdate(this, true)),
+      menuItem('How to update', () => void howToUpdate(this)),
       h('hr'),
       menuItem('EMUL8R BASIC reference', () => { this.ubEditor.toggle(true); this.ubEditor.reference(); }, '', 'code'),
       menuItem('Coming from C64 BASIC', () => { this.ubEditor.toggle(true); this.ubEditor.reference(FROM); }),

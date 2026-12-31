@@ -13,6 +13,8 @@ const NEWS: [string, string][] = [
   ['More for BASIC', 'triangle and filled triangle, hex$ and bin$, either(condition, a, b) to pick one of two values, and keep for a procedure\u2019s variable that holds its value.'],
   ['Catch misspelt names', 'Put option explicit at the top of a BASIC program and every variable needs a dim first. A typing mistake is then an error, not a new variable.'],
   ['Print on a picture?', 'The BASIC editor now warns you when print would come out as coloured squares because a bitmap is on the screen, and says what to write instead.'],
+  ['Go back', 'The BASIC editor keeps the last 10 versions of a program that compiled, with their time. Go back (the arrow beside Run) brings one back in a click, so you can try out an idea without saving first. What you had is kept too.'],
+  ['How to update', 'In the Help menu: the steps for your copy, with the folder it is in and where your settings are.'],
   ['Compile report', 'In the editor, Save > Compile report lists sizes, addresses, every variable, and what your program never uses.'],
   ['Limits, in the reference', 'A new page says how big lists, texts, programs and everything else can get.'],
   ['C128 mode', 'Some C64 programs run at 2 MHz in the border when they find a C128. Switch on C128 mode in the speed button\u2019s menu and they do that here too.'],

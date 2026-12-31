@@ -20,6 +20,7 @@
     "test:tour": "node build.mjs && node tools/tour-test.cjs",
     "test:reference": "node build.mjs && node tools/reference-test.cjs",
     "test:update": "node build.mjs && node tools/update-test.cjs",
+    "test:history": "node build.mjs && node tools/history-test.cjs",
     "reference:pdf": "electron tools/make-reference.mjs",
     "bundle:devmachine": "npm run package && node tools/bundle-devmachine.mjs",
     "bundle:devmachine-mac": "npm run package:mac && node tools/bundle-devmachine-mac.mjs",

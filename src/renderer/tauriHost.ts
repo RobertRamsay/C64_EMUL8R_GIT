@@ -56,6 +56,7 @@ if (T && !(window as unknown as { host?: HostApi }).host) {
     dirname: (p: string) => invoke('dirname', { p }),
     homeDir: () => invoke('home_dir'),
     userDataDir: () => invoke('user_data_dir'),
+    exePath: () => invoke('exe_path'),
     args: () => invoke('app_args'),
     loadSettings: () => invoke('settings_load'),
     saveSettings: (s: unknown) => invoke('settings_save', { s }),

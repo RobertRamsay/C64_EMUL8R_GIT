@@ -6,7 +6,7 @@ import type { App } from '../app';
 import { btn, h, toast } from './dom';
 
 const LATEST = 'https://raw.githubusercontent.com/RobertRamsay/C64_EMUL8R_GIT/main/latest.json';
-const PAGE = 'https://polytricity.itch.io/c64emul8r';
+export const PAGE = 'https://polytricity.itch.io/c64emul8r';
 
 function isNewer(a: string, b: string): boolean {
   const x = a.split('.').map(Number), y = b.split('.').map(Number);

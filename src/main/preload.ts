@@ -33,6 +33,8 @@ const api = {
   homeDir: () => ipcRenderer.invoke('app:home'),
   /** the app's own data folder (settings, quick save) */
   userDataDir: (): Promise<string> => ipcRenderer.invoke('app:userData'),
+  /** where this copy of the program is */
+  exePath: (): Promise<string> => ipcRenderer.invoke('app:exe'),
   args: () => ipcRenderer.invoke('app:args'),
   loadSettings: () => ipcRenderer.invoke('settings:load'),
   saveSettings: (s: unknown) => ipcRenderer.invoke('settings:save', s),

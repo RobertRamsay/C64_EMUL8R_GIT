@@ -325,6 +325,8 @@ ipcMain.handle('path:join', (_e, ...parts: string[]) => join(...parts));
 ipcMain.handle('path:dirname', (_e, p: string) => dirname(p));
 ipcMain.handle('app:home', () => app.getPath('home'));
 ipcMain.handle('app:userData', () => app.getPath('userData'));
+/** the program itself, as the user sees it: the .app on a Mac, the .AppImage on Linux */
+ipcMain.handle('app:exe', () => process.env.APPIMAGE || app.getPath('exe').replace(/(\.app)\/Contents\/MacOS\/[^/]*$/, '$1'));
 ipcMain.handle('app:args', () => cliArgs());
 
 // ---------------------------------------------------------------- settings
