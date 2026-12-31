@@ -15,6 +15,8 @@ const OTHER = new Map<string, string>([
   ['delay', 'To wait write wait 1 seconds or wait 50 frames'],
   ['pause', 'To wait write wait 1 seconds or wait key'],
   ['sub', 'Write procedure name ... end procedure'],
+  ['local', 'A variable you set in a procedure is its own already. To say so write dim name'],
+  ['static', 'To keep a value between calls use shared name, with the variable in the main program'],
   ['def', 'Write function name(a) ... end function, or procedure name ... end procedure'],
   ['true', 'Write 1 for true (anything but 0 counts as true)'],
   ['false', 'Write 0 for false'],

@@ -80,6 +80,8 @@ words stay free for variables.
 | `name$ = "text"` | text: names ending in `$` (up to 80 characters, or up to 255 with `text size 255`); no types to declare |
 | `const speed = 3` | fixed value (giving it another value is an error) |
 | `dim map(40, 25)` | arrays (several on one line: `dim a(5), b(5)`) |
+| `dim score = 10, name$` | declares plain variables; only needed with `option explicit` |
+| `option explicit` | every variable needs a `dim` before it is used (in a project: in all scripts) |
 | `data`, `read`, `restore [label]`, `data left` | value lists (numbers and texts) |
 | `increase x by 5`, `decrease x`, `swap a, b` | change variables or list places |
 | `+ - * / mod`, `and or xor not`, `<< >>` | operators |
@@ -468,6 +470,9 @@ in the debugger with variables by name in the Watch tab.
   the line the cursor is on, as soon as the line compiles: address, bytes,
   instruction, and a plain note ("; prints a number", "; border colour").
   Loop counting and jumping back are shown on the closing line (`next`, `end while`).
+- **Compile report** (Save menu; `npm run ub -- game.ub --report`): sizes, addresses of the
+  procedures and variables, what is never used, and the settings, as text to copy or save
+  (`src/core/ubasic/report.ts`).
 - **Memory bar**: the whole 64 KB, with the C64's own areas, the screen, ROMs,
   I/O, your code and your variables, plus bytes used and free.
 - **Examples**: 01 Hello … 12 Code at, and a dice game, each fully commented,

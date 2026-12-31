@@ -76,7 +76,7 @@ export function badScriptName(name: string, others: string[]): string | null {
 }
 
 /** Which commands may be outside a function or procedure in a script other than the start script. */
-const DECLARATIONS = new Set(['dim', 'spriteDefine', 'includeSprites', 'watch']);
+const DECLARATIONS = new Set(['dim', 'dimVar', 'spriteDefine', 'includeSprites', 'watch']);
 
 export interface ProjectResult extends CompileResult {
   /** each script's first line in the joined program, less one (by script index) */
@@ -120,7 +120,7 @@ export function compileProject(p: Project, opts: CompileOptions = {}): ProjectRe
     const prog = parse(src);
     // only the start script runs commands; elsewhere they'd never be reached
     const startEnd = offsets[order[1]] ?? Infinity;
-    for (const s of prog.main) {
+    for (const s of prog.main.flatMap((x) => (x.k === 'group' ? x.body : [x]))) {
       if (s.line > startEnd && !DECLARATIONS.has(s.k)) {
         throw new UBError(`Only the start script (${p.scripts[p.start].name}) runs commands. In other scripts, put them inside a procedure or function`, s.line, s.col);
       }

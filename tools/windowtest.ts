@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { CATALOGUE } from '../src/core/ubasic/catalogue';
 import { FROM_DIFFERENT, FROM_GROUPS, FROM_INTRO } from '../src/core/ubasic/from-basic';
-import { INSIDE_GROUPS, INSIDE_INTRO } from '../src/core/ubasic/inside';
+import { INSIDE_GROUPS, INSIDE_INTRO, LIMITS_GROUPS, LIMITS_INTRO } from '../src/core/ubasic/inside';
 import { fitWindow, type Rect } from '../src/main/windowFit';
 let bad = 0;
 const check = (name: string, ok: boolean, got?: unknown) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ' ' + JSON.stringify(got)}`); if (!ok) bad++; };
@@ -21,5 +21,5 @@ r = fitWindow([main], left); check('that display is gone: centred', same(r, area
 r = fitWindow([main], area(0, 0, 3000, 2000)); check('a size too big for the display is cut to it', same(r, main), r);
 r = fitWindow([main], { width: 5 } as never); check('a damaged file counts as a first run', r.width === 1400, r);
 check('the PDF reference matches the catalogue (if not: npm run reference:pdf)',
-  readFileSync('assets/emul8r-basic-reference.pdf.sha256', 'utf8').trim() === createHash('sha256').update(JSON.stringify([CATALOGUE, FROM_INTRO, FROM_DIFFERENT, FROM_GROUPS, INSIDE_INTRO, INSIDE_GROUPS])).digest('hex'));
+  readFileSync('assets/emul8r-basic-reference.pdf.sha256', 'utf8').trim() === createHash('sha256').update(JSON.stringify([CATALOGUE, FROM_INTRO, FROM_DIFFERENT, FROM_GROUPS, INSIDE_INTRO, INSIDE_GROUPS, LIMITS_INTRO, LIMITS_GROUPS])).digest('hex'));
 if (bad) process.exit(1);

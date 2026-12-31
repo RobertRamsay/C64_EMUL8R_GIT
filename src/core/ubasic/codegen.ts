@@ -22,6 +22,7 @@ import { FRAME_LINE, RASTER_MAX } from './input-rt';
 import type { SrcItem } from './asm';
 import { AsmFileError, AsmFiles, parseAsmFile, type AsmUnit } from './asmfile';
 import { decodeSample, sampleDivider, SAMPLE_MAX } from './ultimate-rt';
+import type { ReportData, ReportPart } from './report';
 
 export interface CompileResult {
   /** the .prg file: load address then bytes */
@@ -68,6 +69,8 @@ export interface CompileResult {
   debug?: { at: number; items: DebugItem[]; sites: DebugSite[] };
   /** with CompileOptions.source: everything needed to write the program out as assembly source */
   source?: ProgramSource;
+  /** with CompileOptions.report: what the compile report lists (see report.ts) */
+  report?: ReportData;
   /** the second SID's address when the program uses voices 4-6 (the emulator switches it on there) */
   sid2?: number;
 }
@@ -117,6 +120,8 @@ export interface CompileOptions {
   before?: ReadonlyMap<string, number>;
   /** also return the program as source (CompileResult.source), for exporting it */
   source?: boolean;
+  /** also return what the compile report lists (CompileResult.report) */
+  report?: boolean;
   /** lay the program out for the C64 Dev Machine, whose own BASIC line is SYS 2062: the code starts at $080E */
   devMachine?: boolean;
 }
@@ -201,7 +206,7 @@ interface Include {
   sample?: { rate: number; reu: number; id: number };
 }
 
-interface RInfo { r: Routine; label: string; params: string[]; locals: Set<string>; shared: Set<string>; calls: { name: string; at: Pos }[] }
+interface RInfo { r: Routine; label: string; params: string[]; locals: Set<string>; /** the variables it declares with dim */ dims: Map<string, Pos>; shared: Set<string>; calls: { name: string; at: Pos }[] }
 
 /** instructions that change what they point at (an asm block setting a variable) */
 const WRITES = new Set(['STA', 'STX', 'STY', 'INC', 'DEC', 'ASL', 'LSR', 'ROL', 'ROR']);
@@ -219,6 +224,10 @@ class Gen {
   private warnings: UBError[] = [];
   private routines = new Map<string, RInfo>();
   private arrays = new Map<string, { dims: number[]; label: string; at: Pos }>();
+  /** the main program's variables declared with dim */
+  private dims = new Map<string, Pos>();
+  /** for the compile report: the pieces of the program as they're made */
+  private parts: ReportPart[] = [];
   private userLabels = new Map<string, Pos>();
   /** which procedure a label is in (null: the main program) */
   private labelIn = new Map<string, RInfo | null>();
@@ -328,6 +337,8 @@ class Gen {
       this.padTo(a, this.org);
     }
     a.section('main program');
+    const part = (kind: ReportPart['kind'], name: string, from: number, more: Partial<ReportPart> = {}) => { if (a.pc > from) this.parts.push({ kind, name, from, to: a.pc, ...more }); };
+    let from = a.pc;
     this.startup();
     // a "return" with no gosub (a missing "end" before a subroutine) ends the program properly
     let returns = false;
@@ -335,14 +346,20 @@ class Gen {
     if (returns) for (const part of ['hi', 'lo'] as const) { a.op('LDA', 'imm', { l: '__end', off: -1, part }); a.op('PHA'); }
     this.block(this.prog.main);
     a.op('JMP', 'abs', '__end');
+    part('main', 'main program', from);
     for (const info of this.routines.values()) {
+      from = a.pc;
       a.section(info.r.lib || info.r.name.startsWith('ub_') ? `library: ${info.r.name.replace(/^ub_/, '')}` : `${info.r.isFunction ? 'function' : 'procedure'} ${info.r.name}`);
       // raster procedures: note what they touch, so the interrupt keeps just that safe
       a.tap = this.irqRoutines.has(info.r.name) ? (name, mode, arg) => this.irqTap(name, mode, arg) : undefined;
       this.routine(info);
+      part(info.r.lib ? 'library' : info.r.isFunction ? 'function' : 'procedure', info.r.lib ? LIB_NAMES[info.r.name] ?? info.r.name : info.r.name, from);
     }
     a.tap = undefined;
+    from = a.pc;
     this.asmInProgram();
+    part('asm', 'assembler files', from);
+    from = a.pc;
     a.section('end of the program');
     a.label('__end');
     if (this.usesIrq) a.op('JSR', 'abs', this.use('irqoff'));
@@ -405,6 +422,8 @@ class Gen {
     }
     a.section('runtime');
     emitRuntime(a, this.used);
+    part('runtime', 'built-in commands', from);
+    from = a.pc;
     a.section('text and data');
     for (const [text, label] of this.strings) { a.label(label); a.bytes(...this.chars(text), 0); }
     for (const [text, label] of this.rawStrings) { a.label(label); a.bytes(text.length, ...Array.from(text, (c) => c.charCodeAt(0) & 0xff)); }
@@ -415,8 +434,9 @@ class Gen {
       a.bytes(...this.data, 0xfe);
     }
     for (const tune of this.tunes) { a.label(tune.label); a.bytes(...tune.bytes); }
+    part('text', 'text and data', from);
     // included data, maps and pictures sit with the program
-    for (const inc of this.includes.values()) if (inc.fixed === undefined && inc.bytes) { a.label(inc.label); a.bytes(...inc.bytes); }
+    for (const inc of this.includes.values()) if (inc.fixed === undefined && inc.bytes) { from = a.pc; a.label(inc.label); a.bytes(...inc.bytes); part('include', `${inc.kind} ${this.names.get(inc.label)}`, from); }
     const codeEnd = a.pc;
     const spr = this.usesSprites ? this.placeFrames() : undefined;
     for (const b of this.asmBranches) {
@@ -523,6 +543,7 @@ class Gen {
       watches: this.watchList.map((w) => ({ name: w.name, addr: a.labels.get(w.label)! + w.off, size: w.size })),
       debug: this.dbgItems.length ? { at: a.labels.get('rt_dbg')!, items: this.dbgItems, sites: this.dbgSites } : undefined,
       sprites: spr && spr.to > spr.from ? { from: spr.from, to: spr.to } : undefined,
+      report: this.opts.report ? this.reportData() : undefined,
       source: a.rec ? {
         org: a.org, bytes: Uint8Array.from(a.out), items: a.rec, labels: a.labels, bss: a.bssItems, names: this.names,
         fixed: [
@@ -531,6 +552,81 @@ class Gen {
           ...(spr && spr.inLoader && spr.to > spr.from ? [{ from: spr.from, bytes: Uint8Array.from(file.slice(spr.from - ORG, spr.to - ORG)), what: 'sprite pictures' }] : []),
         ],
       } : undefined,
+    };
+  }
+
+  /** What the compile report lists: the pieces, the variables, and what is never used. */
+  private reportData(): ReportData {
+    const a = this.a, prog = this.prog;
+    // which variables are read and which are only given values, by "procedure|name" ("|name": the main program's)
+    const read = new Set<string>(), set = new Set<string>(), lists = new Set<string>();
+    const calls = new Map<string, Set<string>>();
+    const look = (body: Stmt[], info: RInfo | null) => {
+      const key = (n: string) => (info && (info.params.includes(n) || info.locals.has(n)) ? info.r.name : '') + '|' + n;
+      const called = new Set<string>();
+      calls.set(info?.r.name ?? '', called);
+      const seen = (n: string) => { if (this.arrays.has(n)) lists.add(n); else if (this.routines.has(n)) called.add(n); else read.add(key(n)); };
+      walk(body, (s) => {
+        if (s.k === 'call' || s.k === 'onRaster') called.add(s.name);
+        else if (s.k === 'shuffle') lists.add(s.name);
+        // a loop reads its own variable, and swap both of its two
+        for (const t of s.k === 'dimVar' ? [] : s.k === 'watch' ? s.targets : this.setBy(s)) {
+          if (t.idx) lists.add(t.name);
+          else { set.add(key(t.name)); if (s.k === 'for' || s.k === 'swap' || s.k === 'watch') seen(t.name); }
+        }
+        // machine code can use anything it names
+        if (s.k === 'asm') for (const l of s.lines) for (const w of l.text.toLowerCase().match(/[a-z_][a-z0-9_]*\$?/g) ?? []) seen(w);
+        walkExprs(s, (e) => { if (e.k === 'var' || e.k === 'call') seen(e.name); });
+      });
+      if (!info) {
+        for (const l of this.asmLines.length ? [...this.opts.files ?? []].filter(([p]) => this.asmLines.some((x) => x.path === p) || /\.(asm|s|a|inc|65s)$/i.test(p)) : []) {
+          for (const w of new TextDecoder('latin1').decode(l[1]).toLowerCase().match(/[a-z_][a-z0-9_]*\$?/g) ?? []) seen(w);
+        }
+      }
+    };
+    look(prog.main, null);
+    for (const info of this.routines.values()) look(info.r.body, info);
+    const reached = new Set<string>();
+    const go = (n: string) => { for (const c of calls.get(n) ?? []) if (!reached.has(c)) { reached.add(c); go(c); } };
+    go('');
+    const vars: ReportData['vars'] = [];
+    let work = 0;
+    for (const b of a.bssItems) {
+      const m = /^(a|v|tv|p|tp|l|tl)_/.exec(b.name), name = this.names.get(b.name);
+      if (!m || !name || /^t?[pl]_ub_/.test(b.name)) { work += b.size; continue; }
+      const from = a.labels.get(b.name)!;
+      if (m[1] === 'a') {
+        const n = name.slice(0, -2), d = this.arrays.get(n)!;
+        vars.push({ name: `${n}(${d.dims.join(', ')})`, kind: n.endsWith('$') ? 'text list' : 'list', from, size: b.size, ...(lists.has(n) ? {} : { unused: 'never used' as const }) });
+        continue;
+      }
+      const dot = /^t?[pl]$/.test(m[1]) ? name.indexOf('.') : -1;
+      const k = `${dot < 0 ? '' : name.slice(0, dot)}|${name.slice(dot + 1)}`;
+      const param = m[1].endsWith('p');
+      vars.push({ name: name.slice(dot + 1), ...(dot < 0 ? {} : { owner: name.slice(0, dot) }), kind: name.endsWith('$') ? 'text' : 'number', from, size: b.size,
+        ...(read.has(k) ? {} : { unused: set.has(k) && !param ? 'set but never read' as const : 'never used' as const }) });
+    }
+    const ultimate = new Set<string>();
+    const all = (body: Stmt[]) => walk(body, (s) => {
+      if (s.k === 'ultimate') ultimate.add('ultimate commands');
+      if (s.k === 'reu') ultimate.add('REU memory');
+      if (s.k === 'playSample') ultimate.add('samples');
+      if (s.k === 'cmd' && s.op === 'speed') ultimate.add('speed');
+      if (s.k === 'cmd' && s.op === 'badlines') ultimate.add('badlines');
+    });
+    all(prog.main); prog.routines.forEach((r) => all(r.body));
+    if ([...this.includes.values()].some((i) => i.sample)) ultimate.add('samples');
+    const options: [string, string][] = [
+      ['option explicit', prog.explicit ? 'on: every variable needs a dim' : 'off'],
+      ['text size', `${a.textMax}${prog.textSize ? '' : ' (as usual)'}: each text takes ${this.textBytes} bytes`],
+      ['code starts at', this.org === START ? `${hex4(START)} (as usual)` : hex4(this.org)],
+      ['screen at', prog.screenAt ? hex4(a.screen) : '$0400 (as usual)'],
+      ...(a.sid2 ? [['second SID', hex4(a.sid2)] as [string, string]] : []),
+      ['BASIC ROM', this.basicOff ? 'switched off while the program runs' : 'left on'],
+    ];
+    return {
+      parts: this.parts.map((p) => (p.kind === 'procedure' || p.kind === 'function' ? { ...p, unused: !reached.has(p.name) } : p)),
+      vars, work, options, ultimate: [...ultimate],
     };
   }
 
@@ -771,7 +867,7 @@ class Gen {
     if (inc) return inc.kind === 'sample' ? undefined : inc.label;
     const l = this.arrays.get(name)?.label ?? (this.userLabels.has(name) ? 'u_' + name : undefined) ?? this.routines.get(name)?.label;
     if (l) return l;
-    if (!this.asmEarly && !this.globalsSet.has(name) && !this.globalsRead.has(name)) return undefined;
+    if (this.prog.explicit ? !this.dims.has(name) : !this.asmEarly && !this.globalsSet.has(name) && !this.globalsRead.has(name)) return undefined;
     this.asmVars.add(name);
     return name.endsWith('$') ? 'tv_' + name.slice(0, -1) : 'v_' + name;
   }
@@ -829,11 +925,18 @@ class Gen {
       if (this.routines.has(r.name)) this.err(`There are two functions or procedures called "${r.name}"`, r);
       const params = r.params.map((p) => p.name);
       if (new Set(params).size !== params.length) this.err(`"${r.name}" has two parameters with the same name`, r);
-      const info: RInfo = { r, label: 'r_' + r.name, params, locals: new Set(), shared: new Set(), calls: [] };
+      const info: RInfo = { r, label: 'r_' + r.name, params, locals: new Set(), dims: new Map(), shared: new Set(), calls: [] };
       this.names.set(info.label, LIB_NAMES[r.name] ?? r.name);
       this.routines.set(r.name, info);
     }
     const scan = (body: Stmt[], info: RInfo | null) => walk(body, (s) => {
+      if (s.k === 'dimVar') {
+        const mine = info ? info.dims : this.dims;
+        if (mine.has(s.name)) this.err(`"${s.name}" already has a dim`, s);
+        if (info?.params.includes(s.name)) this.err(`"${s.name}" is already a parameter of "${info.r.name}", so it needs no dim`, s);
+        if (this.routines.has(s.name)) this.err(`"${s.name}" is already a function or procedure`, s);
+        mine.set(s.name, s);
+      }
       if (s.k === 'dim') {
         if (this.arrays.has(s.name)) this.err(`The array "${s.name}" is made twice`, s);
         if (this.routines.has(s.name)) this.err(`"${s.name}" is already a function or procedure`, s);
@@ -917,6 +1020,16 @@ class Gen {
       scan(info.r.body, info);
       info.shared.forEach((n) => info.locals.delete(n));
     }
+    // a name is one thing: a variable or a list, the procedure's own or the main program's
+    for (const [n, at] of [...this.dims, ...[...this.routines.values()].flatMap((i) => [...i.dims])]) {
+      if (this.arrays.has(n)) this.err(`"${n}" is a list and a variable: give one of them another name`, at);
+    }
+    for (const info of this.routines.values()) {
+      for (const [n, at] of info.dims) if (info.shared.has(n)) this.err(`"${n}" is shared with the main program here, so it can't have a dim of its own too`, at);
+      if (this.prog.explicit) walk(info.r.body, (s) => {
+        if (s.k === 'shared') for (const n of s.names) if (!this.dims.has(n) && !this.arrays.has(n)) this.undeclared(n, s, this.dims.keys(), ' in the main program');
+      });
+    }
     // no recursion yet: locals live in fixed places
     const state = new Map<string, number>();
     const visit = (name: string, path: string[]) => {
@@ -942,6 +1055,7 @@ class Gen {
     switch (s.k) {
       case 'assign': case 'input': case 'increase': return [s.target];
       case 'for': return [s.v];
+      case 'dimVar': return [{ line: s.line, col: s.col, name: s.name }];
       case 'read': return s.targets;
       case 'swap': return [s.a, s.b];
       case 'call': {
@@ -1261,12 +1375,34 @@ class Gen {
     for (const r of [0xd404, 0xd40b, 0xd412]) a.op('STA', 'abs', r);
   }
 
+  private undeclared(name: string, at: Pos, names: Iterable<string>, where = ''): never {
+    const hint = COLOURS[name] !== undefined ? `Did you mean C_${name.toUpperCase()}?` : hintFor(name, names) ?? `Add dim ${name}`;
+    this.err(`"${name}" has no dim${where}, and with option explicit every variable needs one. ${hint}`, at);
+  }
+
+  /** option explicit: is there a dim for this variable, before this place? */
+  private needDim(name: string, at: Pos): void {
+    const r = this.cur;
+    if (!this.prog.explicit || r?.r.lib || r?.params.includes(name)) return;
+    const own = !!r?.locals.has(name);
+    const d = (own ? r!.dims : this.dims).get(name);
+    if (!d) {
+      if (own && this.dims.has(name)) this.err(`"${name}" is the main program's. To change it in "${r!.r.name}" add shared ${name}; for a separate one add dim ${name}`, at);
+      this.undeclared(name, at, [...(r ? [...r.params, ...r.dims.keys()] : []), ...this.dims.keys()]);
+    }
+    // a procedure can be written above the main program's dims: it runs when it's called
+    if (r && !own) return;
+    const script = (line: number) => (this.prog.scriptEnds ?? []).filter((e) => e < line).length;
+    if (script(at.line) === script(d.line) && (at.line < d.line || (at.line === d.line && at.col < d.col))) this.err(`"${name}" is used before its dim: put the dim above this`, at);
+  }
+
   private varLabel(name: string, at: Pos, writing: boolean): string {
     if (name.startsWith('#')) return name.slice(1);
     if (this.includes.has(name)) this.err(`"${name}" is an included file: ${name}(i) reads it, address of ${name} gives where it is`, at);
     if (name.endsWith('$')) this.err(`"${name}" holds text, not a number. len(${name}) gives its length, val(${name}) reads a number from it`, at);
     if (this.routines.has(name)) this.err(`"${name}" is a ${this.routines.get(name)!.r.isFunction ? 'function' : 'procedure'}, not a variable`, at);
     if (this.arrays.has(name)) this.err(`"${name}" is an array: use ${name}(number)`, at);
+    this.needDim(name, at);
     const r = this.cur;
     if (r) {
       if (r.params.includes(name)) return this.slot(`p_${r.r.name}_${name}`, `${r.r.name}.${name}`);
@@ -1294,6 +1430,7 @@ class Gen {
   private textLabel(name: string, at: Pos, writing: boolean): string {
     if (name.startsWith('#')) return name.slice(1, -1);
     if (this.arrays.has(name)) this.err(`"${name}" is a list: use ${name}(number)`, at);
+    this.needDim(name, at);
     const base = name.slice(0, -1);
     const r = this.cur;
     if (r) {
@@ -2326,6 +2463,8 @@ class Gen {
       case 'waitKey': this.jsr('wkey'); return;
       case 'seed': this.ev(s.e); this.jsr('seedset'); return;
       case 'randomize': this.jsr('randomize'); return;
+      // its memory is kept even when nothing uses it (the compile report says so)
+      case 'dimVar': if (s.name.endsWith('$')) this.textLabel(s.name, s, true); else this.varLabel(s.name, s, true); return;
       case 'dim': case 'shared': case 'spriteDefine': case 'includeSprites': return;
       case 'spriteOnOff': case 'spriteSet': case 'move': case 'stopSprite': case 'waitSprite': case 'waitFire': case 'animate':
         return this.spriteStmt(s);

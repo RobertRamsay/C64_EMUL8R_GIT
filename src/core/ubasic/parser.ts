@@ -156,6 +156,8 @@ export type Stmt = Pos & (
   | { k: 'seed'; e: Expr }
   | { k: 'randomize' }
   | { k: 'dim'; name: string; dims: number[] }
+  /** dim score: a plain variable, declared (its first value is an assign after it) */
+  | { k: 'dimVar'; name: string }
   /** several statements from one line (dim a(5), b(5)) */
   | { k: 'group'; body: Stmt[] }
   /** wait 0.5 seconds: the number of frames on PAL and on NTSC */
@@ -236,7 +238,9 @@ export interface Routine extends Pos { name: string; isFunction: boolean; params
 export interface Program { main: Stmt[]; routines: Routine[]; /** where the machine code goes (code at $C000) */ codeAt?: { addr: number } & Pos;
   /** where the second SID is (sid2 at $D420): voices 4-6 */ sid2?: { addr: number } & Pos;
   /** where the text screen is (screen at $0C00) */ screenAt?: { addr: number } & Pos;
-  /** how many characters each text holds (text size 255); 80 without it */ textSize?: { max: number } & Pos }
+  /** how many characters each text holds (text size 255); 80 without it */ textSize?: { max: number } & Pos;
+  /** option explicit: every variable needs a dim before it's used */ explicit?: Pos;
+  /** in a project: the last line of each script but the last */ scriptEnds?: number[] }
 
 import { EFFECT_NAMES, parseNote } from './sound-rt';
 import { otherWord } from './hints';
@@ -391,6 +395,7 @@ class Parser {
   private sid2?: { addr: number } & Pos;
   private screenAt?: { addr: number } & Pos;
   private textSize?: { max: number } & Pos;
+  private explicit?: Pos;
   private statements = 0;
   private inRoutine: Routine | null = null;
   /** the program's own procedures and functions, wherever they are */
@@ -502,15 +507,16 @@ class Parser {
 
   // --- program
   program(): Program {
-    const main: Stmt[] = [];
+    const main: Stmt[] = [], scriptEnds: number[] = [];
     for (;;) {
       main.push(...this.block([]));
       if (this.tok.t !== 'eof') this.err(`Didn't expect ${this.desc(this.tok)} here`);
       // a project: the next script follows
       if (this.p >= this.toks.length - 1) break;
+      scriptEnds.push(this.tok.line);
       this.p++;
     }
-    return { main, routines: this.routines, codeAt: this.codeAt, sid2: this.sid2, screenAt: this.screenAt, textSize: this.textSize };
+    return { main, routines: this.routines, codeAt: this.codeAt, sid2: this.sid2, screenAt: this.screenAt, textSize: this.textSize, explicit: this.explicit, scriptEnds };
   }
 
   /** Is the next thing one of these block enders? ('end x' is two words.) */
@@ -648,6 +654,15 @@ class Parser {
           this.screenAt = { ...at, addr: v };
           return null;
         }
+        break;
+      case 'option':
+        if (this.isId('explicit', this.peek())) {
+          if (this.inRoutine) this.err('"option explicit" goes in the main program, not in a procedure or function');
+          this.p += 2;
+          this.explicit ??= at;
+          return null;
+        }
+        if (this.peek().t === 'id' && !this.own.has(w)) this.err('The only option is option explicit: every variable then needs a dim before it\'s used', this.peek());
         break;
       case 'text':
         if (this.isId('size', this.peek())) {
@@ -892,19 +907,27 @@ class Parser {
       case 'randomize': this.p++; return { ...at, k: 'randomize' };
       case 'dim': {
         this.p++;
-        const one = (): Stmt => {
+        const one = (): Stmt[] => {
           const p = this.pos();
-          const n = this.name('an array name');
+          const n = this.name('a variable or array name');
+          if (!this.isOp('(')) {
+            // a plain variable, with a first value or without
+            this.notConst(n);
+            if (this.isId('as')) this.noTypes();
+            const made: Stmt = { ...p, k: 'dimVar', name: n.v };
+            return this.acceptOp('=') ? [made, { ...p, k: 'assign', target: { ...p, name: n.v }, e: this.expr() }] : [made];
+          }
           this.expectOp('(');
           const dims = [this.constExpr('an array size')];
           if (this.acceptOp(',')) dims.push(this.constExpr('an array size'));
           if (this.isOp(',')) this.err('Arrays can have one or two sizes, like dim map(40, 25)');
           this.expectOp(')');
           if (dims.some((d) => d < 0 || d > 8000)) this.err('An array size must be between 0 and 8000');
-          return { ...p, k: 'dim', name: n.v, dims };
+          if (this.isOp('=')) this.err('A list is filled one place at a time, like a(0) = 5, or with read and data');
+          return [{ ...p, k: 'dim', name: n.v, dims }];
         };
-        const body = [one()];
-        while (this.acceptOp(',')) body.push(one());
+        const body = one();
+        while (this.acceptOp(',')) body.push(...one());
         return body.length === 1 ? { ...body[0], ...at } : { ...at, k: 'group', body };
       }
       case 'const': {

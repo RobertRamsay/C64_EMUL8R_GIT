@@ -6,8 +6,11 @@ import type { App } from '../app';
 import { btn, h } from './dom';
 
 /** The version NEWS is about. Change both together; a release with nothing to tell leaves them alone. */
-const NEWS_VERSION = '0.4.64';
+const NEWS_VERSION = '0.4.65';
 const NEWS: [string, string][] = [
+  ['Catch misspelt names', 'Put option explicit at the top of a BASIC program and every variable needs a dim first. A typing mistake is then an error, not a new variable.'],
+  ['Compile report', 'In the editor, Save > Compile report lists sizes, addresses, every variable, and what your program never uses.'],
+  ['Limits, in the reference', 'A new page says how big lists, texts, programs and everything else can get.'],
   ['C128 mode', 'Some C64 programs run at 2 MHz in the border when they find a C128. Switch on C128 mode in the speed button\u2019s menu and they do that here too.'],
   ['Hear about new versions', 'C64EMUL8R now looks for a new version when it starts, and tells you if there is one. You can switch that off in Settings > Machine.'],
   ['ROMs in different folders', 'Choosing VICE\u2019s C64 folder now finds the 1541 ROM beside it too. You can also pick each ROM file yourself in Settings > ROMs.'],

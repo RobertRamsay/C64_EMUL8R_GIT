@@ -1,7 +1,7 @@
 // EMUL8R BASIC tests: compile programs, run them on the emulator core and
 // check the screen, registers and memory. Usage: npm test (runs after headless).
 
-import { readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { cpus } from 'node:os';
@@ -19,6 +19,7 @@ import { MemoryUciFs } from '../src/core/uci';
 import { badScriptName, compileProject, readProject, writeProject, type Project } from '../src/core/ubasic/project';
 import { assembleSource, toSource } from '../src/core/ubasic/source';
 import { devMachineProject } from '../src/core/ubasic/devmachine';
+import { compileReport } from '../src/core/ubasic/report';
 
 const candidates = [process.env.C64_ROMS, 'C:/Program Files (x86)/C64 Dev Machine/vice', 'C:/Program Files/GTK3VICE/', 'C:/Program Files/VICE'].filter(Boolean) as string[];
 const romDir = candidates.find((d) => existsSync(join(d, 'C64', 'kernal')));
@@ -115,7 +116,7 @@ end define
 // ------------------------------------------------------------- parts
 // Each part below is on its own. With no --part, this program starts itself once for each part,
 // several side by side, and shows what they say in order.
-const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC', 'fixes and additions of 0.4.61'];
+const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC', 'fixes and additions of 0.4.61', 'option explicit, dim and the compile report (0.4.65)'];
 const EX_PARTS = 14;
 const arg = process.argv.indexOf('--part') < 0 ? '' : process.argv[process.argv.indexOf('--part') + 1];
 const EX_PART = /^examples#\d+$/.test(arg) ? +arg.split('#')[1] : -1;
@@ -2321,6 +2322,76 @@ if (part('fixes and additions of 0.4.61')) {
   }
   const { calls } = at(play, 'NTSC', 4, tune(true));
   check('an NTSC tune plays every frame on NTSC', Math.abs(calls - 240) <= 2, `${calls} in 4 seconds`);
+}
+
+if (part('option explicit, dim and the compile report (0.4.65)')) {
+  const X = 'option explicit\n';
+  screenHas('dim declares plain variables with first values', 'dim score = 40, name$ = "ADA", x, a(3)\na(1) = 2\nprint name$; score + a(1) + x', ['ADA42']);
+  screenHas('dim without a first value does not reset', 'dim x\nfor i = 1 to 3\ndim y\ny = y + 2\nnext\nprint "Y"; y', ['Y6']);
+  screenHas('dim in a procedure makes its own', 'x = 5\nprocedure p\ndim x = 9\nprint "P"; x\nend procedure\np\nprint "M"; x', ['P9', 'M5']);
+  screenHas('option explicit: a program with everything declared', `const top = 3\n${X}dim total, i, t$\nprocedure add(n)\nshared total\ndim twice = n * 2\nincrease total by twice\nend procedure\nfor i = 1 to top\nadd i\nnext\nt$ = "SUM"\nprint t$; total`, ['SUM12']);
+  screenHas('option explicit: a procedure above the dims, library commands, asm', `${X}procedure show\nprint "N"; n\nend procedure\ndim n = 7\nfill 0, 20, 3, 1, 42, 1\nasm\ninc n\nend asm\nshow`, ['N8', '***']);
+  compileError('explicit: misspelt when set', `${X}dim score\nscroe = 1`, /"scroe" has no dim.*Did you mean score\?/, 3);
+  compileError('explicit: misspelt when read', `${X}dim score\nprint scroe`, /"scroe" has no dim/, 3);
+  compileError('explicit: text', `${X}n$ = "A"`, /"n\$" has no dim.*Add dim n\$/, 2);
+  compileError('explicit: a loop variable', `${X}for i = 1 to 2\nnext`, /"i" has no dim/, 2);
+  compileError('explicit: read, input, increase', `${X}increase i`, /"i" has no dim/, 2);
+  compileError('explicit: used before its dim', `${X}x = 1\ndim x`, /before its dim/, 2);
+  compileError('explicit: in a procedure', `${X}procedure p\nz = 1\nend procedure\np`, /"z" has no dim/, 3);
+  compileError('explicit: the main program\'s variable set in a procedure', `${X}dim z\nprocedure p\nz = 1\nend procedure\np`, /add shared z/, 4);
+  compileError('explicit: shared without a dim', `${X}procedure p\nshared z\nz = 1\nend procedure\np`, /"z" has no dim in the main program/, 3);
+  compileError('explicit: in asm', `${X}asm\nlda zz\nend asm`, /"zz" has no dim/, 3);
+  compileError('explicit: a colour without C_', `${X}border red`, /C_RED/, 2);
+  compileError('two dims', 'dim x\ndim x', /already has a dim/, 2);
+  compileError('dim of a parameter', 'procedure p(x)\ndim x\nend procedure\np 1', /already a parameter/, 2);
+  compileError('a list and a variable', 'dim x(3)\ndim x', /list and a variable/, 2);
+  compileError('dim of a shared variable', 'procedure p\nshared x\ndim x\nend procedure\np', /shared with the main program/, 3);
+  compileError('dim with a type', 'dim x as integer', /don't need a type/);
+  compileError('another option', 'option base 1', /only option is option explicit/);
+  check('option is still a name', !compile('option = 4\nprint option').warnings.length);
+  const proj = (...t: string[]): Project => ({ name: 'p', start: 0, scripts: t.map((text, i) => ({ name: `s${i}`, text })) });
+  const fails = (p: Project): UBError | null => { try { compileProject(p); return null; } catch (e) { return e as UBError; } };
+  check('project: a dim in another script counts', !fails(proj(`${X}print hp`, 'dim hp, mp')), fails(proj(`${X}print hp`, 'dim hp, mp'))?.message);
+  const f1 = fails(proj(`${X}print 1`, 'procedure p\nhq = 1\nend procedure'));
+  check('project: explicit covers every script', f1?.script === 1 && f1.line === 2 && /"hq" has no dim/.test(f1.message), f1?.message);
+  check('project: other scripts can\'t give first values', /Only the start script/.test(fails(proj('print 1', 'dim hp = 3'))?.message ?? ''));
+
+  // the report against the program itself
+  const src = 'dim used = 1, idle, words$\ndim list(9), spare(4)\nlonely = 5\nprocedure hello(n)\ndim own = n\nprint own; list(1)\nend procedure\nfunction never(a)\nreturn a + 1\nend function\nprocedure onlynever\nx = never(2)\nend procedure\nhello used';
+  const r = compileProject(proj(src), { report: true }), d = r.report!;
+  const v = (n: string) => d.vars.find((x) => x.name === n), p = (n: string) => d.parts.find((x) => x.name === n);
+  check('report: the pieces follow each other and make up the code', d.parts.every((x, i) => i === 0 || x.from >= d.parts[i - 1].to) && d.parts[0].from === r.start && d.parts[d.parts.length - 1].to === r.codeEnd, JSON.stringify([r.start, r.codeEnd, d.parts]));
+  check('report: variables add up', d.vars.reduce((n, x) => n + x.size, 0) + d.work === r.end - r.codeEnd, JSON.stringify([d.work, r.end - r.codeEnd, d.vars]));
+  check('report: sizes', v('used')?.size === 2 && v('words$')?.size === 81 && v('list(9)')?.size === 20 && v('own')?.owner === 'hello');
+  check('report: addresses are the program\'s', r.labels.some((l) => l.name === 'used' && l.addr === v('used')!.from) && r.labels.some((l) => l.name === 'hello' && l.addr === p('hello')!.from));
+  check('report: what is not used', v('idle')?.unused === 'never used' && v('words$')?.unused === 'never used' && v('spare(4)')?.unused === 'never used' && v('lonely')?.unused === 'set but never read'
+    && !v('used')?.unused && !v('list(9)')?.unused && !v('own')?.unused && !v('n')?.unused, JSON.stringify(d.vars));
+  check('report: procedures never called, also through each other', p('never')!.unused === true && p('onlynever')!.unused === true && p('hello')!.unused === false);
+  const plain = compileProject(proj(src));
+  check('the report changes nothing in the program', Buffer.from(plain.prg).equals(Buffer.from(r.prg)) && !plain.report);
+  const u = compileProject(proj('asm\nlda seen\nend asm\nseen = 1\nswap a, b\nfor i = 1 to 3\nnext\non raster 100 call bars\nprocedure bars\nborder 1\nend procedure\nspeed 4'), { report: true }).report!;
+  check('report: machine code, swap, loops and raster count as use', !u.vars.some((x) => x.unused) && !u.parts.some((x) => x.unused) && u.ultimate.join() === 'speed', JSON.stringify(u));
+  const about = { name: 'game', path: 'C:/x/game.ub', date: new Date(2026, 0, 2, 3, 4, 5), version: '9.9', errors: [], warnings: [] };
+  const text = compileReport(r, about);
+  check('report: the text', ['game', 'C:/x/game.ub', '2 January 2026, 03:04:05', 'C64EMUL8R 9.9', 'any C64', 'onlynever', 'option explicit'].every((t) => text.includes(t)), text);
+  check('report: a program with a mistake', /NOT compiled/.test(compileReport(null, { ...about, errors: ['Line 1: x'] })));
+  // every example: the pieces add up there too
+  const dir = 'examples/emul8r-basic', bad: string[] = [];
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.ub'))) {
+    const t = readFileSync(join(dir, f), 'utf8').replace(/\r\n/g, '\n'), e = compile(t, { files: filesOf(t, dir), report: true }), q = e.report!;
+    const vs = q.vars.reduce((n, x) => n + x.size, 0) + q.work, gap = e.end - e.codeEnd - (e.sprites && e.sprites.from >= e.codeEnd && e.sprites.to <= e.end ? e.sprites.to - e.codeEnd : 0);
+    if (q.parts.some((x, i) => i > 0 && x.from < q.parts[i - 1].to) || (vs !== gap && !e.sprites)) bad.push(`${f}: ${vs} ${gap}`);
+  }
+  check('report: adds up for the examples', !bad.length, bad.join('\n'));
+  // what the Limits page says
+  let deep = 'p1\npoke 49152, 77\nforever\nend forever\n';
+  for (let i = 1; i <= 100; i++) deep += `procedure p${i}\n${i < 100 ? `p${i + 1}` : 'wait frames 5'}\nend procedure\n`;
+  check('limits: procedures 100 deep', run(deep, 60).ram[49152] === 77);
+  let nest = '';
+  for (let i = 0; i < 40; i++) nest += `for a${i} = 1 to 1\nif 1 then\n`;
+  check('limits: blocks 80 deep', run(nest + 'poke 49152, 55\n' + 'end if\nnext\n'.repeat(40)).ram[49152] === 55);
+  compileError('limits: a text list too big', 'dim t$(303)\nprint t$(1)', /make it smaller/);
+  check('limits: the biggest text list', compile('dim t$(302)\nprint t$(1)').end > 0);
 }
 
 console.log(failures ? `${failures} test(s) failed in "${arg}"` : `ok: ${arg}`);

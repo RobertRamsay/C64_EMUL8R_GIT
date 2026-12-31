@@ -29,7 +29,8 @@ function page(CATALOGUE, CATEGORIES, FROM, INSIDE) {
   // named values are short: a table
   const values = (list) => `<table>${list.map((e) => `<tr><td><code>${esc(e.name)}</code></td><td>${esc(e.desc)}</td></tr>`).join('')}</table>`;
   const from = `<div class="cat" id="from"><h2>Coming from C64 BASIC</h2><p>${esc(FROM.FROM_INTRO)}</p><h3 class="t">What works differently</h3><ul>${FROM.FROM_DIFFERENT.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>${FROM.FROM_GROUPS.map((g) => `<h3 class="t">${esc(g.title)}</h3><table class="from"><tr><th>C64 BASIC</th><th>EMUL8R BASIC</th></tr>${g.rows.map((r) => `<tr><td><pre>${esc(r.old)}</pre></td><td><pre>${esc(r.now)}</pre>${r.note ? `<small>${esc(r.note)}</small>` : ''}</td></tr>`).join('')}</table>`).join('')}</div>`;
-  const inside = `<div class="cat" id="inside"><h2>How it works inside</h2><p>${esc(INSIDE.INSIDE_INTRO)}</p>${INSIDE.INSIDE_GROUPS.map((g) => `<h3 class="t">${esc(g.title)}</h3><ul>${g.points.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`).join('')}</div>`;
+  const points = (id, title, intro, groups) => `<div class="cat" id="${id}"><h2>${title}</h2><p>${esc(intro)}</p>${groups.map((g) => `<h3 class="t">${esc(g.title)}</h3><ul>${g.points.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`).join('')}</div>`;
+  const inside = points('inside', 'How it works inside', INSIDE.INSIDE_INTRO, INSIDE.INSIDE_GROUPS), limits = points('limits', 'Limits', INSIDE.LIMITS_INTRO, INSIDE.LIMITS_GROUPS);
   const cats = CATEGORIES.filter((c) => of(c).length);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>EMUL8R BASIC command reference ${version}</title><style>
     body { font: 10pt/1.4 "Segoe UI", system-ui, sans-serif; color: #1b1b24; margin: 0; }
@@ -46,10 +47,11 @@ function page(CATALOGUE, CATEGORIES, FROM, INSIDE) {
   </style></head><body>
   <div class="cover">${logo}<h1>EMUL8R BASIC</h1><p>Command reference</p><p>C64EMUL8R ${version} &middot; ${date}</p></div>
   <div class="toc"><h2>Contents</h2><p>In C64EMUL8R, press F1 on a word in the editor for its page, and Try it to run its example.</p>
-    <ul><li><a href="#from">Coming from C64 BASIC</a></li>${cats.map((c) => `<li><a href="#${id(c)}">${esc(c)}</a> <small>${of(c).length}</small></li>`).join('')}<li><a href="#inside">How it works inside</a></li></ul></div>
+    <ul><li><a href="#from">Coming from C64 BASIC</a></li>${cats.map((c) => `<li><a href="#${id(c)}">${esc(c)}</a> <small>${of(c).length}</small></li>`).join('')}<li><a href="#inside">How it works inside</a></li><li><a href="#limits">Limits</a></li></ul></div>
   ${from}
   ${cats.map((c) => `<div class="cat" id="${id(c)}"><h2>${esc(c)}</h2>${of(c).filter((e) => e.kind !== 'value').map(entry).join('')}${of(c).some((e) => e.kind === 'value') ? values(of(c).filter((e) => e.kind === 'value')) : ''}</div>`).join('')}
   ${inside}
+  ${limits}
   </body></html>`;
 }
 
@@ -69,7 +71,7 @@ app.whenReady().then(async () => {
     });
     const out = join(root, 'assets', 'emul8r-basic-reference.pdf');
     writeFileSync(out, pdf);
-    writeFileSync(out + '.sha256', createHash('sha256').update(JSON.stringify([CATALOGUE, FROM.FROM_INTRO, FROM.FROM_DIFFERENT, FROM.FROM_GROUPS, INSIDE.INSIDE_INTRO, INSIDE.INSIDE_GROUPS])).digest('hex') + '\n');
+    writeFileSync(out + '.sha256', createHash('sha256').update(JSON.stringify([CATALOGUE, FROM.FROM_INTRO, FROM.FROM_DIFFERENT, FROM.FROM_GROUPS, INSIDE.INSIDE_INTRO, INSIDE.INSIDE_GROUPS, INSIDE.LIMITS_INTRO, INSIDE.LIMITS_GROUPS])).digest('hex') + '\n');
     console.log(`${out}: ${CATALOGUE.length} entries, ${Math.round(pdf.length / 1024)} KB`);
   } catch (e) { console.error(e); process.exitCode = 1; }
   rmSync(tmp, { recursive: true, force: true });

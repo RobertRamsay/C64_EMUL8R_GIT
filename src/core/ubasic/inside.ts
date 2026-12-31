@@ -46,3 +46,38 @@ export const INSIDE_GROUPS: { title: string; points: string[] }[] = [
     ],
   },
 ];
+
+// "Limits": how much of everything there is. The tests check the ones that can be compiled.
+
+export const LIMITS_INTRO = 'How big things can get. Most programs never come near these. The editor tells you when one does.';
+
+export const LIMITS_GROUPS: { title: string; points: string[] }[] = [
+  {
+    title: 'Numbers, texts and lists',
+    points: [
+      'Numbers are whole, from -32768 to 32767. Going past the end wraps round. Only speeds and waits take fractions.',
+      'A text holds up to 80 characters, or up to 255 with text size. A text in a data line holds up to 253, and input takes up to two screen lines.',
+      'A list has one or two sizes, each up to 8000, so dim a(8000) has 8001 places. A number takes 2 bytes. A text takes 81, or its text size and one more, and one text list can take up to 24576 bytes.',
+      'Names can be any length, and every letter counts. Capitals and small letters are the same.',
+      'There is no limit on how many variables, constants, lists, procedures or labels you have, apart from memory.',
+    ],
+  },
+  {
+    title: 'The program',
+    points: [
+      'Code, texts, included data and variables all go between $0801 and $CFFF: 51199 bytes at most, less what is kept for a bitmap, character sets and tunes. Past $9FFF the BASIC ROM is switched off while the program runs.',
+      'Loops, if and select can go inside each other as deep as you like. Procedures, functions and gosub can call one inside another about 100 deep.',
+      'A procedure or function can\'t call itself, directly or through another one.',
+    ],
+  },
+  {
+    title: 'Pictures and sound',
+    points: [
+      '8 sprites (0-7) and 256 sprite pictures (frames 0-255) of 64 bytes each. The pictures must fit below $4000, or below $1000 together with a bitmap.',
+      'The bitmap is 320 x 200 (160 wide in multicolour) and takes $2000-$3FFF. The text screen is 40 x 25.',
+      'on raster can have up to 8 procedures, on lines 0 to 250.',
+      '3 voices, or 6 with a second SID. A note in play lasts up to 255 frames.',
+      'Samples (C64 Ultimate): up to 40000 bytes each and 64 KB together, on 7 channels.',
+    ],
+  },
+];

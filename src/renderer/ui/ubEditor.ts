@@ -11,6 +11,7 @@ import { disassemble } from '../../core/disasm';
 import { btn, dropdown, h, menuItem, toast } from './dom';
 import { UBAssist } from './ubAssist';
 import { openReference } from './ubReference';
+import { compileReport } from '../../core/ubasic/report';
 import { editCharset, editSpriteFrame, readCharset, type CharsetFile } from './ubPixels';
 import { devMachineProject } from '../../core/ubasic/devmachine';
 import ex01 from '../../../examples/emul8r-basic/01-hello.ub';
@@ -224,7 +225,7 @@ const SWATCH = ['#3a3a3a', '#ffffff', '#68372b', '#70a4b2', '#6f3d86', '#588d43'
   '#6f4f25', '#433900', '#9a6759', '#444444', '#6c6c6c', '#9ad284', '#6c5eb5', '#959595'];
 
 /** words shown as commands (some only mean something after another word, like "at" or "times") */
-const KEYWORDS = new Set([...RESERVED, 'command', 'setting', 'lights', 'at', 'times', 'frame', 'frames', 'key', 'seconds', 'second', 'seed', 'stop', 'byref', 'recursive', 'include', 'asm', 'endif', 'wend', 'elseif',
+const KEYWORDS = new Set([...RESERVED, 'option', 'explicit', 'command', 'setting', 'lights', 'at', 'times', 'frame', 'frames', 'key', 'seconds', 'second', 'seed', 'stop', 'byref', 'recursive', 'include', 'asm', 'endif', 'wend', 'elseif',
   'speed', 'define', 'sprites', 'sid2', 'shift', 'music', 'fire', 'edge', 'hit', 'hits', 'moving', 'on', 'off', 'wave', 'envelope', 'pulse', 'note', 'frequency', 'cutoff', 'resonance', 'type',
   'colour1', 'colour2', 'shape', 'multicolour', 'wide', 'tall', 'behind', 'up', 'down', 'left', 'right', 'code',
   'beep', 'zap', 'explosion', 'pickup', 'jump', ...COMMAND_WORDS, ...LATER_WORDS, 'text', 'size', 'by', 'from', 'centre', 'center', 'clear', 'memory', 'length', 'with', 'upper', 'lower', 'raster', 'timer']);
@@ -486,6 +487,7 @@ export class UBEditor {
       this.folder ? null : menuItem('Save as…', () => void this.save(true), 'Ctrl+Shift+S'),
       this.folder ? null : menuItem(this.isProject ? 'Convert to a project folder…' : 'Make a project folder of it…', () => void this.convert()),
       menuItem('Build .prg… (runs on any C64)', () => void this.buildPrg()),
+      this.folder?.assembled ? null : menuItem('Compile report…', () => void this.report()),
       this.folder?.assembled ? null : menuItem('Export for C64 Dev Machine…', () => void this.exportDevMachine()),
       this.folder ? h('hr') : null,
       this.folder ? menuItem('Project settings…', () => void this.settingsOfProject()) : null,
@@ -1864,6 +1866,38 @@ export class UBEditor {
     if (!r || err) { if (err) { toast(`Fix ${this.where(err).toLowerCase()} first: ${err.msg}`, true, 5000); this.jumpTo(err); } return; }
     const path = await window.host.saveFile(`${this.baseName()}.prg`, r.prg, PRG_FILTERS);
     if (path) toast(`Saved ${path.split(/[\\/]/).pop()} (${r.prg.length} bytes): it runs on any C64`);
+  }
+
+  /** Compiles the program and shows what it is made of: sizes, addresses, variables, what is never used. */
+  private async report(): Promise<void> {
+    clearTimeout(this.checkTimer);
+    await this.loadIncludes(true);
+    let r = this.check();
+    if (r) r = compileProject(this.proj, { files: this.files, missing: this.missing, report: true });
+    const say = (p: Problem) => `${this.where(p)}: ${p.msg}`;
+    const about = { name: this.isProject ? this.proj.name : this.baseName(), path: this.app.settings.ub.path, date: new Date(), version: __APP_VERSION__,
+      machine: `${this.app.ultimateMode ? 'C64 Ultimate' : 'regular C64'}, ${this.app.settings.machine.video}`,
+      errors: this.problems.filter((p) => p.kind === 'err').map(say), warnings: this.problems.filter((p) => p.kind === 'warn').map(say) };
+    const text = compileReport(r, about);
+    const close = () => { back.remove(); this.edit.focus(); };
+    const save = async () => {
+      try {
+        const p = await window.host.saveFile(`${this.baseName()}-report.txt`, new TextEncoder().encode(text), [{ name: 'Text', extensions: ['txt'] }]);
+        if (p) toast(`Saved ${p.split(/[\\/]/).pop()}`);
+      } catch (e) { toast('Could not save: ' + (e as Error).message, true, 5000); }
+    };
+    const page = h('pre', { class: 'ub-report', tabIndex: 0 }, text);
+    const back = h('div', { class: 'modal-back' },
+      h('div', { class: 'modal ub-report-box' },
+        h('div', { class: 'modal-head' }, h('h2', {}, 'Compile report'), btn('', { icon: 'close', cls: 'icon small', title: 'Close (Esc)', onClick: close })),
+        page,
+        h('div', { class: 'modal-foot' },
+          btn('Copy', { onClick: () => { void navigator.clipboard.writeText(text).then(() => toast('Report copied'), () => toast('Could not copy it', true)); } }),
+          btn('Save…', { icon: 'save', onClick: () => void save() }),
+          btn('Close', { cls: 'primary', onClick: close }))));
+    back.addEventListener('close', close);
+    document.body.append(back);
+    page.focus();
   }
 
   // ------------------------------------------------------------ picture editors

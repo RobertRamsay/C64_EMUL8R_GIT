@@ -1,6 +1,6 @@
 [package]
 name = "c64emul8r"
-version = "0.4.64"
+version = "0.4.65"
 description = "C64EMUL8R - Emulator for the C64, C128 (C64 mode) and C64 Ultimate, with built-in debugger"
 authors = ["Robert Ramsay"]
 license = "MIT"
