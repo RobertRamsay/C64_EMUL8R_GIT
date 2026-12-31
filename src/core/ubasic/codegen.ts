@@ -13,6 +13,7 @@ import { keyMatrix } from './sprites-rt';
 import { EFFECT_NAMES, noteFreq } from './sound-rt';
 import { readSpriteFile } from '../sprites';
 import { parseSid } from '../loaders';
+import { bitmapTextWarnings } from './bitmap-text';
 import { closest, hintFor, otherWord } from './hints';
 import { BUILTINS, COLOURS, COMMAND_WORDS, foldConst, LATER_FUNCS, LATER_WORDS, parse, RESERVED, UBError, type CmdOp, type Expr, type Pos, type Program, type Routine, type Stmt } from './parser';
 import { LIB_FOR, LIB_FUNCS, LIB_NAMES, libRoutines } from './lib';
@@ -500,6 +501,7 @@ class Gen {
       const hint = COLOURS[name] !== undefined ? `Did you mean C_${name.toUpperCase()}?` : hintFor(name, this.globalsSet) ?? 'Is it misspelt?';
       this.warnings.push(new UBError(`"${name}" is used but never set, so it's always ${name.endsWith('$') ? 'empty' : '0'}. ${hint}`, pos.line, pos.col));
     }
+    if (this.usesBitmap) this.warnings.push(...bitmapTextWarnings(this.prog));
     for (const n of this.asmFiles?.names() ?? []) {
       if (n.def !== 'label' || !(this.globalsSet.has(n.name) || this.globalsRead.has(n.name))) continue;
       this.warnings.push(this.asmError(`"${n.name}" is a label here and a variable in the program: they're two different places in memory`, n.at));

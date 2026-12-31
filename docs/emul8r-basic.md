@@ -141,7 +141,7 @@ A small 16-bit generator, a few cycles per number.
 | `plot`, `unplot`, `line x1, y1 to x2, y2` | pixels, lines |
 | `box`, `filled box`, `circle x, y, r`, `filled circle`, `pen n` | shapes, drawing colour |
 | `draw text x, y, … [size n]` | the C64's letters on the bitmap, at any pixel, 1-25 times the size |
-| `bitmap clear`, `point(x, y)`, `unplot x, y`, `filled box` | bitmap helpers (pictures: `include picture`, 6c) |
+| `bitmap clear`, `point(x, y)`, `unplot x, y`, `filled box` | bitmap helpers (pictures: `include picture`, 6c). After `bitmap clear` the screen is still a bitmap: write with `draw text`, or `mode M_TEXT` first for `print` (the compiler warns) |
 
 ### Scrolling and raster
 | Command | Meaning |
