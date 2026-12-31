@@ -763,6 +763,38 @@ try {
 } catch (e) { check('collisions', false, String(e)); }
 
 try {
+  // 1 touching, 2 boxes overlap but no pixels do, 3 hidden on top, 4 shown again; then sprite hit remembers once
+  const c = boot(`
+    sprite define 1
+      ##......
+    end define
+    for n = 0 to 1
+      sprite shape(n) = 1 : sprite x(n) = 100 : sprite y(n) = 100 : sprite on(n)
+    next
+    wait frames 3
+    poke 49153, sprite hits(0, 1) and 1
+    sprite x(1) = 110
+    wait frames 3
+    poke 49154, sprite hits(0, 1) and 1
+    sprite x(1) = 100 : sprite off(1)
+    wait frames 3
+    poke 49155, sprite hits(0, 1) and 1
+    sprite on(1)
+    wait frames 3
+    poke 49156, sprite hits(0, 1) and 1
+    sprite x(1) = 200
+    wait frames 3
+    poke 49157, sprite hit(0) and 1
+    poke 49158, sprite hit(0) and 1
+    poke 49152, 1
+    forever : wait frame : end forever
+  `);
+  untilReady(c);
+  const got = [...c.ram.slice(0xc001, 0xc007)].join();
+  check('collisions: sprite hits is only true while pixels touch, not after an earlier touch or for a hidden sprite', got === '1,0,0,1,1,0', got);
+} catch (e) { check('collisions after a touch', false, String(e)); }
+
+try {
   const c = boot(`
     poke 49152, 1
     forever

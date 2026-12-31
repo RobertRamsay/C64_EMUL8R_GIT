@@ -129,8 +129,9 @@ export const SPRITE_ROUTINES: Record<string, RoutineDef> = {
   sprframe: {
     deps: ['bit', 'edge'], emit: (a) => {
       for (const n of SPRITE_TABLES) a.bss(t(n), 8);
-      a.bss(t('itmp'), 1); a.bss(t('imsb'), 1); a.bss(t('cols'), 1); a.bss(t('colb'), 1);
-      a.op('LDA', 'abs', 0xd01e); a.op('ORA', 'abs', t('cols')); a.op('STA', 'abs', t('cols'));
+      a.bss(t('itmp'), 1); a.bss(t('imsb'), 1); a.bss(t('cols'), 1); a.bss(t('coln'), 1); a.bss(t('colb'), 1);
+      // coln: touching in the frame just drawn (sprite hits); cols: since last asked (sprite hit)
+      a.op('LDA', 'abs', 0xd01e); a.op('STA', 'abs', t('coln')); a.op('ORA', 'abs', t('cols')); a.op('STA', 'abs', t('cols'));
       a.op('LDA', 'abs', 0xd01f); a.op('ORA', 'abs', t('colb')); a.op('STA', 'abs', t('colb'));
       a.op('LDA', 'imm', 0); a.op('STA', 'abs', t('imsb'));
       a.op('LDX', 'imm', 7);
@@ -342,15 +343,15 @@ export const SPRITE_ROUTINES: Record<string, RoutineDef> = {
     },
   },
 
-  /** sprites rt_ha and rt_hb touching: both marked by the VIC-II and their boxes overlap (A/X = -1 or 0) */
+  /** sprites rt_ha and rt_hb touching: both marked by the VIC-II in the last frame and their boxes overlap (A/X = -1 or 0) */
   shits: {
     deps: ['bit'], emit: (a) => {
       a.bss(t('ha'), 1); a.bss(t('hb'), 1); a.bss(t('hd'), 2);
       const no = a.fresh(), far = a.fresh();
       const b1 = a.fresh(), b2 = a.fresh();
-      a.op('LDX', 'abs', t('ha')); a.op('LDA', 'abx', t('bit')); a.op('AND', 'abs', t('cols')); a.op('BNE', 'rel', b1); a.op('JMP', 'abs', no);
+      a.op('LDX', 'abs', t('ha')); a.op('LDA', 'abx', t('bit')); a.op('AND', 'abs', t('coln')); a.op('BNE', 'rel', b1); a.op('JMP', 'abs', no);
       a.label(b1);
-      a.op('LDX', 'abs', t('hb')); a.op('LDA', 'abx', t('bit')); a.op('AND', 'abs', t('cols')); a.op('BNE', 'rel', b2); a.op('JMP', 'abs', no);
+      a.op('LDX', 'abs', t('hb')); a.op('LDA', 'abx', t('bit')); a.op('AND', 'abs', t('coln')); a.op('BNE', 'rel', b2); a.op('JMP', 'abs', no);
       a.label(b2);
       for (const [lo, hi, size] of [['sxl', 'sxh', 24], ['syl', 'syh', 21]] as const) {
         // |a - b| < size
