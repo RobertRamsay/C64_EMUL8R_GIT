@@ -1,0 +1,53 @@
+// 46 HIGH SCORES: sort, either, keep and hex$
+//
+// Ten players, put in order by their score. sort works on a list of numbers
+// or texts, or on a list of structures by one of their fields.
+
+type entry
+  name$
+  score
+end type
+
+dim table(9) as entry
+
+border C_BLACK
+background C_BLACK
+for i = 0 to 9
+  read table(i).name$
+  table(i).score = random(1, 999) * 10
+next
+
+ink C_YELLOW
+cls
+print centre 1, "HIGH SCORES"
+sort table by score down            // the biggest first
+for i = 0 to 9
+  show_line i, 4 + i
+next
+wait key
+
+ink C_CYAN
+cls
+print centre 1, "BY NAME"
+sort table by name$
+for i = 0 to 9
+  show_line i, 4 + i
+next
+wait key
+
+// machine addresses are easier to read in hex
+ink C_LIGHT_GREEN
+print at 4, 17, "SCREEN $"; hex$(1024, 4); "  BORDER $"; hex$(53280)
+print at 4, 18, "42 IN BINARY IS %"; bin$(42, 8)
+end
+
+procedure show_line(n, y)
+  keep lines = 0                    // still there the next time
+  increase lines
+  // one of two values: every other line a little darker
+  ink either(lines mod 2, C_WHITE, C_LIGHT_GREY)
+  print at 8, y, table(n).name$
+  print at 26, y, digits$(table(n).score, 5)
+end procedure
+
+data "ADA", "GRACE", "LINUS", "BOB", "MARGARET", "ALAN", "HEDY", "JACK", "ROB", "KEVIN"

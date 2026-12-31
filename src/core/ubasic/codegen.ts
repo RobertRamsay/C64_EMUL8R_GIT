@@ -208,7 +208,7 @@ interface Include {
   sample?: { rate: number; reu: number; id: number };
 }
 
-interface RInfo { r: Routine; label: string; params: string[]; locals: Set<string>; /** the variables it declares with dim */ dims: Map<string, Pos>; shared: Set<string>; calls: { name: string; at: Pos }[] }
+interface RInfo { r: Routine; label: string; params: string[]; locals: Set<string>; /** the variables it declares with dim */ dims: Map<string, Pos>; /** the ones declared with keep */ kept: Set<string>; shared: Set<string>; calls: { name: string; at: Pos }[] }
 
 /** instructions that change what they point at (an asm block setting a variable) */
 const WRITES = new Set(['STA', 'STX', 'STY', 'INC', 'DEC', 'ASL', 'LSR', 'ROL', 'ROR']);
@@ -571,6 +571,7 @@ class Gen {
       walk(body, (s) => {
         if (s.k === 'call' || s.k === 'onRaster') called.add(s.name);
         else if (s.k === 'shuffle') lists.add(s.name);
+        else if (s.k === 'sort') lists.add(s.by ? `${s.name}.${s.by}` : s.name);
         // a loop reads its own variable, and swap both of its two
         for (const t of s.k === 'dimVar' ? [] : s.k === 'watch' ? s.targets : this.setBy(s)) {
           if (t.idx) lists.add(t.name);
@@ -927,7 +928,7 @@ class Gen {
       if (this.routines.has(r.name)) this.err(`There are two functions or procedures called "${r.name}"`, r);
       const params = r.params.map((p) => p.name);
       if (new Set(params).size !== params.length) this.err(`"${r.name}" has two parameters with the same name`, r);
-      const info: RInfo = { r, label: 'r_' + r.name, params, locals: new Set(), dims: new Map(), shared: new Set(), calls: [] };
+      const info: RInfo = { r, label: 'r_' + r.name, params, locals: new Set(), dims: new Map(), kept: new Set(), shared: new Set(), calls: [] };
       this.names.set(info.label, LIB_NAMES[r.name] ?? r.name);
       this.routines.set(r.name, info);
     }
@@ -938,6 +939,7 @@ class Gen {
         if (info?.params.includes(s.name)) this.err(`"${s.name}" is already a parameter of "${info.r.name}", so it needs no dim`, s);
         if (this.routines.has(s.name)) this.err(`"${s.name}" is already a function or procedure`, s);
         mine.set(s.name, s);
+        if (s.keep) info?.kept.add(s.name);
       }
       if (s.k === 'dim') {
         if (this.arrays.has(s.name)) this.err(`The array "${s.name}" is made twice`, s);
@@ -968,7 +970,7 @@ class Gen {
     };
     const spriteKinds = new Set(['spriteOnOff', 'spriteSet', 'spriteDefine', 'includeSprites', 'move', 'stopSprite', 'waitSprite', 'animate']);
     const soundKinds = new Set(['volume', 'voiceGate', 'voiceSet', 'play', 'stopMusic', 'waitMusic', 'sound', 'filter']);
-    const bitmapOps = new Set<CmdOp>(['plot', 'unplot', 'line', 'box', 'fbox', 'circle', 'fcircle', 'bclear']);
+    const bitmapOps = new Set<CmdOp>(['plot', 'unplot', 'line', 'box', 'fbox', 'circle', 'fcircle', 'bclear', 'tri', 'ftri']);
     const displayOps = new Set<CmdOp>(['mode', 'scrollx', 'scrolly', 'columns', 'rows', 'screen']);
     const cases = (body: Stmt[]) => walk(body, (s) => { if (s.k === 'cmd' && s.op === 'charset' && foldConst(s.args[0])) this.lower = true; });
     cases(this.prog.main);
@@ -1163,6 +1165,7 @@ class Gen {
         case 'drawText': return 'draw on the bitmap';
         case 'data': case 'read': case 'restore': return 'read data (the program may be in the middle of it)';
         case 'shuffle': return 'shuffle (it takes too long)';
+        case 'sort': return 'sort (it takes too long)';
         case 'disk': return 'use the disk';
         case 'playSample': case 'stopSample': return 'play samples';
         case 'ultimate': return 'send Ultimate commands';
@@ -1552,6 +1555,15 @@ class Gen {
             if (isText(args[0])) this.err('chr$ needs a character code (a number), like chr$(65)', args[0]);
             this.ev(args[0]); a.op('STA', 'zp', T4); this.setPtr(T0, dst); a.op('LDA', 'zp', T4); this.jsr('tchr');
             return;
+          case '$either': {
+            const [yes, no] = this.eitherParts(args);
+            this.needText(yes); this.needText(no);
+            const other = a.fresh(), done = a.fresh();
+            this.jumpIfFalse(args[0], other);
+            this.evalText(yes, dst); a.op('JMP', 'abs', done);
+            a.label(other); this.evalText(no, dst); a.label(done);
+            return;
+          }
           case 'choose': {
             for (const x of args) this.needText(x);
             if (args.length === 1) { this.evalText(args[0], dst); return; }
@@ -1594,6 +1606,13 @@ class Gen {
       default:
         this.err('This is a number, but text is needed here. str$(n) turns a number into text', e);
     }
+  }
+
+  /** either(condition, a, b): its two values, both numbers or both texts */
+  private eitherParts(args: Expr[]): [Expr, Expr] {
+    if (isText(args[0])) this.err('either starts with a condition, like either(lives > 0, "GO", "GAME OVER")', args[0]);
+    if (isText(args[1]) !== isText(args[2])) this.err('either gives one of two numbers or one of two texts, not one of each. str$(n) turns a number into text', args[2]);
+    return [args[1], args[2]];
   }
 
   /** the buffer a text function puts its answer in */
@@ -1814,10 +1833,10 @@ class Gen {
     const num = (v: number): Expr => ({ line: e.line, col: e.col, k: 'num', v });
     const bin = (op: string, l: Expr, r: Expr): Expr => ({ line: e.line, col: e.col, k: 'bin', op, l, r });
     const rnd = (n: Expr): Expr => ({ line: e.line, col: e.col, k: 'call', name: 'rnd', args: [n] });
-    const textArgs = new Set(['len', 'val', 'asc', 'instr', '$cmp', 'choose', '$address', '$size', '$exists']);
+    const textArgs = new Set(['len', 'val', 'asc', 'instr', '$cmp', 'choose', '$address', '$size', '$exists', '$either']);
     if (e.name === '$dmsg$') this.err('disk message$ is text: print it, or keep it in a text variable (m$ = disk message$)', e);
     if (['$urep$', '$ustat$', '$utime$', '$umodel$'].includes(e.name)) this.err(`ultimate ${e.name.slice(2)} is text: print it, or keep it in a text variable`, e);
-    if (TEXT_BUILTINS.has(e.name) || (e.name === 'choose' && isText(e))) this.err(`"${e.name}" gives text, but a number is needed here`, e);
+    if (TEXT_BUILTINS.has(e.name) || ((e.name === 'choose' || e.name === '$either') && isText(e))) this.err(`"${e.name.replace('$either', 'either')}" gives text, but a number is needed here`, e);
     if (!textArgs.has(e.name) && !this.routines.has(e.name)) {
       for (const x of args) if (isText(x)) this.err('This is text, but a number is needed here. val(…) reads a number from text', x);
     }
@@ -1980,6 +1999,14 @@ class Gen {
           return;
         }
       case 'chance': this.ev(bin('<', rnd(num(100)), args[0])); return;
+      case '$either': {
+        const [yes, no] = this.eitherParts(args);
+        const other = a.fresh(), done = a.fresh();
+        this.jumpIfFalse(args[0], other);
+        this.ev(yes); a.op('JMP', 'abs', done);
+        a.label(other); this.ev(no); a.label(done);
+        return;
+      }
       case 'choose': {
         if (args.length === 1) { this.ev(args[0]); return; }
         const done = a.fresh();
@@ -2377,6 +2404,57 @@ class Gen {
         return;
       }
       case 'group': this.block(s.body); return;
+      case 'once': {
+        const did = this.hiddenVar(), first = a.fresh(), on = a.fresh();
+        a.op('LDA', 'abs', did); a.op('BEQ', 'rel', first); a.op('JMP', 'abs', on);
+        a.label(first); a.op('INC', 'abs', did); this.block(s.body);
+        a.label(on);
+        return;
+      }
+      case 'sort': {
+        const key = s.by ? `${s.name}.${s.by}` : s.name, arr = this.arrays.get(key);
+        if (!arr) this.err(`There's no list called "${s.name}". Make one first with dim ${s.name}(size)`, s);
+        if (arr.dims.length > 1) this.err(`"${s.name}" is a table with two sizes; sort works on a list with one`, s);
+        const p = { line: s.line, col: s.col };
+        const num = (v: number): Expr => ({ ...p, k: 'num', v });
+        const bin = (op: string, l: Expr, r: Expr): Expr => ({ ...p, k: 'bin', op, l, r });
+        const lo = this.pin(s.from ?? num(0)), hi = this.pin(s.to ?? num(arr.dims[0]));
+        for (const x of [lo, hi]) { const c = foldConst(x); if (c !== undefined && (c < 0 || c > arr.dims[0])) this.err(`${c} is outside "${s.name}", which goes from 0 to ${arr.dims[0]}`, x); }
+        const done = a.fresh();
+        this.jumpIfFalse(bin('<', lo, hi), done);
+        if (!s.by && !key.endsWith('$')) {
+          // numbers: machine code
+          a.bss('rt_slo', 2);
+          this.elementAddr(key, [lo], s); a.op('LDA', 'zp', PTR); a.op('STA', 'abs', 'rt_slo'); a.op('LDA', 'zp', PTR + 1); a.op('STA', 'abs', { l: 'rt_slo', off: 1 });
+          this.elementAddr(key, [hi], s);
+          this.jsr('sort');
+          if (s.down) this.jsr('sortrev');
+        } else {
+          // texts and structures: the same Shell sort, swapping whole ones
+          const v = (): Target => ({ ...p, name: '#' + this.hiddenVar() });
+          const gap = v(), i = v(), j = v(), g = this.valueOf(gap), jv = this.valueOf(j);
+          const before = bin('-', jv, g);
+          const at = (name: string, x: Expr): Target => ({ ...p, name, idx: [x] });
+          const swap: Stmt = s.fields ? { ...p, k: 'copyStruct', a: at(s.name, before), b: at(s.name, jv), fields: s.fields, swap: true } : { ...p, k: 'swap', a: at(key, before), b: at(key, jv) };
+          this.block([
+            { ...p, k: 'assign', target: gap, e: bin('+', bin('-', hi, lo), num(1)) },
+            { ...p, k: 'while', cond: bin('>', g, num(1)), body: [
+              { ...p, k: 'assign', target: gap, e: bin('/', g, num(2)) },
+              { ...p, k: 'if', cond: bin('>', g, num(1)), then: [{ ...p, k: 'assign', target: gap, e: bin('or', g, num(1)) }], elifs: [] },
+              { ...p, k: 'for', v: i, from: bin('+', lo, g), to: hi, body: [
+                { ...p, k: 'assign', target: j, e: this.valueOf(i) },
+                { ...p, k: 'while', cond: bin('>=', before, lo), body: [
+                  { ...p, k: 'if', cond: bin(s.down ? '>=' : '<=', this.valueOf(at(key, before)), this.valueOf(at(key, jv))), then: [{ ...p, k: 'exit' }], elifs: [] },
+                  swap,
+                  { ...p, k: 'assign', target: j, e: before },
+                ] },
+              ] },
+            ] },
+          ]);
+        }
+        a.label(done);
+        return;
+      }
       case 'data': return;
       case 'restore': {
         const at = s.name === undefined ? 0 : this.dataAt.get(s.name);
@@ -3277,10 +3355,11 @@ class Gen {
     this.cur = info;
     a.label(info.label);
     if (!info.r.lib) this.lineMap.push({ line: info.r.line, addr: a.pc });
-    // locals start at 0 on every call
+    // locals start at 0 on every call (not the ones to keep)
     const saveDepth = this.tdepth;
     this.tdepth = 0;
     for (const n of info.locals) {
+      if (info.kept.has(n)) continue;
       if (n.endsWith('$')) { a.op('LDA', 'imm', 0); a.op('STA', 'abs', this.tslot(`tl_${info.r.name}_${n.slice(0, -1)}`, `${info.r.name}.${n}`)); continue; }
       const l = this.slot(`l_${info.r.name}_${n}`, `${info.r.name}.${n}`); a.op('LDA', 'imm', 0); a.op('STA', 'abs', l); a.op('STA', 'abs', { l, off: 1 });
     }
@@ -3299,7 +3378,7 @@ class Gen {
 function children(s: Stmt): Stmt[][] {
   switch (s.k) {
     case 'if': return [s.then, ...s.elifs.map((e) => e.body), ...(s.else ? [s.else] : [])];
-    case 'for': case 'repeatN': case 'repeatUntil': case 'while': case 'forever': case 'group': return [s.body];
+    case 'for': case 'repeatN': case 'repeatUntil': case 'while': case 'forever': case 'group': case 'once': return [s.body];
     case 'select': return [...s.cases.map((c) => c.body), ...(s.else ? [s.else] : [])];
   }
   return [];
@@ -3329,7 +3408,7 @@ function exprsOf(s: Stmt): Expr[] {
     case 'swap': return [...(s.a.idx ?? []), ...(s.b.idx ?? [])];
     case 'copyStruct': return [...(s.a.idx ?? []), ...(s.swap ? [s.a, s.b] : [s.b]).flatMap((t) => s.fields.map((f) => fieldOf(t, f))).map((t): Expr => (t.idx ? { line: t.line, col: t.col, k: 'call', name: t.name, args: t.idx } : { line: t.line, col: t.col, k: 'var', name: t.name }))];
     case 'increase': return [...(s.target.idx ?? []), ...(s.by ? [s.by] : [])];
-    case 'shuffle': return [s.from, s.to].filter((x): x is Expr => !!x);
+    case 'shuffle': case 'sort': return [s.from, s.to].filter((x): x is Expr => !!x);
     case 'printCentre': return [s.row, ...s.items.flatMap((i) => ('e' in i ? [i.e] : []))];
     case 'drawText': return [s.x, s.y, ...s.items.flatMap((i) => ('e' in i ? [i.e] : [])), ...(s.size ? [s.size] : [])];
     case 'waitFrames': return s.n ? [s.n] : [];
@@ -3375,7 +3454,7 @@ export function isText(e: Expr): boolean {
   switch (e.k) {
     case 'str': return true;
     case 'var': return e.name.endsWith('$');
-    case 'call': return e.name.endsWith('$') || (e.name === 'choose' && e.args.length > 0 && isText(e.args[0]));
+    case 'call': return e.name.endsWith('$') || (e.name === 'choose' && e.args.length > 0 && isText(e.args[0])) || (e.name === '$either' && isText(e.args[1]));
     case 'bin': return e.op === '+' && (isText(e.l) || isText(e.r));
   }
   return false;

@@ -27,6 +27,62 @@ const ROUTINES: Record<string, Routine> = {
   negT1: { deps: [], emit: neg(T1) },
   negT3: { deps: [], emit: neg(T3) },
 
+  /**
+   * Sorts numbers in place, smallest first (a Shell sort): from the address in rt_slo to the one in
+   * PTR (the last number). T4 = the gap in bytes, T3 = the number being placed, T2 its value.
+   */
+  sort: {
+    deps: [], emit: (a) => {
+      const gap = a.fresh(), odd = a.fresh(), go = a.fresh(), il = a.fresh(), on = a.fresh(), jl = a.fresh(), v = a.fresh(), place = a.fresh(), more = a.fresh(), half = a.fresh();
+      a.bss('rt_slo', 2);
+      a.op('SEC'); a.op('LDA', 'zp', PTR); a.op('SBC', 'abs', 'rt_slo'); a.op('STA', 'zp', T4); a.op('LDA', 'zp', PTR + 1); a.op('SBC', 'abs', { l: 'rt_slo', off: 1 }); a.op('STA', 'zp', T4 + 1);
+      a.op('LDA', 'zp', T4); a.op('CLC'); a.op('ADC', 'imm', 2); a.op('STA', 'zp', T4); a.op('BCC', 'rel', gap); a.op('INC', 'zp', T4 + 1);
+      // half the gap, kept odd so the passes mix; the last one is 1 number
+      a.label(gap);
+      a.op('LSR', 'zp', T4 + 1); a.op('LDA', 'zp', T4); a.op('ROR', 'acc'); a.op('AND', 'imm', 0xfe); a.op('STA', 'zp', T4); a.op('ORA', 'zp', T4 + 1); a.op('BNE', 'rel', half); a.op('RTS');
+      a.label(half);
+      a.op('LDA', 'zp', T4 + 1); a.op('BNE', 'rel', odd); a.op('LDA', 'zp', T4); a.op('CMP', 'imm', 4); a.op('BCC', 'rel', go);
+      a.label(odd); a.op('LDA', 'zp', T4); a.op('ORA', 'imm', 2); a.op('STA', 'zp', T4);
+      a.label(go);
+      a.op('CLC'); a.op('LDA', 'abs', 'rt_slo'); a.op('ADC', 'zp', T4); a.op('STA', 'zp', T3); a.op('LDA', 'abs', { l: 'rt_slo', off: 1 }); a.op('ADC', 'zp', T4 + 1); a.op('STA', 'zp', T3 + 1);
+      a.label(il);
+      a.op('LDA', 'zp', PTR); a.op('CMP', 'zp', T3); a.op('LDA', 'zp', PTR + 1); a.op('SBC', 'zp', T3 + 1); a.op('BCS', 'rel', on); a.op('JMP', 'abs', gap);
+      a.label(on);
+      a.op('LDY', 'imm', 0); a.op('LDA', 'izy', T3); a.op('STA', 'zp', T2); a.op('INY'); a.op('LDA', 'izy', T3); a.op('STA', 'zp', T2 + 1);
+      a.op('LDA', 'zp', T3); a.op('STA', 'zp', T0); a.op('LDA', 'zp', T3 + 1); a.op('STA', 'zp', T0 + 1);
+      a.label(jl);
+      // T1: the number one gap before; bigger ones move up
+      a.op('SEC'); a.op('LDA', 'zp', T0); a.op('SBC', 'zp', T4); a.op('STA', 'zp', T1); a.op('LDA', 'zp', T0 + 1); a.op('SBC', 'zp', T4 + 1); a.op('STA', 'zp', T1 + 1); a.op('BCC', 'rel', place);
+      a.op('LDA', 'zp', T1); a.op('CMP', 'abs', 'rt_slo'); a.op('LDA', 'zp', T1 + 1); a.op('SBC', 'abs', { l: 'rt_slo', off: 1 }); a.op('BCC', 'rel', place);
+      a.op('LDY', 'imm', 0); a.op('LDA', 'zp', T2); a.op('CMP', 'izy', T1); a.op('INY'); a.op('LDA', 'zp', T2 + 1); a.op('SBC', 'izy', T1); a.op('BVC', 'rel', v); a.op('EOR', 'imm', 0x80);
+      a.label(v); a.op('BPL', 'rel', place);
+      a.op('LDA', 'izy', T1); a.op('STA', 'izy', T0); a.op('DEY'); a.op('LDA', 'izy', T1); a.op('STA', 'izy', T0);
+      a.op('LDA', 'zp', T1); a.op('STA', 'zp', T0); a.op('LDA', 'zp', T1 + 1); a.op('STA', 'zp', T0 + 1); a.op('JMP', 'abs', jl);
+      a.label(place);
+      a.op('LDY', 'imm', 0); a.op('LDA', 'zp', T2); a.op('STA', 'izy', T0); a.op('INY'); a.op('LDA', 'zp', T2 + 1); a.op('STA', 'izy', T0);
+      a.op('CLC'); a.op('LDA', 'zp', T3); a.op('ADC', 'imm', 2); a.op('STA', 'zp', T3); a.op('BCC', 'rel', more); a.op('INC', 'zp', T3 + 1);
+      a.label(more); a.op('JMP', 'abs', il);
+    },
+  },
+
+  /** the numbers from rt_slo to PTR the other way round (after sort: biggest first) */
+  sortrev: {
+    deps: [], emit: (a) => {
+      const l = a.fresh(), b = a.fresh(), n = a.fresh(), h = a.fresh(), d = a.fresh();
+      a.bss('rt_slo', 2);
+      a.op('LDA', 'abs', 'rt_slo'); a.op('STA', 'zp', T0); a.op('LDA', 'abs', { l: 'rt_slo', off: 1 }); a.op('STA', 'zp', T0 + 1);
+      a.label(l);
+      a.op('LDA', 'zp', T0); a.op('CMP', 'zp', PTR); a.op('LDA', 'zp', T0 + 1); a.op('SBC', 'zp', PTR + 1); a.op('BCS', 'rel', d);
+      a.op('LDY', 'imm', 1);
+      a.label(b); a.op('LDA', 'izy', T0); a.op('TAX'); a.op('LDA', 'izy', PTR); a.op('STA', 'izy', T0); a.op('TXA'); a.op('STA', 'izy', PTR); a.op('DEY'); a.op('BPL', 'rel', b);
+      a.op('CLC'); a.op('LDA', 'zp', T0); a.op('ADC', 'imm', 2); a.op('STA', 'zp', T0); a.op('BCC', 'rel', n); a.op('INC', 'zp', T0 + 1);
+      a.label(n);
+      a.op('LDA', 'zp', PTR); a.op('SEC'); a.op('SBC', 'imm', 2); a.op('STA', 'zp', PTR); a.op('BCS', 'rel', h); a.op('DEC', 'zp', PTR + 1);
+      a.label(h); a.op('JMP', 'abs', l);
+      a.label(d); a.op('RTS');
+    },
+  },
+
   /** A/X = T1 * T0 (low 16 bits, so signed works too) */
   mul: {
     deps: [], emit: (a) => {
@@ -510,7 +566,7 @@ export function emitRuntime(a: Asm, used: Set<string>): void {
 export const RUNTIME_NOTES: Record<string, string> = {
   negT0: 'makes a number negative', negT1: 'makes a number negative', negT3: 'makes a number negative',
   sqr: 'square root', usqr: 'square root', sin: 'sine (and cosine)', rdnum: 'reads a number from the data', rdtext: 'reads text from the data', dskip: 'steps to the next data item', dleft: 'is there more data?',
-  mul: 'multiplies two numbers', udiv: 'divides (no signs)', div: 'divides two numbers', mod: 'remainder after dividing',
+  sort: 'sorts numbers', sortrev: 'turns a list round', mul: 'multiplies two numbers', udiv: 'divides (no signs)', div: 'divides two numbers', mod: 'remainder after dividing',
   prnum: 'prints a number', prstr: 'prints text', wf: 'waits for the next frame', wfn: 'waits a number of frames',
   wsec: 'waits a number of seconds', wkey: 'waits for a key', rng: 'next random number', rnd: 'random number below a limit',
   seedset: 'sets the random seed', randomize: 'mixes timing into the random seed',

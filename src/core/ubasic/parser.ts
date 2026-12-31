@@ -159,7 +159,9 @@ export type Stmt = Pos & (
   | { k: 'randomize' }
   | { k: 'dim'; name: string; dims: number[] }
   /** dim score: a plain variable, declared (its first value is an assign after it) */
-  | { k: 'dimVar'; name: string }
+  | { k: 'dimVar'; name: string; /** keep name: not emptied when its procedure starts again */ keep?: boolean }
+  /** what is done only the first time the program comes here (the first value of a keep) */
+  | { k: 'once'; body: Stmt[] }
   /** dim foes(7) as enemy: a structure; each field has a dim or dimVar of its own ("foes.x") beside this */
   | { k: 'dimStruct'; name: string; type: string; fields: string[]; list: boolean }
   /** foes(1) = foes(2) or swap foes(1), foes(2): every field (made by structs.ts) */
@@ -176,6 +178,8 @@ export type Stmt = Pos & (
   | { k: 'swap'; a: Target; b: Target }
   /** shuffle list [from a to b] */
   | { k: 'shuffle'; name: string; from?: Expr; to?: Expr }
+  /** sort list [by field] [from a to b] [down]; fields: a structure's, filled in by structs.ts */
+  | { k: 'sort'; name: string; by?: string; from?: Expr; to?: Expr; down: boolean; fields?: string[] }
   /** increase x [by n] / decrease x [by n] */
   | { k: 'increase'; target: Target; by?: Expr; down: boolean }
   | { k: 'printCentre'; row: Expr; items: PrintItem[] }
@@ -235,7 +239,7 @@ export type Stmt = Pos & (
 export type IncludeKind = 'data' | 'map' | 'charset' | 'picture' | 'music' | 'sample' | 'asm';
 
 export type CmdOp = 'setchar' | 'setcolour' | 'fill' | 'reverse' | 'screen' | 'shift' | 'charset' | 'mode' | 'pen' | 'plot' | 'unplot'
-  | 'line' | 'box' | 'fbox' | 'circle' | 'fcircle' | 'bclear' | 'waitRaster' | 'scrollx' | 'scrolly' | 'columns' | 'rows' | 'resetTimer'
+  | 'line' | 'box' | 'fbox' | 'tri' | 'ftri' | 'circle' | 'fcircle' | 'bclear' | 'waitRaster' | 'scrollx' | 'scrolly' | 'columns' | 'rows' | 'resetTimer'
   | 'copy' | 'fillmem' | 'sys' | 'mousePort' | 'speed' | 'badlines';
 
 export interface Param { name: string; def?: Expr; /** changes go back to the caller's variable */ byref?: boolean }
@@ -278,10 +282,11 @@ export const BUILTINS: Record<string, [number, number]> = {
 export const TEXT_BUILTINS = new Set(['left$', 'right$', 'mid$', 'str$', 'chr$']);
 
 /** Functions that give way to a program's own function or list of the same name (they came later). */
-export const LATER_FUNCS: Record<string, [number, number]> = { sqr: [1, 1], sin: [1, 2], cos: [1, 2], distance: [4, 4], limit: [3, 3], 'digits$': [2, 2], 'repeat$': [2, 2] };
+export const LATER_FUNCS: Record<string, [number, number]> = { sqr: [1, 1], sin: [1, 2], cos: [1, 2], distance: [4, 4], limit: [3, 3], 'digits$': [2, 2], 'repeat$': [2, 2],
+  'hex$': [1, 2], 'bin$': [1, 2], either: [3, 3] };
 
 /** Commands that give way to a program's own procedure of the same name. */
-export const LATER_WORDS = new Set(['data', 'read', 'restore', 'swap', 'shuffle', 'increase', 'decrease', 'draw']);
+export const LATER_WORDS = new Set(['data', 'read', 'restore', 'swap', 'shuffle', 'increase', 'decrease', 'draw', 'sort', 'keep', 'triangle']);
 
 /** Values read without brackets. */
 export const READINGS = ['raster', 'timer'];
@@ -1201,6 +1206,16 @@ class Parser {
 
   private noTypes(): never { return this.err('Variables don\'t need a type: numbers are whole numbers from -32768 to 32767, and names ending in $ (like name$) hold text'); }
 
+  /** x1, y1 to x2, y2 to x3, y3 */
+  private corners(): Expr[] {
+    const args: Expr[] = [];
+    for (let i = 0; i < 3; i++) {
+      if (i) this.expectId('to', '"to" and the next corner: triangle 160, 20 to 60, 180 to 260, 180');
+      args.push(this.expr()); this.expectOp(',', '"," between x and y'); args.push(this.expr());
+    }
+    return args;
+  }
+
   /** Commands a program's own procedure of the same name goes before (null: not one of them). */
   private later(w: string): Stmt | null {
     const at = this.pos();
@@ -1238,6 +1253,36 @@ class Parser {
         this.expectId('to');
         return { ...at, k: 'shuffle', name, from, to: this.expr() };
       }
+      case 'sort': {
+        this.p++;
+        const name = this.name('the list to sort').v;
+        if (this.isOp('(')) this.err(`Just the list's name: sort ${name}, or sort ${name} from 1 to 10 for part of it`);
+        if (this.isOp('.')) this.err(`To sort structures by a field write sort ${name} by ${String(this.peek().v)}`);
+        const s: Stmt & { k: 'sort' } = { ...at, k: 'sort', name, down: false };
+        while (!this.atEol() && !this.isId('else')) {
+          if (!s.by && this.acceptId('by')) s.by = this.anyName('the field to sort by').v;
+          else if (!s.from && this.acceptId('from')) { s.from = this.expr(); this.expectId('to'); s.to = this.expr(); }
+          else if (this.acceptId('down')) s.down = true;
+          else if (!this.acceptId('up')) this.err(`Didn't expect ${this.desc(this.tok)} here. sort can have by a field, from a to b, and down`);
+        }
+        return s;
+      }
+      case 'keep': {
+        if (this.peek().t !== 'id') return null;
+        if (!this.inRoutine) this.err('"keep" is for procedures and functions: the main program\'s variables keep their values anyway');
+        this.p++;
+        const body: Stmt[] = [];
+        do {
+          const p = this.pos(), n = this.name('a variable name');
+          if (this.isOp('(')) this.err('A list always keeps its values: make it with dim');
+          this.notConst(n);
+          if (this.isId('as')) { body.push(...this.dimAs(n, p).map((s) => (s.k === 'dimVar' ? { ...s, keep: true } : s))); continue; }
+          body.push({ ...p, k: 'dimVar', name: n.v, keep: true });
+          if (this.acceptOp('=')) body.push({ ...p, k: 'once', body: [{ ...p, k: 'assign', target: { ...p, name: n.v }, e: this.expr() }] });
+        } while (this.acceptOp(','));
+        return { ...at, k: 'group', body };
+      }
+      case 'triangle': this.p++; return { ...at, k: 'cmd', op: 'tri', args: this.corners() };
       case 'increase': case 'decrease': {
         this.p++;
         const target = this.place();
@@ -1464,7 +1509,8 @@ class Parser {
       case 'line': case 'box': { const a = pair(); this.expectId('to'); return cmd(w, [...a, ...pair()]); }
       case 'filled': {
         if (this.acceptId('circle')) { const a = pair(); this.expectOp(',', '"," and the radius'); return cmd('fcircle', [...a, this.expr()]); }
-        this.expectId('box', '"filled box" or "filled circle"'); const a = pair(); this.expectId('to'); return cmd('fbox', [...a, ...pair()]); }
+        if (this.acceptId('triangle')) return cmd('ftri', this.corners());
+        this.expectId('box', '"filled box", "filled circle" or "filled triangle"'); const a = pair(); this.expectId('to'); return cmd('fbox', [...a, ...pair()]); }
       case 'circle': { const a = pair(); this.expectOp(',', '"," and the radius'); return cmd('circle', [...a, this.expr()]); }
       case 'bitmap': this.expectId('clear'); return cmd('bclear', []);
       case 'scroll': {

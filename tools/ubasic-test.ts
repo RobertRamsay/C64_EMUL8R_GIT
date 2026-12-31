@@ -116,7 +116,7 @@ end define
 // ------------------------------------------------------------- parts
 // Each part below is on its own. With no --part, this program starts itself once for each part,
 // several side by side, and shows what they say in order.
-const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC', 'fixes and additions of 0.4.61', 'option explicit, dim and the compile report (0.4.65)', 'structures (0.4.65)'];
+const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC', 'fixes and additions of 0.4.61', 'option explicit, dim and the compile report (0.4.70)', 'structures (0.4.70)', 'sort, triangle, hex$, either, keep (0.4.70)'];
 const EX_PARTS = 14;
 const arg = process.argv.indexOf('--part') < 0 ? '' : process.argv[process.argv.indexOf('--part') + 1];
 const EX_PART = /^examples#\d+$/.test(arg) ? +arg.split('#')[1] : -1;
@@ -2324,7 +2324,7 @@ if (part('fixes and additions of 0.4.61')) {
   check('an NTSC tune plays every frame on NTSC', Math.abs(calls - 240) <= 2, `${calls} in 4 seconds`);
 }
 
-if (part('option explicit, dim and the compile report (0.4.65)')) {
+if (part('option explicit, dim and the compile report (0.4.70)')) {
   const X = 'option explicit\n';
   screenHas('dim declares plain variables with first values', 'dim score = 40, name$ = "ADA", x, a(3)\na(1) = 2\nprint name$; score + a(1) + x', ['ADA42']);
   screenHas('dim without a first value does not reset', 'dim x\nfor i = 1 to 3\ndim y\ny = y + 2\nnext\nprint "Y"; y', ['Y6']);
@@ -2394,7 +2394,7 @@ if (part('option explicit, dim and the compile report (0.4.65)')) {
   check('limits: the biggest text list', compile('dim t$(302)\nprint t$(1)').end > 0);
 }
 
-if (part('structures (0.4.65)')) {
+if (part('structures (0.4.70)')) {
   const T = 'type enemy\n  x, y // place\n  hp\n  name$\nend type\n';
   screenHas('fields of one and of a list', `${T}dim boss as enemy\ndim foes(3) as enemy\nboss.x = 7\nboss.name$ = "ZORG"\nfor i = 0 to 3\nfoes(i).x = i * 10\nfoes(i).name$ = "F" + str$(i)\nnext\nprint boss.name$; boss.x; "/"; foes(2).x + foes(3).x; foes(1).name$; foes(1).y`, ['ZORG7/50F10']);
   screenHas('copying whole ones', `${T}dim boss as enemy, foes(3) as enemy\nfoes(1).x = 5 : foes(1).hp = 6 : foes(1).name$ = "A"\nboss = foes(1)\nfoes(2) = boss\nboss.x = 1\nfoes(3) = foes(2)\nprint boss.x; boss.hp; boss.name$; foes(3).x; foes(3).hp; foes(3).name$`, ['16A56A']);
@@ -2439,6 +2439,77 @@ if (part('structures (0.4.65)')) {
   check('project: the type and dim in another script', !bad, bad);
   const rep = compileProject({ name: 'p', start: 0, scripts: [{ name: 'a', text: `${T}dim b as enemy, f(3) as enemy\nb.x = f(1).x\nprint b.x` }] }, { report: true }).report!;
   check('report: each field by name', ['b.x', 'b.name$', 'f.x(3)'].every((n) => rep.vars.some((v) => v.name === n)) && rep.vars.find((v) => v.name === 'b.y')?.unused === 'never used' && !rep.vars.find((v) => v.name === 'b.x')?.unused, JSON.stringify(rep.vars));
+}
+
+if (part('sort, triangle, hex$, either, keep (0.4.70)')) {
+  screenHas('hex$ and bin$', 'print hex$(53280); "/"; hex$(0); "/"; hex$(5, 4); "/"; hex$(-1); "/"; hex$(255); "/"; hex$(4096)\nprint bin$(5); "/"; bin$(5, 8); "/"; bin$(0, 2); "/"; bin$(-32768)', ['D020/0/0005/FFFF/FF/1000', '101/00000101/00/1000000000000000']);
+  screenHas('either', 'l = 3\na$ = either(l > 5, "BIG", "SMALL")\nprint a$; either(l = 3, 7, 8); either(a$ = "SMALL", "Y", "N") + either(l > 9, "Y", "N"); 2 + either(l and 1, 10, 20) * 2', ['SMALL7YN22']);
+  screenHas('either works out only the one it gives', 'function f(n)\nshared c\nincrease c\nreturn n\nend function\nx = either(1, f(4), f(5))\nprint x; c', ['41']);
+  screenHas('either and hex$ give way to the program\'s own', 'function either(a, b, c)\nreturn 9\nend function\nfunction hex$(n)\nreturn "MINE"\nend function\nprint either(1, 2, 3); hex$(1)', ['9MINE']);
+  compileError('either with a number and a text', 'print either(1, 2, "A")', /not one of each/);
+  compileError('either with two values', 'print either(1, 2)', /takes 3/);
+  screenHas('keep', 'procedure p()\nkeep n = 5, t$, m\ndim z\nincrease n : increase m : increase z\nt$ = t$ + "X"\nprint n; t$; m; z\nend procedure\np : p : p', ['6X11', '7XX21', '8XXX31']);
+  screenHas('keep in a function, beside a main variable of that name', 'option explicit\ndim n = 100\nfunction next_id()\nkeep n\nincrease n\nreturn n\nend function\nprint next_id(); next_id(); n', ['12100']);
+  screenHas('keep with a structure', 'type p\nx, y\nend type\nprocedure go\nkeep pos as p\nincrease pos.x by 2\nprint pos.x\nend procedure\ngo : go', ['2', '4']);
+  compileError('keep in the main program', 'keep x', /for procedures/);
+  compileError('keep a list', 'procedure p\nkeep a(3)\nend procedure\np', /always keeps/, 2);
+  compileError('keep twice', 'procedure p\nkeep a\ndim a\nend procedure\np', /already has a dim/, 3);
+  screenHas('keep, sort and triangle are still names', 'keep = 1\nsort = 2\ntriangle = 3\nprint keep; sort; triangle', ['123']);
+  screenHas('and the program\'s own procedures', 'procedure sort(n)\nprint "S"; n\nend procedure\nprocedure triangle(n)\nprint "T"; n\nend procedure\nsort 1\ntriangle 2', ['S1', 'T2']);
+
+  // sort against JavaScript's: the numbers go in and come out through $C000
+  let seed = 7; const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  const sorted = (list: number[], how: string, want: number[]) => {
+    const n = list.length;
+    const r = compile(`dim a(${n + 1})\nwhile peek(52999) <> 9\nend while\na(0) = 111\na(${n + 1}) = 222\nfor i = 1 to ${n}\na(i) = peekw(49150 + i * 2)\nnext\nsort a ${how}\nfor i = 0 to ${n + 1}\npokew 51198 + i * 2, a(i)\nnext\npoke 53000, 1\nforever\nend forever`);
+    const c = new C64(); c.loadRoms(roms); c.hardReset(); c.updateTraps();
+    attachMedia(c, 't.prg', r.prg, true);
+    // starting the program clears memory: the numbers go in once it runs
+    for (let i = 0; i < 150; i++) c.runFrame();
+    list.forEach((v, i) => { c.ram[0xc000 + i * 2] = v & 255; c.ram[0xc001 + i * 2] = (v >> 8) & 255; });
+    c.ram[53000] = 0; c.ram[52999] = 9;
+    for (let i = 0; i < 1500 && !c.ram[53000]; i++) c.runFrame();
+    const got = Array.from({ length: n + 2 }, (_, i) => ((c.ram[51198 + i * 2] | (c.ram[51199 + i * 2] << 8)) << 16) >> 16);
+    return got.join() === [111, ...want, 222].join() || got.slice(0, 40).join();
+  };
+  const up = (l: number[]) => [...l].sort((a, b) => a - b);
+  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 13, 100, 257, 500]) {
+    const l = Array.from({ length: n }, () => rnd(65536) - 32768), few = l.map((v) => v & 3);
+    const a = sorted(l, `from 1 to ${n}`, up(l)), b = sorted(few, `from 1 to ${n} down`, up(few).reverse());
+    check(`sort ${n} numbers up and down, nothing else touched`, a === true && b === true, `${a}\n${b}`);
+  }
+  check('sort a list already in order, or the wrong way round', sorted(up([5, 4, 3, 2, 1, 0, -1]), 'from 1 to 7', [-1, 0, 1, 2, 3, 4, 5]) === true && sorted([9, 8, 7, 6, 5, 4], 'from 1 to 6', [4, 5, 6, 7, 8, 9]) === true);
+  screenHas('sort texts', 'dim t$(5)\nfor i = 0 to 5\nread t$(i)\nnext\nsort t$\nshow\nsort t$ down\nshow\nsort t$ from 1 to 3\nshow\nprocedure show\nfor i = 0 to 5\nprint t$(i); ".";\nnext\nprint\nend procedure\ndata "PEAR", "FIG", "", "APPLE", "PEA", "FIG"', ['.APPLE.FIG.FIG.PEA.PEAR.', 'PEAR.PEA.FIG.FIG.APPLE..', 'PEAR.FIG.FIG.PEA.APPLE..']);
+  screenHas('sort structures by a field', 'type e\nname$, s\nend type\ndim t(4) as e\nfor i = 0 to 4\nread t(i).name$, t(i).s\nnext\nsort t by s down\nshow\nsort t by name$\nshow\nprocedure show\nfor i = 0 to 4\nprint t(i).name$; t(i).s; " ";\nnext\nprint\nend procedure\ndata "D", 5, "A", -3, "C", 900, "B", 40, "E", 6', ['C900 B40 E6 D5 A-3', 'A-3 B40 C900 D5 E6']);
+  screenHas('sort part worked out while running, or nothing', 'dim a(5)\nfor i = 0 to 5\na(i) = 9 - i\nnext\nn = 3\nsort a from n - 2 to n\nsort a from 5 to 4\nsort a from n to n\nfor i = 0 to 5\nprint a(i);\nnext', ['967854']);
+  compileError('sort without a list', 'sort q', /no list called "q"/);
+  compileError('sort a table', 'dim q(3, 3)\nsort q', /two sizes/, 2);
+  compileError('sort outside', 'dim q(3)\nsort q from 0 to 4', /outside/, 2);
+  compileError('sort structures needs a field', 'type e\nx\nend type\ndim t(4) as e\nsort t', /which field.*by x/, 5);
+  compileError('sort by a field that is not there', 'type e\nx\nend type\ndim t(4) as e\nsort t by z', /no field "z"/, 5);
+  compileError('sort a plain list by', 'dim t(4)\nsort t by x', /isn't one/, 2);
+  compileError('sort in a raster procedure', 'dim q(3)\non raster 100 call p\nprocedure p\nsort q\nend procedure', /takes too long/, 4);
+
+  // filled triangles: every pixel well inside is set, every one well outside is not, and no gaps in a row
+  const pixels = (src: string) => { const c = run(`mode M_BITMAP\n${src}\npoke 53000, 1\nforever\nend forever`, 400); return { done: c.ram[53000] === 1, at: (x: number, y: number) => (c.ram[0x2000 + (y >> 3) * 320 + (x >> 3) * 8 + (y & 7)] >> (7 - (x & 7))) & 1 }; };
+  for (const t of [[160, 20, 60, 180, 260, 120], [0, 0, 319, 199, 319, 0], [10, 10, 10, 190, 300, 100], [50, 100, 250, 100, 150, 20], [20, 150, 300, 150, 100, 150], [100, 50, 102, 190, 104, 51], [-40, 60, 200, -30, 380, 230], [30, 30, 30, 30, 30, 30]]) {
+    const [x1, y1, x2, y2, x3, y3] = t, p = pixels(`filled triangle ${x1}, ${y1} to ${x2}, ${y2} to ${x3}, ${y3}`), o = pixels(`triangle ${x1}, ${y1} to ${x2}, ${y2} to ${x3}, ${y3}`);
+    const side = (ax: number, ay: number, bx: number, by: number, x: number, y: number) => ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / (Math.hypot(bx - ax, by - ay) || 1);
+    let bad = p.done && o.done ? '' : 'not finished';
+    const turn = Math.sign((x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1));
+    for (let y = 0; y < 200 && !bad; y++) {
+      let runs = 0;
+      for (let x = 0; x < 320 && !bad; x++) {
+        const v = p.at(x, y), d = turn ? Math.min(side(x1, y1, x2, y2, x, y) * turn, side(x2, y2, x3, y3, x, y) * turn, side(x3, y3, x1, y1, x, y) * turn) : -1;
+        if (d > 1.1 && !v) bad = `hole at ${x},${y}`;
+        if (turn && d < -1.1 && v) bad = `outside at ${x},${y}`;
+        if (o.at(x, y) && !v) bad = `outline missing at ${x},${y}`;
+        if (v && (x === 0 || !p.at(x - 1, y))) runs++;
+      }
+      if (runs > 1) bad ||= `${runs} pieces in row ${y}`;
+    }
+    check(`filled triangle ${t.join(' ')}`, !bad, bad);
+  }
 }
 
 console.log(failures ? `${failures} test(s) failed in "${arg}"` : `ok: ${arg}`);

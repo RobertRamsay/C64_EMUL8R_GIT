@@ -96,6 +96,15 @@ export function expandStructs(prog: Program): void {
         case 'for': place(s.v); break;
         case 'read': case 'watch': s.targets.forEach(place); break;
         case 'shuffle': if (find(s.name)) err(`shuffle works on a plain list. For structures, swap ${s.name}(i), ${s.name}(random(0, i)) in a loop`, s); break;
+        case 'sort': {
+          const w = find(s.name);
+          if (!w) { if (s.by) err(`"by" is for a list of structures. "${s.name}" isn't one`, s); break; }
+          if (!w.list) err(`"${s.name}" is one ${w.type}, not a list`, s);
+          if (!s.by) return err(`Say which field to sort by, like sort ${s.name} by ${w.fields[0]}`, s);
+          check(`${s.name}.${s.by}`, true, s);
+          s.fields = w.fields;
+          break;
+        }
         case 'shared':
           for (const n of s.names) if (own.get(r!)?.has(n)) err(`"${n}" is shared with the main program here, so it can't have a dim of its own too`, s);
           s.names = s.names.filter((n) => !main.has(n));

@@ -6,9 +6,11 @@ import type { App } from '../app';
 import { btn, h } from './dom';
 
 /** The version NEWS is about. Change both together; a release with nothing to tell leaves them alone. */
-const NEWS_VERSION = '0.4.65';
+const NEWS_VERSION = '0.4.70';
 const NEWS: [string, string][] = [
   ['Structures', 'In EMUL8R BASIC, type keeps values that belong together under one name: foes(3).x, foes(3).y, foes(3).name$. Example 45 shows how.'],
+  ['Sort a list', 'sort scores down puts numbers or texts in order, and sort table by score does it for structures. Example 46 is a high score table.'],
+  ['More for BASIC', 'triangle and filled triangle, hex$ and bin$, either(condition, a, b) to pick one of two values, and keep for a procedure\u2019s variable that holds its value.'],
   ['Catch misspelt names', 'Put option explicit at the top of a BASIC program and every variable needs a dim first. A typing mistake is then an error, not a new variable.'],
   ['Compile report', 'In the editor, Save > Compile report lists sizes, addresses, every variable, and what your program never uses.'],
   ['Limits, in the reference', 'A new page says how big lists, texts, programs and everything else can get.'],

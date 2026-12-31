@@ -60,6 +60,7 @@ import ex42 from '../../../examples/emul8r-basic/42-sorting.ub';
 import ex43 from '../../../examples/emul8r-basic/43-ultimate-lights.ub';
 import ex44 from '../../../examples/emul8r-basic/44-assembler-file.ub';
 import ex45 from '../../../examples/emul8r-basic/45-structures.ub';
+import ex46 from '../../../examples/emul8r-basic/46-high-scores.ub';
 import { PaletteEditor } from './paletteEditor';
 import { detectAsset, freeAssetName, freeFrames, guessWidth, includeLine, includeSpot, isFullPath, listAssets, missingFile, pathInside, whyNot, type Asset, type AssetKind } from '../../core/ubasic/assets';
 import { readSpriteFile } from '../../core/sprites';
@@ -206,6 +207,7 @@ const EXAMPLES: { name: string; text: string; project?: boolean }[] = [
   { name: '43 Ultimate lights, settings, your own palette', text: ex43 },
   { name: '44 Assembler files: a wave of colours', text: ex44 },
   { name: '45 Structures: a flock of birds', text: ex45 },
+  { name: '46 High scores: sort a table', text: ex46 },
 ];
 
 /** what well-known addresses are, for the machine code view */

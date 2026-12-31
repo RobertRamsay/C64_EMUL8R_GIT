@@ -85,10 +85,14 @@ words stay free for variables.
 | `option explicit` | every variable needs a `dim` before it is used (in a project: in all scripts) |
 | `data`, `read`, `restore [label]`, `data left` | value lists (numbers and texts) |
 | `increase x by 5`, `decrease x`, `swap a, b` | change variables or list places |
+| `sort list [by field] [from a to b] [down]` | in order: numbers (machine code), texts, or structures by a field |
+| `either(condition, a, b)` | one of two numbers or texts |
+| `keep times = 10` | in a procedure: a variable that holds its value until the next call |
 | `+ - * / mod`, `and or xor not`, `<< >>` | operators |
 | `abs sgn min max hi lo sqr` | maths functions |
 | `sin(angle[, size])`, `cos(…)` | degrees; -size to size (100 unless said) |
 | `distance(x1, y1, x2, y2)`, `limit(n, low, high)` | how far apart; kept between two numbers |
+| `hex$(n[, width])`, `bin$(n[, width])` | a number in hex or binary |
 | `digits$(n, width)`, `repeat$(t$, n)` | zeros in front; the same text over and over |
 | `len left$ right$ mid$ instr str$ val chr$ asc`, `+` joins, `= <> < >` compare | text functions |
 
@@ -141,6 +145,7 @@ A small 16-bit generator, a few cycles per number.
 | `plot`, `unplot`, `line x1, y1 to x2, y2` | pixels, lines |
 | `box`, `filled box`, `circle x, y, r`, `filled circle`, `pen n` | shapes, drawing colour |
 | `draw text x, y, … [size n]` | the C64's letters on the bitmap, at any pixel, 1-25 times the size |
+| `triangle x1, y1 to x2, y2 to x3, y3`, `filled triangle …` | outline or solid |
 | `bitmap clear`, `point(x, y)`, `unplot x, y`, `filled box` | bitmap helpers (pictures: `include picture`, 6c) |
 
 ### Scrolling and raster
