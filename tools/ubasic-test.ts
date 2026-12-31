@@ -116,7 +116,7 @@ end define
 // ------------------------------------------------------------- parts
 // Each part below is on its own. With no --part, this program starts itself once for each part,
 // several side by side, and shows what they say in order.
-const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC', 'fixes and additions of 0.4.61', 'option explicit, dim and the compile report (0.4.70)', 'structures (0.4.70)', 'sort, triangle, hex$, either, keep (0.4.70)'];
+const PARTS = ['basics', 'examples as source', 'examples', 'stage 3: sprites, joystick, keys', 'stage 3: sound', 'stage 4: the command catalogue', 'errors', 'projects (several scripts)', 'screen, graphics, raster, memory (stage 6a)', 'text (stage 6b)', 'included files (stage 6c)', 'raster interrupts, mouse, paddles (stage 6d)', 'disk, Ultimate, debugging (stage 6e)', 'samples and Ultimate commands (stage 6f)', 'fixes after the review of 6d-6f', 'fixes and additions of 0.4.42', 'assembler files', 'coming from C64 BASIC', 'fixes and additions of 0.4.61', 'option explicit, dim and the compile report (0.4.70)', 'text on a bitmap (0.4.70)', 'structures (0.4.70)', 'sort, triangle, hex$, either, keep (0.4.70)'];
 const EX_PARTS = 14;
 const arg = process.argv.indexOf('--part') < 0 ? '' : process.argv[process.argv.indexOf('--part') + 1];
 const EX_PART = /^examples#\d+$/.test(arg) ? +arg.split('#')[1] : -1;
@@ -2392,6 +2392,33 @@ if (part('option explicit, dim and the compile report (0.4.70)')) {
   check('limits: blocks 80 deep', run(nest + 'poke 49152, 55\n' + 'end if\nnext\n'.repeat(40)).ram[49152] === 55);
   compileError('limits: a text list too big', 'dim t$(303)\nprint t$(1)', /make it smaller/);
   check('limits: the biggest text list', compile('dim t$(302)\nprint t$(1)').end > 0);
+}
+
+if (part('text on a bitmap (0.4.70)')) {
+  const koala = new Uint8Array(10003), files = new Map([['p.koa', koala]]);
+  const lines = (src: string) => compile('include picture "p.koa" as pic\n' + src, { files }).warnings.filter((w) => /shows a bitmap/.test(w.message)).map((w) => w.line - 1).join();
+  const warns = (what: string, src: string, want: string) => { const got = lines(src); check(`text on a bitmap: ${what}`, got === want, `lines "${got}", not "${want}"`); };
+  warns('print after show picture and bitmap clear', 'show picture pic\nwait key\nbitmap clear\nprint "SCORE"', '4');
+  warns('print at, input, cls, directory', 'mode M_BITMAP\nprint at 0, 0, "A"\ninput n\ncls\ndirectory\nprint n', '2,3,4,5,6');
+  warns('none after mode M_TEXT, before the picture, or with draw text', 'print "A"\nshow picture pic\ndraw text 0, 0, "B"\nmode M_TEXT\nprint "C"', '');
+  warns('in a loop and a procedure', 'mode M_BITMAP\nforever\nscore\nwait frame\nend forever\nprocedure score\nprint "S"\nend procedure', '7');
+  warns('a procedure that shows the picture', 'title\nprint "S"\nprocedure title\nshow picture pic\nend procedure', '2');
+  warns('a procedure that goes back to text', 'mode M_BITMAP\nback\nprint "S"\nprocedure back\nmode M_TEXT\nend procedure', '');
+  warns('after a goto', 'show picture pic\ngoto game\nlabel game\nprint "S"', '4');
+  warns('after a gosub', 'gosub title\nprint "S"\nend\nlabel title\nshow picture pic\nreturn', '2');
+  warns('none when it depends', 'a = key\nif a then\nmode M_BITMAP\nend if\nprint "S"', '');
+  warns('none for a label reached both ways', 'print "T"\nlabel again\nprint "S"\nshow picture pic\nwait key\ngoto again', '');
+  warns('none for a loop that comes round both ways', 'forever\nprint "S"\nshow picture pic\nwait key\nend forever', '');
+  warns('none for a procedure called in both modes', 'score\nmode M_BITMAP\nscore\nprocedure score\nprint "S"\nend procedure', '');
+  warns('none with a mode of its own', 'mode M_BITMAP\npoke $D011, $1B\nprint "S"', '');
+  warns('none after machine code', 'mode M_BITMAP\nasm\nnop\nend asm\nprint "S"', '');
+  warns('with the other commands of 0.4.70', 'type e\nx, y\nend type\ndim a(3) as e\nmode M_BITMAP\nsort a by y down\nfilled triangle 0, 0 to 9, 9 to 0, 9\na(1) = a(2)\nprint either(a(1).x, hex$(1), "B")\nmode M_TEXT\nprint "T"', '9');
+  warns('none when the first value of a keep may go back to text', 'mode M_BITMAP\np\nprint "S"\nprocedure p\nkeep k = back()\nend procedure\nfunction back()\nmode M_TEXT\nreturn 1\nend function', '');
+  {
+    const p: Project = { name: 'p', start: 0, scripts: [{ name: 'main', text: 'mode M_BITMAP\nshow' }, { name: 'more', text: '// text\nprocedure show\nprint "S"\nend procedure' }] };
+    const w = compileProject(p).warnings;
+    check('text on a bitmap: in a project, at the script and line it is in', w.length === 1 && w[0].script === 1 && w[0].line === 3, JSON.stringify(w.map((x) => [x.script, x.line, x.message])));
+  }
 }
 
 if (part('structures (0.4.70)')) {
