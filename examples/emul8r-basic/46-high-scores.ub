@@ -50,4 +50,4 @@ procedure show_line(n, y)
   print at 26, y, digits$(table(n).score, 5)
 end procedure
 
-data "ADA", "GRACE", "LINUS", "BOB", "MARGARET", "ALAN", "HEDY", "JACK", "ROB", "KEVIN"
+data "ADA", "GRACE", "LINUS", "BOB", "MARGARET", "ALAN", "HEDY", "JACK", "ROB", "NIVEK"
